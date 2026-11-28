@@ -229,6 +229,8 @@ Verify by asking your client for `get_server_info`: `backend.name` should be `ve
 | `batch_generate` | Generate up to 10 images in parallel from multiple prompts |
 | `upscale_image` | Generative upscale to the next 1K/2K/4K tier (re-render with a Gemini image model) |
 | `advanced_edit` | Inpainting, outpainting, background swap, style transfer, product shots (prompt-driven, optional mask guidance) |
+| `generate_video` | Generate 3-15s MP4 video + stereo audio via `gemini-omni-1.2-flash` (`360p`/`720p`/`1080p`/`4K`, frame interpolation, up to 6 reference images) |
+| `edit_video` | Edit, extend (3-10s up to 30s), or upscale video clips via `gemini-omni-1.2-flash` |
 
 ### Analysis
 

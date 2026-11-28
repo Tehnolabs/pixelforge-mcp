@@ -16,6 +16,7 @@ from pixelforge_mcp.utils.validation import (
     DEFAULT_MODEL,
     DEPRECATED_ANALYSIS_ALIASES,
     DEPRECATED_MODEL_ALIASES,
+    DEPRECATED_VIDEO_ALIASES,
     FORMAT_EXTENSIONS,
     IMAGE_MODELS,
     IMAGE_SIZE_PIXELS,
@@ -29,17 +30,21 @@ from pixelforge_mcp.utils.validation import (
     PROMPT_STYLES,
     QUALITY_PRESETS,
     RETIRED_MODELS,
+    RETIRED_VIDEO_MODELS,
     SDK_IMAGE_SIZE_VALUES,
     THINKING_LEVELS,
+    VIDEO_MODELS,
     AdvancedEditInput,
     AnalyzeImageInput,
     CompareImagesInput,
     DetectObjectsInput,
     EditImageInput,
+    EditVideoInput,
     EstimateCostInput,
     EvaluateImageInput,
     ExtractTextInput,
     GenerateImageInput,
+    GenerateVideoInput,
     OptimizePromptInput,
     RemoveBackgroundInput,
     UpscaleImageInput,
@@ -727,12 +732,11 @@ class TestConstants:
         assert "cinematic" in PROMPT_STYLES
 
     def test_cost_table_has_all_models(self):
-        """Test cost table covers every image, analysis, and decision model."""
-        for model_name in IMAGE_MODELS + ANALYSIS_MODELS + DECISION_MODELS:
+        """Test cost table covers image, analysis, decision, and video models."""
+        all_models = IMAGE_MODELS + ANALYSIS_MODELS + DECISION_MODELS + VIDEO_MODELS
+        for model_name in all_models:
             assert model_name in COST_TABLE, f"{model_name} missing from COST_TABLE"
-        assert set(COST_TABLE) == (
-            set(IMAGE_MODELS) | set(ANALYSIS_MODELS) | set(DECISION_MODELS)
-        )
+        assert set(COST_TABLE) == set(all_models)
 
     def test_image_models_have_generate_and_edit(self):
         """Test image models price generate and edit, but not analyze."""
@@ -1672,3 +1676,66 @@ class TestEvaluateImageInputValidation:
     def test_evaluate_cost_operation_accepted(self):
         data = EstimateCostInput(operation="evaluate", model="gemini-decision-1")
         assert data.operation == "evaluate"
+
+
+class TestOmniVideoValidation:
+    """Validation for GenerateVideoInput and EditVideoInput."""
+
+    def test_generate_video_defaults_and_resolutions(self):
+        data = GenerateVideoInput(prompt="Waves crashing at dusk", resolution="4k")
+        assert data.aspect_ratio == "16:9"
+        assert data.resolution == "4K"
+        assert data.duration_seconds == 5
+
+        named = GenerateVideoInput(prompt="Waves", output_filename="ocean-clip")
+        assert named.output_filename == "ocean-clip.mp4"
+
+    def test_frame_and_reference_exclusivity(self, tmp_path):
+        f1 = tmp_path / "f1.png"
+        f2 = tmp_path / "f2.png"
+        f1.write_bytes(b"fake")
+        f2.write_bytes(b"fake")
+
+        with pytest.raises(ValidationError, match="requires 'first_frame_image'"):
+            GenerateVideoInput(prompt="morph", last_frame_image=str(f2))
+
+        with pytest.raises(ValidationError, match="cannot be combined"):
+            GenerateVideoInput(
+                prompt="morph",
+                first_frame_image=str(f1),
+                reference_images=[str(f2)],
+            )
+
+        with pytest.raises(ValidationError, match="Maximum 6 reference images"):
+            GenerateVideoInput(prompt="cast", reference_images=[str(f1)] * 7)
+
+    def test_edit_video_tasks_and_gcs_uri(self, tmp_path):
+        clip = tmp_path / "source.mp4"
+        clip.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        data = EditVideoInput(
+            video_path=str(clip),
+            prompt="Continue camera pan across the skyline",
+            task="extend",
+            duration_seconds=8,
+            gcs_uri="gs://my-bucket/outputs/clip.mp4",
+        )
+        assert data.task == "extend"
+        assert data.duration_seconds == 8
+
+        with pytest.raises(ValidationError, match="Invalid video task"):
+            EditVideoInput(video_path=str(clip), prompt="x", task="trim")
+
+        with pytest.raises(ValidationError, match="gs://"):
+            EditVideoInput(
+                video_path=str(clip),
+                prompt="x",
+                gcs_uri="https://storage.googleapis.com/bucket/clip.mp4",
+            )
+
+    def test_video_models_and_retirements(self):
+        assert VIDEO_MODELS == ["gemini-omni-1.2-flash"]
+        assert DEPRECATED_VIDEO_ALIASES["gemini-omni-1.1-flash"] == (
+            "gemini-omni-1.2-flash"
+        )
+        assert "veo-3.1-generate-preview" in RETIRED_VIDEO_MODELS
+        assert EstimateCostInput(operation="video").operation == "video"

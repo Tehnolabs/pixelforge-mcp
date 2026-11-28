@@ -146,7 +146,38 @@ DEFAULT_DECISION_MODEL = "gemini-decision-1"
 
 DECISION_QUESTION_TYPES = ["noul", "choice", "score"]
 
-COST_OPERATIONS = ["generate", "edit", "analyze", "evaluate"]
+# Video generation and editing models (Interactions API).
+VIDEO_MODELS = [
+    "gemini-omni-1.2-flash",
+]
+
+DEFAULT_VIDEO_MODEL = "gemini-omni-1.2-flash"
+
+DEPRECATED_VIDEO_ALIASES: Dict[str, str] = {
+    "gemini-omni-1.1-flash": "gemini-omni-1.2-flash",
+}
+
+RETIRED_VIDEO_MODELS: Dict[str, str] = {
+    "veo-3.1-generate-preview": "gemini-omni-1.2-flash",
+    "veo-3.1-fast-generate-preview": "gemini-omni-1.2-flash",
+    "veo-3.1-lite-generate-preview": "gemini-omni-1.2-flash",
+    "veo-3.0-generate-001": "gemini-omni-1.2-flash",
+    "veo-3.0-fast-generate-001": "gemini-omni-1.2-flash",
+    "veo-2.0-generate-001": "gemini-omni-1.2-flash",
+    "gemini-omni-flash-preview": "gemini-omni-1.2-flash",
+}
+
+VIDEO_ASPECT_RATIOS = ["16:9", "9:16"]
+VIDEO_RESOLUTIONS = ["360p", "720p", "1080p", "4K"]
+SDK_VIDEO_RESOLUTIONS: Dict[str, str] = {
+    "360p": "360p",
+    "720p": "720p",
+    "1080p": "1080p",
+    "4K": "4k",
+}
+VIDEO_EDIT_TASKS = ["edit", "extend", "upscale"]
+
+COST_OPERATIONS = ["generate", "edit", "analyze", "evaluate", "video"]
 
 DEFAULT_MODEL = "gemini-nano-banana-2.1"
 DEFAULT_ANALYSIS_MODEL = "gemini-3.5-flash-lite"
@@ -286,6 +317,9 @@ COST_TABLE = {
     },
     "gemini-decision-1": {
         "evaluate": 0.0001,
+    },
+    "gemini-omni-1.2-flash": {
+        "video": 0.35,
     },
 }
 
@@ -1355,7 +1389,7 @@ class EstimateCostInput(BaseModel):
 
     operation: str = Field(
         ...,
-        description="Operation type: generate, edit, analyze, or evaluate",
+        description="Operation type: generate, edit, analyze, evaluate, or video",
     )
     model: Optional[str] = Field(
         None,
@@ -1572,3 +1606,283 @@ class AdvancedEditInput(BaseModel):
     def check_advanced_edit_thinking(self) -> "AdvancedEditInput":
         check_model_thinking_level(self.model, self.thinking_level, DEFAULT_MODEL)
         return self
+
+
+# ---------------------------------------------------------------------------
+# Video generation and editing tools (gemini-omni-1.2-flash)
+# ---------------------------------------------------------------------------
+
+
+def _validate_video_output_filename(v: Optional[str]) -> Optional[str]:
+    """Validate optional custom output filename for MP4 video files."""
+    if v is None:
+        return None
+    if ".." in v or "/" in v or "\\" in v:
+        raise ValueError("Filename cannot contain path separators")
+    if not re.match(r"^[a-zA-Z0-9_\-\.]+$", v):
+        raise ValueError(
+            "Filename can only contain letters, numbers, underscore, hyphen, and dot"
+        )
+    suffix = Path(v).suffix.lower()
+    if suffix and suffix != ".mp4":
+        raise ValueError("Video output_filename must end in .mp4 (or omit extension)")
+    if not suffix:
+        return f"{v}.mp4"
+    return v
+
+
+def _validate_video_resolution(v: Optional[str]) -> Optional[str]:
+    """Normalize and validate video output resolution."""
+    if v is None:
+        return None
+    raw = v.strip()
+    if not raw:
+        return None
+    normalized = "4K" if raw.upper() == "4K" else raw.lower()
+    if normalized not in VIDEO_RESOLUTIONS:
+        raise ValueError(
+            f"Invalid video resolution '{v}'. "
+            f"Must be one of: {', '.join(VIDEO_RESOLUTIONS)}"
+        )
+    return normalized
+
+
+def _validate_gcs_uri(v: Optional[str]) -> Optional[str]:
+    """Validate optional Vertex AI gs:// output URI."""
+    if v is None:
+        return None
+    v = v.strip()
+    if not v:
+        return None
+    if not v.startswith("gs://") or len(v) <= len("gs://"):
+        raise ValueError("gcs_uri must be a valid Cloud Storage URI (gs://bucket/...)")
+    return v
+
+
+class GenerateVideoInput(BaseModel):
+    """Input validation for video generation via gemini-omni-1.2-flash."""
+
+    prompt: str = Field(
+        ..., description="Text description of the video and audio scene to generate"
+    )
+    output_filename: Optional[str] = Field(
+        None, description="Custom .mp4 filename in the output directory"
+    )
+    aspect_ratio: str = Field(
+        "16:9",
+        description=f"Video aspect ratio: {', '.join(VIDEO_ASPECT_RATIOS)}",
+    )
+    resolution: str = Field(
+        "720p",
+        description=f"Video resolution: {', '.join(VIDEO_RESOLUTIONS)}",
+    )
+    duration_seconds: int = Field(
+        5,
+        description="Clip duration in seconds (3-15, default: 5)",
+        ge=3,
+        le=15,
+    )
+    first_frame_image: Optional[str] = Field(
+        None,
+        description="Optional starting frame image path (image-to-video or "
+        "two-frame interpolation)",
+    )
+    last_frame_image: Optional[str] = Field(
+        None,
+        description="Optional ending frame image path (requires first_frame_image)",
+    )
+    reference_images: Optional[List[str]] = Field(
+        None,
+        description="Up to 6 reference image paths for character/style consistency "
+        "(mutually exclusive with first_frame_image/last_frame_image)",
+    )
+    gcs_uri: Optional[str] = Field(
+        None,
+        description="Optional gs:// URI for Vertex AI output delivery",
+    )
+    model: Optional[str] = Field(
+        None,
+        description=f"Video model override (default: {DEFAULT_VIDEO_MODEL})",
+    )
+
+    @field_validator("prompt")
+    @classmethod
+    def validate_prompt(cls, v: str) -> str:
+        return _validate_prompt_text(v)
+
+    @field_validator("output_filename")
+    @classmethod
+    def validate_filename(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_video_output_filename(v)
+
+    @field_validator("aspect_ratio")
+    @classmethod
+    def validate_aspect_ratio(cls, v: str) -> str:
+        if v not in VIDEO_ASPECT_RATIOS:
+            raise ValueError(
+                f"Invalid video aspect ratio '{v}'. "
+                f"Must be one of: {', '.join(VIDEO_ASPECT_RATIOS)}"
+            )
+        return v
+
+    @field_validator("resolution")
+    @classmethod
+    def validate_resolution(cls, v: str) -> str:
+        res = _validate_video_resolution(v)
+        assert res is not None
+        return res
+
+    @field_validator("first_frame_image", "last_frame_image")
+    @classmethod
+    def validate_frame_image(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        return _validate_image_path(v)
+
+    @field_validator("reference_images")
+    @classmethod
+    def validate_reference_images(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None:
+            return None
+        if len(v) == 0:
+            return None
+        if len(v) > 6:
+            raise ValueError("Maximum 6 reference images allowed for video generation")
+        return [_validate_image_path(p) for p in v]
+
+    @field_validator("gcs_uri")
+    @classmethod
+    def validate_gcs(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_gcs_uri(v)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_generative_model(v)
+
+    @model_validator(mode="after")
+    def check_frame_and_reference_combinations(self) -> "GenerateVideoInput":
+        if self.last_frame_image and not self.first_frame_image:
+            raise ValueError(
+                "'last_frame_image' requires 'first_frame_image' for "
+                "two-frame interpolation"
+            )
+        if self.reference_images and (self.first_frame_image or self.last_frame_image):
+            raise ValueError(
+                "'reference_images' cannot be combined with "
+                "'first_frame_image' or 'last_frame_image'"
+            )
+        return self
+
+
+class EditVideoInput(BaseModel):
+    """Input validation for video editing, extension, or upscaling."""
+
+    video_path: str = Field(
+        ..., description="Path to the local source video (.mp4, .mov, .webm)"
+    )
+    prompt: str = Field(
+        ..., description="Instruction for editing, extending, or upscaling the clip"
+    )
+    task: str = Field(
+        "edit",
+        description=f"Video edit task: {', '.join(VIDEO_EDIT_TASKS)}",
+    )
+    output_filename: Optional[str] = Field(
+        None, description="Custom .mp4 filename in the output directory"
+    )
+    aspect_ratio: Optional[str] = Field(
+        None,
+        description=f"Optional target aspect ratio: {', '.join(VIDEO_ASPECT_RATIOS)}",
+    )
+    resolution: Optional[str] = Field(
+        None,
+        description=f"Optional target resolution: {', '.join(VIDEO_RESOLUTIONS)}",
+    )
+    duration_seconds: Optional[int] = Field(
+        None,
+        description="Extension length in seconds (3-10s for task='extend', "
+        "up to 30s total clip duration)",
+        ge=3,
+        le=10,
+    )
+    reference_images: Optional[List[str]] = Field(
+        None,
+        description="Optional up to 6 reference image paths",
+    )
+    gcs_uri: Optional[str] = Field(
+        None,
+        description="Optional gs:// URI for Vertex AI output delivery",
+    )
+    model: Optional[str] = Field(
+        None,
+        description=f"Video model override (default: {DEFAULT_VIDEO_MODEL})",
+    )
+
+    @field_validator("video_path")
+    @classmethod
+    def validate_video_path(cls, v: str) -> str:
+        return _validate_video_file_path(v)
+
+    @field_validator("prompt")
+    @classmethod
+    def validate_prompt(cls, v: str) -> str:
+        return _validate_prompt_text(v)
+
+    @field_validator("task")
+    @classmethod
+    def validate_task(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in VIDEO_EDIT_TASKS:
+            raise ValueError(
+                f"Invalid video task '{v}'. "
+                f"Must be one of: {', '.join(VIDEO_EDIT_TASKS)}"
+            )
+        return v
+
+    @field_validator("output_filename")
+    @classmethod
+    def validate_filename(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_video_output_filename(v)
+
+    @field_validator("aspect_ratio")
+    @classmethod
+    def validate_aspect_ratio(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        if v not in VIDEO_ASPECT_RATIOS:
+            raise ValueError(
+                f"Invalid video aspect ratio '{v}'. "
+                f"Must be one of: {', '.join(VIDEO_ASPECT_RATIOS)}"
+            )
+        return v
+
+    @field_validator("resolution")
+    @classmethod
+    def validate_resolution(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_video_resolution(v)
+
+    @field_validator("reference_images")
+    @classmethod
+    def validate_reference_images(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None or len(v) == 0:
+            return None
+        if len(v) > 6:
+            raise ValueError("Maximum 6 reference images allowed for video editing")
+        return [_validate_image_path(p) for p in v]
+
+    @field_validator("gcs_uri")
+    @classmethod
+    def validate_gcs(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_gcs_uri(v)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_generative_model(v)

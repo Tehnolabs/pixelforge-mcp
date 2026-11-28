@@ -23,10 +23,12 @@ from .utils.validation import (
     CompareImagesInput,
     DetectObjectsInput,
     EditImageInput,
+    EditVideoInput,
     EstimateCostInput,
     EvaluateImageInput,
     ExtractTextInput,
     GenerateImageInput,
+    GenerateVideoInput,
     ListTemplatesInput,
     OptimizePromptInput,
     RemoveBackgroundInput,
@@ -845,6 +847,233 @@ async def advanced_edit(
     except Exception as e:
         logger.error(f"Advanced edit error: {e}", exc_info=True)
         return {"success": False, "message": str(e)}
+
+
+def generate_video_output_path(
+    filename: Optional[str] = None,
+    prefix: str = "video",
+) -> Path:
+    """Generate an output path for a generated or edited MP4 video."""
+    config = get_config()
+    output_dir = config.storage.output_dir
+    if filename:
+        return output_dir / filename
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+    return output_dir / f"{prefix}_{timestamp}.mp4"
+
+
+@mcp.tool(icons=SERVER_ICONS)
+async def generate_video(
+    prompt: str,
+    output_filename: Optional[str] = None,
+    aspect_ratio: str = "16:9",
+    resolution: str = "720p",
+    duration_seconds: int = 5,
+    first_frame_image: Optional[str] = None,
+    last_frame_image: Optional[str] = None,
+    reference_images: Optional[List[str]] = None,
+    gcs_uri: Optional[str] = None,
+    model: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Generate a 3-15s MP4 video with native stereo audio via gemini-omni-1.2-flash.
+
+    Supports text-to-video, image-to-video (first_frame_image), two-frame
+    interpolation (first_frame_image + last_frame_image), and up to 6
+    subject/style reference_images via the stateless Interactions API.
+
+    Args:
+        prompt: Scene, motion, camera, and sound description
+        output_filename: Optional custom .mp4 filename in the output directory
+        aspect_ratio: "16:9" (default) or "9:16"
+        resolution: "360p", "720p" (default), "1080p", or "4K"
+        duration_seconds: Clip length in seconds, 3-15 (default: 5)
+        first_frame_image: Optional starting frame image path
+        last_frame_image: Optional ending frame image path (needs first_frame_image)
+        reference_images: Optional up to 6 reference image paths
+        gcs_uri: Optional gs:// output URI (Vertex AI backend only)
+        model: Video model override (default: gemini-omni-1.2-flash)
+
+    Returns:
+        Dictionary with video path or GCS URI and metadata
+    """
+    logger.info(f"Generating video: {prompt[:50]}...")
+
+    try:
+        inputs = GenerateVideoInput(
+            prompt=prompt,
+            output_filename=output_filename,
+            aspect_ratio=aspect_ratio,
+            resolution=resolution,
+            duration_seconds=duration_seconds,
+            first_frame_image=first_frame_image,
+            last_frame_image=last_frame_image,
+            reference_images=reference_images,
+            gcs_uri=gcs_uri,
+            model=model,
+        )
+
+        output_path = generate_video_output_path(
+            filename=inputs.output_filename,
+            prefix="generated_video",
+        )
+
+        client = get_api_client()
+        result = await client.generate_video(
+            prompt=inputs.prompt,
+            output_path=output_path,
+            aspect_ratio=inputs.aspect_ratio,
+            resolution=inputs.resolution,
+            duration_seconds=inputs.duration_seconds,
+            first_frame_image=(
+                Path(inputs.first_frame_image) if inputs.first_frame_image else None
+            ),
+            last_frame_image=(
+                Path(inputs.last_frame_image) if inputs.last_frame_image else None
+            ),
+            reference_images=(
+                [Path(p) for p in inputs.reference_images]
+                if inputs.reference_images
+                else None
+            ),
+            gcs_uri=inputs.gcs_uri,
+            model=inputs.model,
+        )
+
+        if result.success and result.data:
+            data = result.data
+            saved = data.get("video_path")
+            out_paths = [saved] if saved else []
+            from pixelforge_mcp.utils.history import get_history
+
+            get_history().log(
+                tool="generate_video",
+                params={
+                    "prompt": prompt,
+                    "aspect_ratio": inputs.aspect_ratio,
+                    "resolution": inputs.resolution,
+                    "duration_seconds": inputs.duration_seconds,
+                },
+                success=True,
+                output_paths=out_paths,
+                model=data.get("model"),
+            )
+            response: Dict[str, Any] = {
+                "success": True,
+                "message": result.output,
+                **data,
+            }
+            return response
+        else:
+            return {
+                "success": False,
+                "message": result.error or "Video generation failed",
+            }
+
+    except ValidationError as e:
+        return {"success": False, "message": f"Invalid input: {e}"}
+    except Exception as e:
+        logger.error(f"Video generation error: {e}", exc_info=True)
+        return {"success": False, "message": f"Error generating video: {str(e)}"}
+
+
+@mcp.tool(icons=SERVER_ICONS)
+async def edit_video(
+    video_path: str,
+    prompt: str,
+    task: str = "edit",
+    output_filename: Optional[str] = None,
+    aspect_ratio: Optional[str] = None,
+    resolution: Optional[str] = None,
+    duration_seconds: Optional[int] = None,
+    reference_images: Optional[List[str]] = None,
+    gcs_uri: Optional[str] = None,
+    model: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Edit, extend (3-10s up to 30s), or upscale a video via gemini-omni-1.2-flash.
+
+    Args:
+        video_path: Path to the local source video (.mp4, .mov, .webm)
+        prompt: Instruction describing the edit, continuation, or upscale
+        task: "edit" (default), "extend", or "upscale"
+        output_filename: Optional custom .mp4 filename in the output directory
+        aspect_ratio: Optional target aspect ratio ("16:9" or "9:16")
+        resolution: Optional target resolution ("360p", "720p", "1080p", "4K")
+        duration_seconds: Optional 3-10s extension length when task="extend"
+        reference_images: Optional up to 6 reference image paths
+        gcs_uri: Optional gs:// output URI (Vertex AI backend only)
+        model: Video model override (default: gemini-omni-1.2-flash)
+
+    Returns:
+        Dictionary with edited video path or GCS URI and metadata
+    """
+    logger.info(f"Editing video ({task}): {video_path}")
+
+    try:
+        inputs = EditVideoInput(
+            video_path=video_path,
+            prompt=prompt,
+            task=task,
+            output_filename=output_filename,
+            aspect_ratio=aspect_ratio,
+            resolution=resolution,
+            duration_seconds=duration_seconds,
+            reference_images=reference_images,
+            gcs_uri=gcs_uri,
+            model=model,
+        )
+
+        output_path = generate_video_output_path(
+            filename=inputs.output_filename,
+            prefix=f"{inputs.task}_video",
+        )
+
+        client = get_api_client()
+        result = await client.edit_video(
+            video_path=Path(inputs.video_path),
+            prompt=inputs.prompt,
+            output_path=output_path,
+            task=inputs.task,
+            aspect_ratio=inputs.aspect_ratio,
+            resolution=inputs.resolution,
+            duration_seconds=inputs.duration_seconds,
+            reference_images=(
+                [Path(p) for p in inputs.reference_images]
+                if inputs.reference_images
+                else None
+            ),
+            gcs_uri=inputs.gcs_uri,
+            model=inputs.model,
+        )
+
+        if result.success and result.data:
+            data = result.data
+            saved = data.get("video_path")
+            out_paths = [saved] if saved else []
+            from pixelforge_mcp.utils.history import get_history
+
+            get_history().log(
+                tool="edit_video",
+                params={"video_path": video_path, "task": inputs.task},
+                success=True,
+                output_paths=out_paths,
+                model=data.get("model"),
+            )
+            return {
+                "success": True,
+                "message": result.output,
+                **data,
+            }
+        else:
+            return {
+                "success": False,
+                "message": result.error or "Video edit failed",
+            }
+
+    except ValidationError as e:
+        return {"success": False, "message": f"Invalid input: {e}"}
+    except Exception as e:
+        logger.error(f"Video edit error: {e}", exc_info=True)
+        return {"success": False, "message": f"Error editing video: {str(e)}"}
 
 
 # ------------------------------------------------------------------
@@ -1719,6 +1948,7 @@ async def list_available_models() -> Dict[str, Any]:
                 "models": result.data.get("models", []),
                 "analysis_models": result.data.get("analysis_models", []),
                 "decision_models": result.data.get("decision_models", []),
+                "video_models": result.data.get("video_models", []),
                 "recommendation": result.data.get("recommendation", ""),
                 "note": (
                     "Each model can be selected per-request "
@@ -1798,6 +2028,8 @@ def get_server_info() -> Dict[str, Any]:
                 "transform_image",
                 "upscale_image",
                 "advanced_edit",
+                "generate_video",
+                "edit_video",
             ],
             "analysis": [
                 "analyze_image",
@@ -1845,6 +2077,10 @@ def get_server_info() -> Dict[str, Any]:
             "image_comparison": "Multi-image analysis",
             "structured_decisions": (
                 "Calibrated noul/choice/score QA via gemini-decision-1"
+            ),
+            "video_generation": (
+                "3-15s video + stereo audio generation & editing via "
+                "gemini-omni-1.2-flash"
             ),
             "cost_estimation": "Per-operation pricing",
             "prompt_templates": "Curated templates with " "model/ratio recommendations",

@@ -1,7 +1,7 @@
 ---
 name: pixelforge-generate
 description: Generates a new image from a text brief with the PixelForge MCP server (Gemini image models), from preset and aspect ratio choice through prompt writing, cost check, generation, verification and one-change-per-pass refinement. Use whenever the user wants a picture made from words, such as "generate an image", "create a logo", "make a hero image", "draw an illustration", "render a product shot", "give me three variations", "concept art", "banner", "poster", "sticker", or hands over a prompt and asks for the image. Also use before any batch of images so cost and model limits are checked first.
-allowed-tools: mcp__plugin_pixelforge_pixelforge__generate_image mcp__plugin_pixelforge_pixelforge__batch_generate mcp__plugin_pixelforge_pixelforge__optimize_prompt mcp__plugin_pixelforge_pixelforge__list_templates mcp__plugin_pixelforge_pixelforge__apply_template mcp__plugin_pixelforge_pixelforge__estimate_cost mcp__plugin_pixelforge_pixelforge__list_available_models mcp__plugin_pixelforge_pixelforge__analyze_image mcp__plugin_pixelforge_pixelforge__extract_text mcp__plugin_pixelforge_pixelforge__edit_image
+allowed-tools: mcp__plugin_pixelforge_pixelforge__generate_image mcp__plugin_pixelforge_pixelforge__generate_video mcp__plugin_pixelforge_pixelforge__batch_generate mcp__plugin_pixelforge_pixelforge__optimize_prompt mcp__plugin_pixelforge_pixelforge__list_templates mcp__plugin_pixelforge_pixelforge__apply_template mcp__plugin_pixelforge_pixelforge__estimate_cost mcp__plugin_pixelforge_pixelforge__list_available_models mcp__plugin_pixelforge_pixelforge__analyze_image mcp__plugin_pixelforge_pixelforge__extract_text mcp__plugin_pixelforge_pixelforge__edit_image
 ---
 
 # Generate an image from text
@@ -74,6 +74,7 @@ for diagrams and slide visuals `pixelforge-diagrams`; for a recurring character 
 | Style, character, or video references | `reference_images=[...]` or `reference_video="..."`; see `pixelforge-characters` |
 | Real-world facts or visual references | `grounding="web"` or `grounding="web_and_image"` on `gemini-nano-banana-2.1` |
 | Complex layout with many elements | `quality="quality"` (gemini-3-pro-image, thinking always on); or `thinking_level="high"` on `gemini-nano-banana-2.1` |
+| Short video clip with stereo audio (3-15s) | `generate_video` (`gemini-omni-1.2-flash`, `16:9` or `9:16`, `360p`/`720p`/`1080p`/`4K`, optional `first_frame_image` / `last_frame_image` or up to 6 `reference_images`) |
 
 A preset fixes the tier: `balanced` is always 1K and `quality` always 2K, whatever
 `image_size` says. To choose a tier yourself, pass `model` and `image_size`.

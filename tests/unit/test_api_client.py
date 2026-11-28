@@ -1,5 +1,6 @@
 """Unit tests for API client using google-genai SDK."""
 
+import base64
 import io
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -3063,3 +3064,103 @@ class TestDecision1Client:
         assert result.success is False
         assert "Vertex AI" in result.error
         assert "gemini-4-hydrogen" in result.error
+
+
+class TestOmniVideoClient:
+    """Tests for generate_video and edit_video via Interactions API."""
+
+    @pytest.mark.asyncio
+    async def test_generate_video_stateless_interaction_and_mp4_save(self, tmp_path):
+        mp4_bytes = b"\x00\x00\x00\x18ftypmp42fake-mp4-payload"
+        vid_content = Mock()
+        vid_content.type = "video"
+        vid_content.data = base64.b64encode(mp4_bytes).decode("ascii")
+        vid_content.uri = None
+
+        interaction = Mock()
+        interaction.status = "completed"
+        interaction.errors = None
+        interaction.output_video = vid_content
+        interaction.steps = None
+
+        mock_sdk = Mock()
+        mock_sdk.aio.interactions.create = AsyncMock(return_value=interaction)
+
+        client = ImagenAPIClient(api_key="test-key", backend=BACKEND_GEMINI_API)
+        client._genai_client = mock_sdk
+
+        out = tmp_path / "clip.mp4"
+        result = await client.generate_video(
+            prompt="An anvil glowing with rising pixel sparks and subtle forge hum",
+            output_path=out,
+            resolution="4K",
+            duration_seconds=6,
+            model="gemini-omni-1.1-flash",
+        )
+
+        assert result.success is True
+        assert out.read_bytes() == mp4_bytes
+        call_kwargs = mock_sdk.aio.interactions.create.call_args.kwargs
+        assert call_kwargs["model"] == "gemini-omni-1.2-flash"
+        assert call_kwargs["store"] is False
+        assert call_kwargs["api_version"] == "v1beta"
+        assert call_kwargs["generation_config"] == {
+            "video_config": {"task": "text_to_video"}
+        }
+        assert call_kwargs["response_format"] == {
+            "type": "video",
+            "aspect_ratio": "16:9",
+            "resolution": "4k",
+            "duration": "6s",
+            "delivery": "inline",
+        }
+        assert any("gemini-omni-1.2-flash" in w for w in result.data["warnings"])
+
+    @pytest.mark.asyncio
+    async def test_retired_veo_model_rejected_with_migration_error(self, tmp_path):
+        client = ImagenAPIClient(api_key="test-key")
+        result = await client.generate_video(
+            prompt="Ocean waves",
+            output_path=tmp_path / "out.mp4",
+            model="veo-3.1-generate-preview",
+        )
+        assert result.success is False
+        assert "veo-3.1-generate-preview" in result.error
+        assert "gemini-omni-1.2-flash" in result.error
+
+    @pytest.mark.asyncio
+    async def test_edit_video_vertex_gcs_uri_delivery(self, tmp_path):
+        src = tmp_path / "in.mp4"
+        src.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+
+        vid_content = Mock()
+        vid_content.type = "video"
+        vid_content.data = None
+        vid_content.uri = "gs://demo-bucket/extended.mp4"
+
+        interaction = Mock()
+        interaction.status = "completed"
+        interaction.errors = None
+        interaction.output_video = vid_content
+        interaction.steps = None
+
+        mock_sdk = Mock()
+        mock_sdk.aio.interactions.create = AsyncMock(return_value=interaction)
+
+        client = ImagenAPIClient(backend=BACKEND_VERTEX_AI, project_id="demo-proj")
+        client._genai_client = mock_sdk
+
+        result = await client.edit_video(
+            video_path=src,
+            prompt="Extend the shot as the camera pulls back",
+            output_path=tmp_path / "unused.mp4",
+            task="extend",
+            duration_seconds=5,
+            gcs_uri="gs://demo-bucket/extended.mp4",
+        )
+
+        assert result.success is True
+        call_kwargs = mock_sdk.aio.interactions.create.call_args.kwargs
+        assert call_kwargs["api_version"] is None
+        assert call_kwargs["response_format"]["delivery"] == "uri"
+        assert result.data["video_uri"] == "gs://demo-bucket/extended.mp4"
