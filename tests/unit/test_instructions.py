@@ -14,6 +14,7 @@ from pixelforge_mcp.utils.validation import (
     PANORAMIC_RATIOS,
     QUALITY_PRESETS,
     TRANSFORM_OPERATIONS,
+    VIDEO_MODELS,
 )
 
 
@@ -29,10 +30,15 @@ def test_every_mentioned_model_exists() -> None:
     mentioned = {
         m.rstrip(".,;")
         for m in re.findall(
-            r"gemini-(?:\d|nano|decision)[a-z0-9.\-]*", SERVER_INSTRUCTIONS
+            r"gemini-(?:\d|nano|decision|omni)[a-z0-9.\-]*", SERVER_INSTRUCTIONS
         )
     }
-    known = set(IMAGE_MODELS) | set(ANALYSIS_MODELS) | set(DECISION_MODELS)
+    known = (
+        set(IMAGE_MODELS)
+        | set(ANALYSIS_MODELS)
+        | set(DECISION_MODELS)
+        | set(VIDEO_MODELS)
+    )
     assert mentioned <= known, mentioned - known
 
 

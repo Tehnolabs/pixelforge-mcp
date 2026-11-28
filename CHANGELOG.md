@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-29
+
+### Added
+
+- `generate_video` and `edit_video` tools powered by `gemini-omni-1.2-flash` over the stateless Interactions API (`client.aio.interactions.create(..., store=False)`), supporting 3-15s MP4 + native stereo audio generation at `360p`/`720p`/`1080p`/`4K`, `16:9` and `9:16` aspect ratios, `first_frame_image` / `last_frame_image` interpolation, up to 6 `reference_images`, video editing, 3-10s clip extension up to 30s, upscaling, and optional Vertex AI `gcs_uri` delivery
+- Explicit migration errors for retired Veo (`veo-3.1-*`, `veo-3.0-*`, `veo-2.0-*`) and `gemini-omni-flash-preview` model IDs, plus warning-backed alias mapping for `gemini-omni-1.1-flash`
+- `operation="video"` support in `estimate_cost`, `video_models` metadata in `list_available_models`, and architecture decision record `docs/adr/005-gemini-4-omni-and-decisions.md`
+
 ## [0.10.0] - 2026-11-29
 
 ### Added

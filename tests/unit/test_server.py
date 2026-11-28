@@ -1327,10 +1327,10 @@ class TestAdvancedEditHandler:
 class TestToolCount:
     """The documented tool count and MCP icons must match the registered tools."""
 
-    def test_twenty_tools_registered(self):
+    def test_twenty_two_tools_registered(self):
         """Count @mcp.tool(icons=SERVER_ICONS) registrations in the server source."""
         source = Path(server_module.__file__).read_text()
-        assert source.count("@mcp.tool(icons=SERVER_ICONS)") == 20
+        assert source.count("@mcp.tool(icons=SERVER_ICONS)") == 22
         assert source.count("@mcp.tool()") == 0
 
     @pytest.mark.asyncio
@@ -1346,7 +1346,7 @@ class TestToolCount:
             assert icon.src.startswith(f"data:{icon.mime_type};base64,")
 
         tools = await server_module.mcp.list_tools()
-        assert len(tools) == 20
+        assert len(tools) == 22
         for tool in tools:
             assert tool.icons is not None and len(tool.icons) == 3, tool.name
 

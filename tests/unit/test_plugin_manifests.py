@@ -21,6 +21,7 @@ from pixelforge_mcp.utils.validation import (
     ANALYSIS_MODELS,
     DECISION_MODELS,
     IMAGE_MODELS,
+    VIDEO_MODELS,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -284,11 +285,17 @@ def test_skill_body_is_short_and_self_contained(skill: str) -> None:
 
 @pytest.mark.parametrize("skill", sorted(EXPECTED_SKILLS))
 def test_skill_mentions_only_real_models(skill: str) -> None:
-    known = set(IMAGE_MODELS) | set(ANALYSIS_MODELS) | set(DECISION_MODELS)
+    known = (
+        set(IMAGE_MODELS)
+        | set(ANALYSIS_MODELS)
+        | set(DECISION_MODELS)
+        | set(VIDEO_MODELS)
+    )
     for path in (SKILLS / skill).rglob("*.md"):
-        # Model IDs start with a digit, "nano", or "decision"; "gemini-api" is not one.
+        # Model IDs start with a digit, "nano", "decision", or "omni".
         found = re.findall(
-            r"gemini-(?:\d|nano|decision)[a-z0-9.\-]*", path.read_text(encoding="utf-8")
+            r"gemini-(?:\d|nano|decision|omni)[a-z0-9.\-]*",
+            path.read_text(encoding="utf-8"),
         )
         mentioned = {m.rstrip(".,;:)") for m in found}
         unknown = mentioned - known

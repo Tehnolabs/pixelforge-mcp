@@ -19,13 +19,17 @@ from .validation import (
     DEFAULT_ANALYSIS_MODEL,
     DEFAULT_DECISION_MODEL,
     DEFAULT_MODEL,
+    DEFAULT_VIDEO_MODEL,
     DEPRECATED_ANALYSIS_ALIASES,
     DEPRECATED_MODEL_ALIASES,
+    DEPRECATED_VIDEO_ALIASES,
     IMAGE_SIZE_PIXELS,
     MODEL_THINKING_LEVELS,
     RETIRED_MODEL_DATES,
     RETIRED_MODELS,
+    RETIRED_VIDEO_MODELS,
     SDK_IMAGE_SIZE_VALUES,
+    SDK_VIDEO_RESOLUTIONS,
     UPSCALE_FACTORS,
     VIDEO_MIME_TYPES,
     is_youtube_url,
@@ -350,6 +354,35 @@ class ImagenAPIClient:
             return chosen, None
         return replacement, (
             f"Model '{chosen}' is deprecated or retired. "
+            f"Using '{replacement}' instead. "
+            f"Update your configuration to use '{replacement}' directly."
+        )
+
+    @staticmethod
+    def _retired_video_model_error(model: str) -> Optional["GenerationResult"]:
+        """Return a failed result if a retired Veo or preview video ID is used."""
+        replacement = RETIRED_VIDEO_MODELS.get(model)
+        if replacement is None:
+            return None
+        return GenerationResult(
+            success=False,
+            output="",
+            error=(
+                f"Video model '{model}' was retired by Google and Veo "
+                "models.generate_videos endpoints are shut down. "
+                f"Use '{replacement}' via generate_video / edit_video instead."
+            ),
+        )
+
+    @staticmethod
+    def _resolve_video_alias(model: Optional[str]) -> Tuple[str, Optional[str]]:
+        """Map deprecated Omni video model aliases to gemini-omni-1.2-flash."""
+        chosen = model or DEFAULT_VIDEO_MODEL
+        replacement = DEPRECATED_VIDEO_ALIASES.get(chosen)
+        if replacement is None:
+            return chosen, None
+        return replacement, (
+            f"Video model '{chosen}' is deprecated. "
             f"Using '{replacement}' instead. "
             f"Update your configuration to use '{replacement}' directly."
         )
@@ -1764,6 +1797,306 @@ class ImagenAPIClient:
             return GenerationResult(success=False, output="", error=error_msg)
 
     # ------------------------------------------------------------------
+    # Video generation and editing (gemini-omni-1.2-flash Interactions API)
+    # ------------------------------------------------------------------
+
+    VIDEO_INTERACTION_TIMEOUT_SEC = 300.0
+
+    @classmethod
+    def _image_content_block(cls, image_path: Path) -> Dict[str, Any]:
+        """Encode a local image into an Interactions ImageContentParam dict."""
+        b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
+        return {
+            "type": "image",
+            "data": b64,
+            "mime_type": cls._image_mime_type(image_path),
+        }
+
+    @staticmethod
+    def _video_content_block(video_path: Path) -> Dict[str, Any]:
+        """Encode a local video into an Interactions VideoContentParam dict."""
+        ext = video_path.suffix.lower()
+        mime_type = "video/mov" if ext == ".mov" else VIDEO_MIME_TYPES.get(ext)
+        b64 = base64.b64encode(video_path.read_bytes()).decode("ascii")
+        return {
+            "type": "video",
+            "data": b64,
+            "mime_type": mime_type or "video/mp4",
+        }
+
+    @staticmethod
+    def _extract_interaction_video(
+        interaction: Any,
+    ) -> Tuple[Optional[bytes], Optional[str], Optional[str]]:
+        """Extract (video_bytes, video_uri, error_reason) from an Interaction."""
+        status = getattr(interaction, "status", None)
+        errors = getattr(interaction, "errors", None)
+        if status == "failed" or (isinstance(errors, (list, tuple)) and errors):
+            err_parts = []
+            if isinstance(errors, (list, tuple)):
+                for err in errors:
+                    msg = getattr(err, "message", None) or str(err)
+                    err_parts.append(msg)
+            detail = "; ".join(err_parts) if err_parts else f"status={status}"
+            return None, None, f"Video interaction failed ({detail})"
+
+        candidates: List[Any] = []
+        direct = getattr(interaction, "output_video", None)
+        if direct is not None:
+            candidates.append(direct)
+
+        steps = getattr(interaction, "steps", None)
+        if isinstance(steps, (list, tuple)):
+            for step in steps:
+                step_content = getattr(step, "content", None)
+                if isinstance(step_content, (list, tuple)):
+                    for item in step_content:
+                        if getattr(item, "type", None) == "video" or (
+                            isinstance(item, dict) and item.get("type") == "video"
+                        ):
+                            candidates.append(item)
+
+        for vid in candidates:
+            raw_data = (
+                vid.get("data") if isinstance(vid, dict) else getattr(vid, "data", None)
+            )
+            uri = vid.get("uri") if isinstance(vid, dict) else getattr(vid, "uri", None)
+            if isinstance(raw_data, (bytes, bytearray)) and raw_data:
+                return bytes(raw_data), uri if isinstance(uri, str) else None, None
+            if isinstance(raw_data, str) and raw_data:
+                return (
+                    base64.b64decode(raw_data),
+                    uri if isinstance(uri, str) else None,
+                    None,
+                )
+            if isinstance(uri, str) and uri:
+                return None, uri, None
+
+        return (
+            None,
+            None,
+            f"No video returned by interaction (status={status or 'unknown'})",
+        )
+
+    async def generate_video(
+        self,
+        prompt: str,
+        output_path: Path,
+        aspect_ratio: str = "16:9",
+        resolution: str = "720p",
+        duration_seconds: int = 5,
+        first_frame_image: Optional[Path] = None,
+        last_frame_image: Optional[Path] = None,
+        reference_images: Optional[List[Path]] = None,
+        gcs_uri: Optional[str] = None,
+        model: Optional[str] = None,
+    ) -> GenerationResult:
+        """Generate video with native stereo audio via gemini-omni-1.2-flash."""
+        requested_model = model or DEFAULT_VIDEO_MODEL
+        retired = self._retired_video_model_error(requested_model)
+        if retired is not None:
+            return retired
+        use_model, alias_warning = self._resolve_video_alias(requested_model)
+
+        if gcs_uri and self.backend != BACKEND_VERTEX_AI:
+            return GenerationResult(
+                success=False,
+                output="",
+                error=(
+                    "gcs_uri output delivery requires the Vertex AI backend "
+                    "(set GOOGLE_CLOUD_PROJECT). Omit gcs_uri on the Gemini "
+                    "Developer API to save the MP4 locally."
+                ),
+            )
+
+        try:
+            client = self._get_genai_client()
+            input_blocks: List[Dict[str, Any]] = []
+            if reference_images:
+                task = "reference_to_video"
+                for ref_path in reference_images:
+                    input_blocks.append(self._image_content_block(ref_path))
+            elif first_frame_image:
+                task = "image_to_video"
+                input_blocks.append(self._image_content_block(first_frame_image))
+                if last_frame_image:
+                    input_blocks.append(self._image_content_block(last_frame_image))
+            else:
+                task = "text_to_video"
+            input_blocks.append({"type": "text", "text": prompt})
+
+            sdk_res = SDK_VIDEO_RESOLUTIONS.get(resolution, resolution.lower())
+            response_format: Dict[str, Any] = {
+                "type": "video",
+                "aspect_ratio": aspect_ratio,
+                "resolution": sdk_res,
+                "duration": f"{duration_seconds}s",
+                "delivery": "uri" if gcs_uri else "inline",
+            }
+            if gcs_uri:
+                response_format["gcs_uri"] = gcs_uri
+
+            interaction = await client.aio.interactions.create(
+                model=use_model,
+                input=input_blocks,
+                generation_config={"video_config": {"task": task}},
+                response_modalities=["VIDEO"],
+                response_format=response_format,
+                store=False,
+                api_version=self._beta_api_version(),
+                timeout=self.VIDEO_INTERACTION_TIMEOUT_SEC,
+            )
+
+            video_bytes, video_uri, err_reason = self._extract_interaction_video(
+                interaction
+            )
+            if err_reason:
+                return GenerationResult(success=False, output="", error=err_reason)
+
+            saved_path: Optional[str] = None
+            if video_bytes is not None:
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                output_path.write_bytes(video_bytes)
+                saved_path = str(output_path)
+
+            data: Dict[str, Any] = {
+                "model": use_model,
+                "task": task,
+                "aspect_ratio": aspect_ratio,
+                "resolution": resolution,
+                "duration_seconds": duration_seconds,
+            }
+            if saved_path:
+                data["video_path"] = saved_path
+                data["size_bytes"] = len(video_bytes or b"")
+            if video_uri:
+                data["video_uri"] = video_uri
+            if alias_warning:
+                data["warnings"] = [alias_warning]
+
+            destination = saved_path or video_uri or str(output_path)
+            return GenerationResult(
+                success=True,
+                output=f"Video generated successfully at {destination}",
+                data=data,
+            )
+
+        except Exception as e:
+            error_msg = self._classify_error(e)
+            logger.error(f"Video generation failed: {error_msg}", exc_info=True)
+            return GenerationResult(success=False, output="", error=error_msg)
+
+    async def edit_video(
+        self,
+        video_path: Path,
+        prompt: str,
+        output_path: Path,
+        task: str = "edit",
+        aspect_ratio: Optional[str] = None,
+        resolution: Optional[str] = None,
+        duration_seconds: Optional[int] = None,
+        reference_images: Optional[List[Path]] = None,
+        gcs_uri: Optional[str] = None,
+        model: Optional[str] = None,
+    ) -> GenerationResult:
+        """Edit, extend, or upscale a video via gemini-omni-1.2-flash."""
+        requested_model = model or DEFAULT_VIDEO_MODEL
+        retired = self._retired_video_model_error(requested_model)
+        if retired is not None:
+            return retired
+        use_model, alias_warning = self._resolve_video_alias(requested_model)
+
+        if gcs_uri and self.backend != BACKEND_VERTEX_AI:
+            return GenerationResult(
+                success=False,
+                output="",
+                error=(
+                    "gcs_uri output delivery requires the Vertex AI backend "
+                    "(set GOOGLE_CLOUD_PROJECT). Omit gcs_uri on the Gemini "
+                    "Developer API to save the MP4 locally."
+                ),
+            )
+
+        try:
+            client = self._get_genai_client()
+            input_blocks: List[Dict[str, Any]] = [
+                self._video_content_block(video_path),
+            ]
+            if reference_images:
+                for ref_path in reference_images:
+                    input_blocks.append(self._image_content_block(ref_path))
+            input_blocks.append({"type": "text", "text": prompt})
+
+            response_format: Dict[str, Any] = {
+                "type": "video",
+                "delivery": "uri" if gcs_uri else "inline",
+            }
+            if aspect_ratio:
+                response_format["aspect_ratio"] = aspect_ratio
+            if resolution:
+                response_format["resolution"] = SDK_VIDEO_RESOLUTIONS.get(
+                    resolution, resolution.lower()
+                )
+            if duration_seconds is not None:
+                response_format["duration"] = f"{duration_seconds}s"
+            if gcs_uri:
+                response_format["gcs_uri"] = gcs_uri
+
+            interaction = await client.aio.interactions.create(
+                model=use_model,
+                input=input_blocks,
+                generation_config={"video_config": {"task": task}},
+                response_modalities=["VIDEO"],
+                response_format=response_format,
+                store=False,
+                api_version=self._beta_api_version(),
+                timeout=self.VIDEO_INTERACTION_TIMEOUT_SEC,
+            )
+
+            video_bytes, video_uri, err_reason = self._extract_interaction_video(
+                interaction
+            )
+            if err_reason:
+                return GenerationResult(success=False, output="", error=err_reason)
+
+            saved_path: Optional[str] = None
+            if video_bytes is not None:
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                output_path.write_bytes(video_bytes)
+                saved_path = str(output_path)
+
+            data: Dict[str, Any] = {
+                "model": use_model,
+                "task": task,
+                "source_video": str(video_path),
+            }
+            if aspect_ratio:
+                data["aspect_ratio"] = aspect_ratio
+            if resolution:
+                data["resolution"] = resolution
+            if duration_seconds is not None:
+                data["duration_seconds"] = duration_seconds
+            if saved_path:
+                data["video_path"] = saved_path
+                data["size_bytes"] = len(video_bytes or b"")
+            if video_uri:
+                data["video_uri"] = video_uri
+            if alias_warning:
+                data["warnings"] = [alias_warning]
+
+            destination = saved_path or video_uri or str(output_path)
+            return GenerationResult(
+                success=True,
+                output=f"Video {task} completed at {destination}",
+                data=data,
+            )
+
+        except Exception as e:
+            error_msg = self._classify_error(e)
+            logger.error(f"Video edit failed: {error_msg}", exc_info=True)
+            return GenerationResult(success=False, output="", error=error_msg)
+
+    # ------------------------------------------------------------------
     # Info tools
     # ------------------------------------------------------------------
 
@@ -2035,6 +2368,26 @@ class ImagenAPIClient:
             },
         ]
 
+        video_models: List[Dict[str, Any]] = [
+            {
+                "name": "gemini-omni-1.2-flash",
+                "nickname": "Gemini Omni 1.2 Flash",
+                "default": True,
+                "description": "Unified video + native stereo audio generation "
+                "and editing model via the stateless Interactions API "
+                "(replaces retired Veo 3.x models).",
+                "best_for": [
+                    "3-15s text-to-video and image-to-video with stereo audio",
+                    "Two-frame interpolation and up to 6 reference images",
+                    "Video editing, 3-10s clip extension (up to 30s), and upscaling",
+                ],
+                "resolutions": ["360p", "720p", "1080p", "4K"],
+                "aspect_ratios": ["16:9", "9:16"],
+                "duration_seconds": {"generate": "3-15", "extend": "3-10"},
+                "pricing_usd_per_second": {"720p": 0.07},
+            },
+        ]
+
         return GenerationResult(
             success=True,
             output=f"Found {len(models)} available models",
@@ -2042,6 +2395,7 @@ class ImagenAPIClient:
                 "models": models,
                 "analysis_models": analysis_models,
                 "decision_models": decision_models,
+                "video_models": video_models,
                 "recommendation": (
                     "Use quality presets: fast (gemini-3.1-flash-lite-image), "
                     "balanced (gemini-nano-banana-2.1, default), "
@@ -2049,8 +2403,9 @@ class ImagenAPIClient:
                     "Analysis tools default to gemini-3.5-flash-lite; pass "
                     "model='gemini-4-hydrogen' for daily Gemini 4 analysis, "
                     "'gemini-4-neon' or 'gemini-3.8-flash' for dense OCR, "
-                    "'gemini-4-carbon' for deepest multimodal reasoning, or "
-                    "evaluate_image (gemini-decision-1) for calibrated QA."
+                    "'gemini-4-carbon' for deepest multimodal reasoning, "
+                    "evaluate_image (gemini-decision-1) for calibrated QA, or "
+                    "generate_video / edit_video (gemini-omni-1.2-flash) for video."
                 ),
             },
         )

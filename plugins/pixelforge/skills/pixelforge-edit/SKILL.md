@@ -1,7 +1,7 @@
 ---
 name: pixelforge-edit
 description: Edits an image file the user already has with the PixelForge MCP tools and chooses the right tool for each change. Use it whenever the request is about changing an existing picture, such as "remove the background", "cut out the product", "make the background transparent", "crop this to 16:9", "resize to 512 px", "rotate", "flip", "blur", "sharpen", "grayscale", "watermark it", "remove the person from the photo", "add a lamp on the desk", "extend the image", "outpaint", "swap the background", "inpaint this area", "restyle it as watercolor", "turn this into a product shot", "upscale to 4K", "make it higher resolution", "enlarge for print", or "change only X and keep everything else". Also use it to check that an edit changed nothing else.
-allowed-tools: mcp__plugin_pixelforge_pixelforge__transform_image mcp__plugin_pixelforge_pixelforge__edit_image mcp__plugin_pixelforge_pixelforge__advanced_edit mcp__plugin_pixelforge_pixelforge__remove_background mcp__plugin_pixelforge_pixelforge__upscale_image mcp__plugin_pixelforge_pixelforge__compare_images mcp__plugin_pixelforge_pixelforge__generate_image mcp__plugin_pixelforge_pixelforge__analyze_image mcp__plugin_pixelforge_pixelforge__extract_text mcp__plugin_pixelforge_pixelforge__estimate_cost mcp__plugin_pixelforge_pixelforge__list_available_models mcp__plugin_pixelforge_pixelforge__get_server_info
+allowed-tools: mcp__plugin_pixelforge_pixelforge__transform_image mcp__plugin_pixelforge_pixelforge__edit_image mcp__plugin_pixelforge_pixelforge__advanced_edit mcp__plugin_pixelforge_pixelforge__remove_background mcp__plugin_pixelforge_pixelforge__upscale_image mcp__plugin_pixelforge_pixelforge__edit_video mcp__plugin_pixelforge_pixelforge__compare_images mcp__plugin_pixelforge_pixelforge__generate_image mcp__plugin_pixelforge_pixelforge__analyze_image mcp__plugin_pixelforge_pixelforge__extract_text mcp__plugin_pixelforge_pixelforge__estimate_cost mcp__plugin_pixelforge_pixelforge__list_available_models mcp__plugin_pixelforge_pixelforge__get_server_info
 ---
 
 # Editing an existing image with PixelForge
@@ -31,6 +31,7 @@ Work down the list and stop at the first match.
    anything whose text must not be redrawn).
 5. A cutout: `remove_background` gives the subject on flat white, never transparency.
    For a real alpha channel follow "Real cutouts" below.
+6. An existing video clip (`.mp4`, `.mov`, `.webm`): call `edit_video` (`gemini-omni-1.2-flash`) with `task="edit"`, `task="extend"` (3-10s continuation up to 30s), or `task="upscale"`. Retired `veo-*` model IDs are rejected with a migration error.
 
 ## Workflow for a model-driven edit
 

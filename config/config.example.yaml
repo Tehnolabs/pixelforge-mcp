@@ -31,7 +31,7 @@ storage:
 # Server configuration
 server:
   name: "pixelforge-mcp"
-  version: "0.10.0"
+  version: "0.11.0"
   log_level: "INFO"  # DEBUG, INFO, WARNING, ERROR
   timeout: 120  # CLI command timeout in seconds
 

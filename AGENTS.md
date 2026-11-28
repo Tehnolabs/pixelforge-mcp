@@ -143,7 +143,7 @@ claude mcp add pixelforge --scope user \
 
 JSON-configured clients take the same two keys in `env`. Verify with `get_server_info` (`backend.name` is `vertex_ai`). An API key variable set anywhere in the environment takes precedence: unset it or set `GOOGLE_GENAI_USE_VERTEXAI=true`. Keep the key file out of version control. Commands for every client: [docs/configuration.md](docs/configuration.md#use-a-service-account-instead-of-an-api-key).
 
-## Available Tools (20)
+## Available Tools (22)
 
 ### Generation
 | Tool | Description |
@@ -155,6 +155,8 @@ JSON-configured clients take the same two keys in `env`. Verify with `get_server
 | `batch_generate` | Generate up to 10 images in parallel |
 | `upscale_image` | Generative upscale to the next 1K/2K/4K tier (re-render with a Gemini image model) |
 | `advanced_edit` | Inpainting, outpainting, background swap, style transfer, product shots (prompt-driven, optional mask guidance) |
+| `generate_video` | Generate 3-15s MP4 video + stereo audio via `gemini-omni-1.2-flash` |
+| `edit_video` | Edit, extend (3-10s up to 30s), or upscale video clips via `gemini-omni-1.2-flash` |
 
 ### Analysis
 | Tool | Description |
@@ -253,7 +255,7 @@ export PATH="$HOME/.local/bin:$PATH"
 src/pixelforge_mcp/
 ├── __init__.py          # Package init
 ├── config.py            # Pydantic config, YAML loading, VERSION, VertexConfig
-├── server.py            # FastMCP server — 20 async tool definitions + helpers
+├── server.py            # FastMCP server — 22 async tool definitions + helpers
 ├── templates/
 │   ├── __init__.py      # Templates package
 │   └── prompts.yaml     # 24 curated prompt templates

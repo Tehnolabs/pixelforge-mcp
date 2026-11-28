@@ -1,6 +1,6 @@
 {
   "name": "pixelforge",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Generate, edit, analyze and transform images with Google Gemini image models through the pixelforge-mcp server, with skills for hero images, social cards, icon sets, diagrams, consistent characters and setup.",
   "author": {
     "name": "Tehnolabs",

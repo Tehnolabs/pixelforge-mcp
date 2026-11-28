@@ -29,6 +29,10 @@ white = region to change, interpreted semantically); remove_background \
 returns a flat background, never transparency; upscale_image re-renders at \
 the next 1K/2K/4K tier (generative, not pixel-exact; use transform_image \
 resize for exact scaling).
+- Video + stereo audio: generate_video (3-15s MP4 at 360p/720p/1080p/4K, \
+16:9 or 9:16, text-to-video, first/last frame interpolation, or up to 6 \
+reference_images) and edit_video (task="edit", "extend" 3-10s up to 30s, or \
+"upscale") via gemini-omni-1.2-flash (replaces retired Veo models).
 - Understand an image: analyze_image (custom prompt, optional grounding), \
 extract_text (OCR with confidence), detect_objects (bounding boxes), \
 compare_images (2-10 images), evaluate_image (calibrated noul/choice/score \
