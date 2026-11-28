@@ -4,7 +4,7 @@ MCP server for AI-powered image generation, editing, analysis, and transformatio
 
 ## Prerequisites
 
-- Python 3.10+
+- Python 3.11+
 - Google API key ([Get one here](https://aistudio.google.com/apikey)) or a Google Cloud project with Vertex AI
 - pipx ([Installation guide](https://pipx.pypa.io/stable/installation/))
 

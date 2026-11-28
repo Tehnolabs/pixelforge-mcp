@@ -22,7 +22,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       # The action pipes the prompt to the CLI verbatim, so values are
       # interpolated here with workflow expressions rather than shell variables.

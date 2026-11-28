@@ -1236,6 +1236,7 @@ class TestCallTextModel:
         call_kwargs = mock_client.aio.models.generate_content.call_args[1]
         assert call_kwargs["model"] == TEXT_MODEL
         assert call_kwargs["contents"] == "test prompt"
+        assert call_kwargs["config"].temperature is None
 
     @pytest.mark.asyncio
     async def test_call_text_model_empty(self):
@@ -2397,6 +2398,21 @@ class TestBackendSelection:
             client._get_genai_client()
 
         mock_client_cls.assert_not_called()
+
+    def test_beta_api_version_routes_gemini_to_v1beta_and_vertex_to_default(self):
+        gemini_client = ImagenAPIClient(api_key="test-key")
+        vertex_client = ImagenAPIClient(project_id="my-project")
+
+        assert gemini_client._beta_api_version() == "v1beta"
+        assert vertex_client._beta_api_version() is None
+
+    def test_http_options_optional_api_version(self):
+        default_opts = ImagenAPIClient._http_options()
+        beta_opts = ImagenAPIClient._http_options(api_version="v1beta")
+
+        assert default_opts.api_version is None
+        assert beta_opts.api_version == "v1beta"
+        assert beta_opts.retry_options.attempts == RETRY_ATTEMPTS
 
 
 class TestExtractImages:

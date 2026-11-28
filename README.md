@@ -29,7 +29,7 @@ An MCP server for AI-powered image generation, editing, analysis, and transforma
 
 ## Quick Start
 
-**Requirements:** Python 3.10+ and a [Google API key](https://aistudio.google.com/apikey) or a Google Cloud project with Vertex AI (see [Authentication](#authentication))
+**Requirements:** Python 3.11+ and a [Google API key](https://aistudio.google.com/apikey) or a Google Cloud project with Vertex AI (see [Authentication](#authentication))
 
 ### Install
 
