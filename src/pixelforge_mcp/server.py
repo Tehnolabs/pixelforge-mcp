@@ -120,6 +120,8 @@ def format_image_result(
         response["details"] = result.data
         if "warnings" in result.data:
             response["warnings"] = result.data["warnings"]
+        if "grounding_sources" in result.data:
+            response["grounding_sources"] = result.data["grounding_sources"]
     return response
 
 
@@ -143,6 +145,9 @@ async def generate_image(
     person_generation: Optional[str] = None,
     reference_images: Optional[List[str]] = None,
     thinking_budget: Optional[int] = None,
+    thinking_level: Optional[str] = None,
+    grounding: Optional[str] = None,
+    reference_video: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Generate an image from a text prompt using Google Gemini.
 
@@ -154,9 +159,9 @@ async def generate_image(
         temperature: Creativity level 0.0-2.0
         model: Model override. Options:
             - "gemini-nano-banana-2.1" (default): Best all-round,
-              panoramic, grounding
+              panoramic, grounding, thinking levels, video references
             - "gemini-3.1-flash-lite-image": Fastest, cheapest, 1K only
-            - "gemini-3.1-flash-image": Panoramic, grounding, 0.5K tier
+            - "gemini-3.1-flash-image": Deprecated previous-gen, 0.5K tier
             - "gemini-3-pro-image": Best text rendering, complex edits
         quality: Quality preset: "fast" (gemini-3.1-flash-lite-image),
             "balanced" (gemini-nano-banana-2.1), or "quality"
@@ -175,7 +180,11 @@ async def generate_image(
             consistency (up to 14 images on gemini-nano-banana-2.1
             and gemini-3.1-flash-image; 6 on gemini-3-pro-image)
         thinking_budget: Thinking budget for extended reasoning
-            (0-24576 tokens). Higher = deeper reasoning.
+            (0-24576 tokens). Mutually exclusive with thinking_level.
+        thinking_level: Native thinking level: "minimal", "medium", or "high"
+            (gemini-nano-banana-2.1 and gemini-3.1-flash-image).
+        grounding: Search grounding: "web" or "web_and_image".
+        reference_video: Optional local .mp4/.mov/.webm path or YouTube URL.
 
     Returns:
         Dictionary with generation result and image path(s)
@@ -189,10 +198,9 @@ async def generate_image(
         )
 
         generate_image(
-            prompt="Product photo of a watch",
-            model="gemini-3.1-flash-image",
-            image_size="4K",
-            output_format="webp"
+            prompt="Infographic of today's Mars rover milestones",
+            grounding="web_and_image",
+            thinking_level="high"
         )
     """
     logger.info(f"Generating image: {prompt[:50]}...")
@@ -212,6 +220,9 @@ async def generate_image(
             person_generation=person_generation,
             reference_images=reference_images,
             thinking_budget=thinking_budget,
+            thinking_level=thinking_level,
+            grounding=grounding,
+            reference_video=reference_video,
         )
 
         # Resolve quality preset
@@ -249,19 +260,26 @@ async def generate_image(
 
         # Generate all images in parallel
         async def _generate_one(path: Path) -> GenerationResult:
-            return await client.generate(
-                prompt=inputs.prompt,
-                output_path=path,
-                aspect_ratio=inputs.aspect_ratio,
-                temperature=inputs.temperature,
-                model=resolved_model,
-                safety_setting=inputs.safety_setting,
-                image_size=resolved_image_size,
-                person_generation=inputs.person_generation,
-                reference_images=inputs.reference_images,
-                output_format=inputs.output_format,
-                thinking_budget=inputs.thinking_budget,
-            )
+            gen_kwargs: Dict[str, Any] = {
+                "prompt": inputs.prompt,
+                "output_path": path,
+                "aspect_ratio": inputs.aspect_ratio,
+                "temperature": inputs.temperature,
+                "model": resolved_model,
+                "safety_setting": inputs.safety_setting,
+                "image_size": resolved_image_size,
+                "person_generation": inputs.person_generation,
+                "reference_images": inputs.reference_images,
+                "output_format": inputs.output_format,
+                "thinking_budget": inputs.thinking_budget,
+            }
+            if inputs.thinking_level is not None:
+                gen_kwargs["thinking_level"] = inputs.thinking_level
+            if inputs.grounding is not None:
+                gen_kwargs["grounding"] = inputs.grounding
+            if inputs.reference_video is not None:
+                gen_kwargs["reference_video"] = inputs.reference_video
+            return await client.generate(**gen_kwargs)
 
         raw_results = await asyncio.gather(
             *[_generate_one(p) for p in paths],
@@ -334,6 +352,9 @@ async def edit_image(
     temperature: float = 0.7,
     model: Optional[str] = None,
     output_format: str = "png",
+    thinking_level: Optional[str] = None,
+    grounding: Optional[str] = None,
+    reference_video: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Edit an existing image using a text prompt.
 
@@ -345,6 +366,10 @@ async def edit_image(
         model: Model override. Default "gemini-nano-banana-2.1";
             "gemini-3-pro-image" is best for complex multi-turn edits.
         output_format: File format: "png", "jpeg", or "webp"
+        thinking_level: Native thinking level: "minimal", "medium", or "high"
+            (gemini-nano-banana-2.1 and gemini-3.1-flash-image).
+        grounding: Search grounding: "web" or "web_and_image".
+        reference_video: Optional local .mp4/.mov/.webm path or YouTube URL.
 
     Returns:
         Dictionary with editing result and new image path
@@ -366,6 +391,9 @@ async def edit_image(
             temperature=temperature,
             model=model,
             output_format=output_format,
+            thinking_level=thinking_level,
+            grounding=grounding,
+            reference_video=reference_video,
         )
 
         output_path = generate_output_path(
@@ -375,14 +403,21 @@ async def edit_image(
         )
 
         client = get_api_client()
-        result = await client.edit(
-            prompt=inputs.prompt,
-            input_path=Path(inputs.input_image_path),
-            output_path=output_path,
-            temperature=inputs.temperature,
-            model=inputs.model,
-            output_format=inputs.output_format,
-        )
+        edit_kwargs: Dict[str, Any] = {
+            "prompt": inputs.prompt,
+            "input_path": Path(inputs.input_image_path),
+            "output_path": output_path,
+            "temperature": inputs.temperature,
+            "model": inputs.model,
+            "output_format": inputs.output_format,
+        }
+        if inputs.thinking_level is not None:
+            edit_kwargs["thinking_level"] = inputs.thinking_level
+        if inputs.grounding is not None:
+            edit_kwargs["grounding"] = inputs.grounding
+        if inputs.reference_video is not None:
+            edit_kwargs["reference_video"] = inputs.reference_video
+        result = await client.edit(**edit_kwargs)
 
         response = format_image_result(result, [output_path])
         if result.success:
@@ -731,6 +766,7 @@ async def advanced_edit(
     model: Optional[str] = None,
     output_filename: Optional[str] = None,
     output_format: str = "png",
+    thinking_level: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Edit an image with a specialized mode using a Gemini image model.
 
@@ -747,6 +783,8 @@ async def advanced_edit(
         model: Image model to use (default gemini-nano-banana-2.1)
         output_filename: Custom output filename (optional)
         output_format: Output format (png, jpeg, webp)
+        thinking_level: Native thinking level: "minimal", "medium", or "high"
+            (gemini-nano-banana-2.1 and gemini-3.1-flash-image).
 
     Returns:
         Dictionary with the edited image path and warnings
@@ -762,6 +800,7 @@ async def advanced_edit(
             model=model,
             output_filename=output_filename,
             output_format=output_format,
+            thinking_level=thinking_level,
         )
 
         output_path = generate_output_path(
@@ -771,15 +810,18 @@ async def advanced_edit(
         )
 
         client = get_api_client()
-        result = await client.advanced_edit(
-            image_path=Path(inputs.image_path),
-            prompt=inputs.prompt,
-            edit_mode=inputs.edit_mode,
-            output_path=output_path,
-            mask_path=Path(inputs.mask_path) if inputs.mask_path else None,
-            output_format=inputs.output_format,
-            model=inputs.model,
-        )
+        adv_kwargs: Dict[str, Any] = {
+            "image_path": Path(inputs.image_path),
+            "prompt": inputs.prompt,
+            "edit_mode": inputs.edit_mode,
+            "output_path": output_path,
+            "mask_path": Path(inputs.mask_path) if inputs.mask_path else None,
+            "output_format": inputs.output_format,
+            "model": inputs.model,
+        }
+        if inputs.thinking_level is not None:
+            adv_kwargs["thinking_level"] = inputs.thinking_level
+        result = await client.advanced_edit(**adv_kwargs)
 
         if result.success:
             data = result.data or {}

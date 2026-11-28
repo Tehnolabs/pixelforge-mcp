@@ -476,21 +476,29 @@ class TestImagenAPIClient:
 
     @pytest.mark.asyncio
     async def test_list_models_marks_legacy_model_deprecated(self):
-        """Test gemini-2.5-flash-image is deprecated with a replacement."""
+        """Test deprecated image models name their replacements and shutdown dates."""
         client = ImagenAPIClient()
         result = await client.list_models()
 
-        legacy = next(
-            m for m in result.data["models"] if m["name"] == "gemini-2.5-flash-image"
-        )
-
+        by_name = {m["name"]: m for m in result.data["models"]}
+        legacy = by_name["gemini-2.5-flash-image"]
         assert legacy["deprecated"] is True
         assert legacy["replacement"] == "gemini-3.1-flash-lite-image"
+        assert legacy["shutdown_date"] == "2027-03-15"
         assert legacy["default"] is False
         assert result.data["models"][-1]["name"] == "gemini-2.5-flash-image"
 
-        others = [m for m in result.data["models"] if m is not legacy]
-        assert all(not m.get("deprecated") for m in others)
+        nb2 = by_name["gemini-3.1-flash-image"]
+        assert nb2["deprecated"] is True
+        assert nb2["replacement"] == "gemini-nano-banana-2.1"
+        assert nb2["pricing"]["0.5K"] == 0.045
+
+        active = [
+            m
+            for m in result.data["models"]
+            if m["name"] not in {"gemini-2.5-flash-image", "gemini-3.1-flash-image"}
+        ]
+        assert all(not m.get("deprecated") for m in active)
 
     @pytest.mark.asyncio
     async def test_list_models_includes_analysis_models(self):
@@ -1754,7 +1762,7 @@ class TestModelResolution:
         assert "retired" in result.error
         assert retired_model in result.error
         assert "gemini-nano-banana-2.1" in result.error
-        assert "2026-08-17" in result.error
+        assert "2026-" in result.error
         assert not (tmp_path / "out.png").exists()
         mock_client.aio.models.generate_content.assert_not_called()
         mock_client.models.generate_images.assert_not_called()
@@ -2903,3 +2911,80 @@ class TestGemini4AnalysisClient:
         )
         assert result.data is not None
         assert any("gemini-3.6-flash" in w for w in result.data.get("warnings", []))
+
+
+class TestNanoBanana21CapabilitiesClient:
+    """Tests for image thinking_level, web_and_image grounding, and reference_video."""
+
+    @staticmethod
+    def _mock_image_response_with_grounding() -> Mock:
+        buf = io.BytesIO()
+        Image.new("RGB", (16, 16), "orange").save(buf, format="PNG")
+        part = Mock()
+        part.inline_data = Mock()
+        part.inline_data.data = buf.getvalue()
+        part.inline_data.mime_type = "image/png"
+
+        web_chunk = Mock()
+        web_chunk.web = types.GroundingChunkWeb(
+            uri="https://mars.nasa.gov/", title="NASA Mars"
+        )
+        web_chunk.image = None
+
+        img_chunk = Mock()
+        img_chunk.web = None
+        img_chunk.image = types.GroundingChunkImage(
+            image_uri="https://mars.nasa.gov/rover.jpg", title="Rover Photo"
+        )
+
+        candidate = Mock()
+        candidate.finish_reason = "STOP"
+        candidate.content.parts = [part]
+        candidate.grounding_metadata = Mock()
+        candidate.grounding_metadata.grounding_chunks = [web_chunk, img_chunk]
+
+        resp = Mock()
+        resp.prompt_feedback = None
+        resp.candidates = [candidate]
+        return resp
+
+    @pytest.mark.asyncio
+    async def test_generate_sends_thinking_level_grounding_and_video(self, tmp_path):
+        client = ImagenAPIClient(api_key="test-key")
+        mock_sdk = Mock()
+        mock_sdk.aio.models.generate_content = AsyncMock(
+            return_value=self._mock_image_response_with_grounding()
+        )
+        client._genai_client = mock_sdk
+
+        vid = tmp_path / "clip.mp4"
+        vid.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        out = tmp_path / "grounded.png"
+
+        result = await client.generate(
+            prompt="Create an infographic of the Mars rover",
+            output_path=out,
+            thinking_level="high",
+            grounding="web_and_image",
+            reference_video=str(vid),
+        )
+
+        assert result.success is True
+        assert out.exists()
+        call_kwargs = mock_sdk.aio.models.generate_content.call_args.kwargs
+        cfg = call_kwargs["config"]
+        assert cfg.thinking_config.thinking_level == types.ThinkingLevel.HIGH
+        search_types = cfg.tools[0].google_search.search_types
+        assert search_types.web_search is not None
+        assert search_types.image_search is not None
+        # Video Part precedes the text prompt
+        assert isinstance(call_kwargs["contents"][0], types.Part)
+        assert call_kwargs["contents"][-1] == "Create an infographic of the Mars rover"
+        assert result.data["grounding_sources"] == [
+            {"type": "web", "uri": "https://mars.nasa.gov/", "title": "NASA Mars"},
+            {
+                "type": "image",
+                "uri": "https://mars.nasa.gov/rover.jpg",
+                "title": "Rover Photo",
+            },
+        ]

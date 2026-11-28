@@ -69,10 +69,11 @@ for diagrams and slide visuals `pixelforge-diagrams`; for a recurring character 
 | Draft, placeholder, many cheap images | `quality="fast"` (gemini-3.1-flash-lite-image, 1K only) |
 | Text in the image, faces, brand assets | `quality="quality"` (gemini-3-pro-image at 2K) |
 | 2K or 4K on the default model | `model="gemini-nano-banana-2.1"`, `image_size="2K"` or `"4K"` |
-| Panoramic ratio (`1:4`, `4:1`, `1:8`, `8:1`) | `model="gemini-nano-banana-2.1"` (or `gemini-3.1-flash-image`) |
-| Small 0.5K drafts | `model="gemini-3.1-flash-image"`, `image_size="0.5K"` |
-| Style or character references | `reference_images=[...]`; see `pixelforge-characters` |
-| Complex layout with many elements | `quality="quality"` (gemini-3-pro-image, thinking always on); or try `thinking_budget=8192` on gemini-nano-banana-2.1 and drop it if the call fails |
+| Panoramic ratio (`1:4`, `4:1`, `1:8`, `8:1`) | `model="gemini-nano-banana-2.1"` |
+| Small 0.5K drafts | `model="gemini-3.1-flash-image"`, `image_size="0.5K"` (deprecated except for 0.5K) |
+| Style, character, or video references | `reference_images=[...]` or `reference_video="..."`; see `pixelforge-characters` |
+| Real-world facts or visual references | `grounding="web"` or `grounding="web_and_image"` on `gemini-nano-banana-2.1` |
+| Complex layout with many elements | `quality="quality"` (gemini-3-pro-image, thinking always on); or `thinking_level="high"` on `gemini-nano-banana-2.1` |
 
 A preset fixes the tier: `balanced` is always 1K and `quality` always 2K, whatever
 `image_size` says. To choose a tier yourself, pass `model` and `image_size`.
@@ -105,15 +106,10 @@ A preset fixes the tier: `balanced` is always 1K and `quality` always 2K, whatev
   gemini-3-pro-image.
 - `gemini-3.1-flash-lite-image` is also not optimized for reference images or multi-turn
   edits; switch model when either matters.
-- `generate_image` and `batch_generate` have no grounding; `use_grounding` exists only on
-  the analysis tools. Put the facts you need in the prompt instead of asking the model to
-  look them up.
-- `thinking_budget` is sent to the API as a token budget (0-24576), not a level, and the
-  tokens are billed. gemini-nano-banana-2.1 documents thinking as levels, so the API may
-  reject the budget there; if the call fails, remove the parameter or switch to
-  `gemini-3-pro-image`, where thinking is always on. Leave it unset for ordinary images.
+- `generate_image` and `edit_image` support `grounding="web"` (Nano Banana 2.1, 3.1 Flash Image, 3 Pro Image) and `grounding="web_and_image"` (Nano Banana 2.1, 3.1 Flash Image), returning `grounding_sources` when grounded; `gemini-3.1-flash-lite-image` and `batch_generate` have no grounding.
+- Prefer `thinking_level` (`"minimal"`, `"medium"`, `"high"`) over `thinking_budget` on `gemini-nano-banana-2.1`; `thinking_level` and `thinking_budget` are mutually exclusive, and `gemini-3-pro-image` has thinking always on.
 - `reference_images` takes up to 14 paths on gemini-nano-banana-2.1 and
-  gemini-3.1-flash-image and 6 on gemini-3-pro-image; each one is billed as input.
+  gemini-3.1-flash-image and 6 on gemini-3-pro-image; `reference_video` accepts a local `.mp4`/`.mov`/`.webm` file or YouTube `https://` URL on `gemini-nano-banana-2.1` and `gemini-3.1-flash-lite-image` (not `gemini-3-pro-image`).
 - "No image returned (finish_reason=...)" means the model answered with text or a filter
   stopped it. Start the prompt with "Create an image of" and remove ambiguous phrasing.
   "Content blocked by safety filter" on a harmless prompt: reword, then retry with

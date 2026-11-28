@@ -185,11 +185,11 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 ## Model Selection
 
 ### Image Models
-- **Default:** `gemini-nano-banana-2.1` — 1K/2K/4K, web+image grounding, thinking levels, panoramic ratios, up to 14 references, $0.0336/img at 1K
-- **Fastest/cheapest:** `gemini-3.1-flash-lite-image` — 1K only, no panoramic, no grounding, $0.0336/img
-- **Previous-gen workhorse:** `gemini-3.1-flash-image` — 0.5K/1K/2K/4K, panoramic, grounding, $0.067/img at 1K
-- **Max text fidelity:** `gemini-3-pro-image` — best text rendering, complex multi-turn edits, $0.134/img at 1K/2K
-- **Deprecated:** `gemini-2.5-flash-image` — shutdown announced, use `gemini-3.1-flash-lite-image`
+- **Default:** `gemini-nano-banana-2.1` — 1K/2K/4K, `web` + `web_and_image` grounding, `thinking_level` (`minimal`/`medium`/`high`), panoramic ratios, up to 14 image references + `reference_video`, $0.0336/img at 1K
+- **Fastest/cheapest:** `gemini-3.1-flash-lite-image` — 1K only, no panoramic, no grounding, supports `reference_video`, $0.0336/img
+- **Max text fidelity:** `gemini-3-pro-image` — best text rendering, complex multi-turn edits, `web` grounding, $0.134/img at 1K/2K
+- **Deprecated (0.5K tier):** `gemini-3.1-flash-image` — deprecated 2026-10-06 (replace with `gemini-nano-banana-2.1`), still active for `0.5K` ($0.045/img)
+- **Deprecated:** `gemini-2.5-flash-image` — shutdown `2027-03-15`, use `gemini-3.1-flash-lite-image`
 
 Panoramic ratios (1:4, 4:1, 1:8, 8:1) require `gemini-nano-banana-2.1` or `gemini-3.1-flash-image`. `0.5K` is `gemini-3.1-flash-image` only and is sent to the API as `512px`; `gemini-3.1-flash-lite-image` is 1K only. `generate_image` rejects a size the chosen model cannot output.
 

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-11-29
+
+### Added
+
+- Native `thinking_level` (`minimal`, `medium`, `high`, mutually exclusive with `thinking_budget`) on `generate_image`, `edit_image`, and `advanced_edit` for `gemini-nano-banana-2.1` and `gemini-3.1-flash-image`
+- Search grounding (`grounding="web"` and `grounding="web_and_image"` via `types.SearchTypes`) on `generate_image` and `edit_image`, returning extracted `grounding_sources` citations
+- Video-to-image reference support (`reference_video` accepting a local `.mp4`/`.mov`/`.webm` file or YouTube `https://` URL) on `generate_image` and `edit_image`
+- Lifecycle metadata updates: `gemini-3.1-flash-image` marked deprecated (`replacement="gemini-nano-banana-2.1"`, retaining `0.5K` support), `shutdown_date="2027-03-15"` added to `gemini-2.5-flash-image`, and `gemini-2.5-flash-image-preview` + `gemini-2.0-flash-preview-image-generation` added to `RETIRED_MODELS`
+
 ## [0.9.0] - 2026-11-29
 
 ### Added
