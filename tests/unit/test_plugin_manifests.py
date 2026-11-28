@@ -187,6 +187,14 @@ def test_manifest_paths_exist(manifests: Dict[str, Dict[str, Any]]) -> None:
         for key in ("skills", "mcpServers"):
             assert (PLUGIN / manifest[key]).exists(), f"{client}: {key} missing"
     assert (PLUGIN / manifests["cursor"]["logo"]).is_file()
+    assert (PLUGIN / manifests["claude"]["icon"]).is_file()
+
+
+def test_plugin_and_package_svg_icons_stay_identical() -> None:
+    plugin_svg = (PLUGIN / "assets" / "icon.svg").read_bytes()
+    package_svg = (ROOT / "src" / "pixelforge_mcp" / "assets" / "icon.svg").read_bytes()
+    assert plugin_svg == package_svg
+    assert b"PixelForge" in plugin_svg
 
 
 def test_descriptions_are_within_limits(manifests: Dict[str, Dict[str, Any]]) -> None:

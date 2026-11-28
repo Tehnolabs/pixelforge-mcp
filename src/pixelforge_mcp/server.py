@@ -10,6 +10,7 @@ from fastmcp import FastMCP
 from pydantic import ValidationError
 
 from .config import get_config
+from .icons import SERVER_ICONS, WEBSITE_URL
 from .instructions import SERVER_INSTRUCTIONS
 from .utils.api_client import GenerationResult, ImagenAPIClient
 from .utils.validation import (
@@ -41,7 +42,12 @@ logger = logging.getLogger(__name__)
 
 
 # Initialize FastMCP server
-mcp = FastMCP("pixelforge-mcp", instructions=SERVER_INSTRUCTIONS)
+mcp = FastMCP(
+    "pixelforge-mcp",
+    instructions=SERVER_INSTRUCTIONS,
+    website_url=WEBSITE_URL,
+    icons=SERVER_ICONS,
+)
 
 
 # Initialize API client (will be set on first use)
@@ -122,7 +128,7 @@ def format_image_result(
 # ------------------------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def generate_image(
     prompt: str,
     output_filename: Optional[str] = None,
@@ -320,7 +326,7 @@ async def generate_image(
         }
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def edit_image(
     prompt: str,
     input_image_path: str,
@@ -408,7 +414,7 @@ async def edit_image(
         }
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def remove_background(
     image_path: str,
     output_filename: Optional[str] = None,
@@ -479,7 +485,7 @@ async def remove_background(
         }
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def transform_image(
     image_path: str,
     operation: str,
@@ -640,7 +646,7 @@ async def transform_image(
 # ------------------------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def upscale_image(
     image_path: str,
     upscale_factor: str = "x2",
@@ -716,7 +722,7 @@ async def upscale_image(
         return {"success": False, "message": str(e)}
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def advanced_edit(
     image_path: str,
     prompt: str,
@@ -803,7 +809,7 @@ async def advanced_edit(
 # ------------------------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def analyze_image(
     image_path: str,
     prompt: Optional[str] = None,
@@ -871,7 +877,7 @@ async def analyze_image(
         }
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def extract_text(
     image_path: str,
     model: Optional[str] = None,
@@ -932,7 +938,7 @@ async def extract_text(
         }
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def detect_objects(
     image_path: str,
     objects: Optional[str] = None,
@@ -1006,7 +1012,7 @@ async def detect_objects(
         }
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def compare_images(
     image_paths: List[str],
     prompt: Optional[str] = None,
@@ -1092,7 +1098,7 @@ async def compare_images(
 # ------------------------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def optimize_prompt(
     prompt: str, style: Optional[str] = None, model: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -1155,7 +1161,7 @@ async def optimize_prompt(
         }
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def list_templates(
     category: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -1193,7 +1199,7 @@ async def list_templates(
         return {"success": False, "message": str(e)}
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def apply_template(
     template_name: str,
     subject: str,
@@ -1249,7 +1255,7 @@ async def apply_template(
         return {"success": False, "message": str(e)}
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def estimate_cost(
     operation: str,
     model: Optional[str] = None,
@@ -1347,7 +1353,7 @@ async def estimate_cost(
 # ------------------------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def list_history(
     limit: int = 20,
     offset: int = 0,
@@ -1380,7 +1386,7 @@ async def list_history(
     }
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def get_generation_details(
     generation_id: str,
 ) -> Dict[str, Any]:
@@ -1406,7 +1412,7 @@ async def get_generation_details(
         }
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def batch_generate(
     prompts: List[str],
     model: Optional[str] = None,
@@ -1506,7 +1512,7 @@ async def batch_generate(
 # ------------------------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 async def list_available_models() -> Dict[str, Any]:
     """List all available image generation models with capabilities.
 
@@ -1574,7 +1580,7 @@ async def list_available_models() -> Dict[str, Any]:
         }
 
 
-@mcp.tool()
+@mcp.tool(icons=SERVER_ICONS)
 def get_server_info() -> Dict[str, Any]:
     """Get MCP server configuration, capabilities, and available tools.
 

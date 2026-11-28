@@ -87,7 +87,7 @@ class TestServerConfig:
         """Test ServerConfig uses correct defaults."""
         config = ServerConfig()
         assert config.name == "pixelforge-mcp"
-        assert config.version == "0.8.1"
+        assert config.version == "0.8.2"
         assert config.log_level == "INFO"
 
 
