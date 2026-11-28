@@ -31,11 +31,14 @@ the next 1K/2K/4K tier (generative, not pixel-exact; use transform_image \
 resize for exact scaling).
 - Understand an image: analyze_image (custom prompt, optional grounding), \
 extract_text (OCR with confidence), detect_objects (bounding boxes), \
-compare_images (2-10 images). Analysis defaults to gemini-3.5-flash-lite; \
-use gemini-3.6-flash or gemini-4-hydrogen for balanced daily work, \
-gemini-4-neon or gemini-3.8-flash for dense OCR/diagrams, gemini-4-argon or \
-gemini-4-carbon for deepest multi-image reasoning, and thinking_level \
-(minimal, low, medium, high, xhigh per model) when deeper reasoning helps.
+compare_images (2-10 images), evaluate_image (calibrated noul/choice/score \
+visual QA on 1-10 images via gemini-decision-1, Gemini API v1beta only; on \
+Vertex AI use analyze_image/compare_images with gemini-4-hydrogen). Analysis \
+defaults to gemini-3.5-flash-lite; use gemini-3.6-flash or gemini-4-hydrogen \
+for balanced daily work, gemini-4-neon or gemini-3.8-flash for dense \
+OCR/diagrams, gemini-4-argon or gemini-4-carbon for deepest multi-image \
+reasoning, and thinking_level (minimal, low, medium, high, xhigh per model) \
+when deeper reasoning helps.
 - Plan: optimize_prompt before generating, list_templates and \
 apply_template for curated prompts, estimate_cost before batches, \
 list_available_models for live capabilities and prices, get_server_info for \

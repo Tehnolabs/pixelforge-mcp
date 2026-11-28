@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-29
+
+### Added
+
+- `evaluate_image` tool powered by `gemini-decision-1` (`client.aio.decisions.create` on Gemini Developer API `v1beta`), evaluating 1-100 batched `noul` (yes/no), `choice` (A/B/N), and `score` (ordered rubric) questions across 1-10 shared images with calibrated `confidence` and `probabilities` ($0.10 / 1M input tokens, zero output tokens)
+- Clear Vertex AI guard on `evaluate_image` directing Vertex-only callers to `analyze_image` / `compare_images` with `model="gemini-4-hydrogen"` until Vertex AI serves `gemini-decision-1`
+- `operation="evaluate"` support in `estimate_cost` and `decision_models` metadata in `list_available_models`
+
 ## [0.9.1] - 2026-11-29
 
 ### Added

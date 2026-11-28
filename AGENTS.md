@@ -143,7 +143,7 @@ claude mcp add pixelforge --scope user \
 
 JSON-configured clients take the same two keys in `env`. Verify with `get_server_info` (`backend.name` is `vertex_ai`). An API key variable set anywhere in the environment takes precedence: unset it or set `GOOGLE_GENAI_USE_VERTEXAI=true`. Keep the key file out of version control. Commands for every client: [docs/configuration.md](docs/configuration.md#use-a-service-account-instead-of-an-api-key).
 
-## Available Tools (19)
+## Available Tools (20)
 
 ### Generation
 | Tool | Description |
@@ -163,6 +163,7 @@ JSON-configured clients take the same two keys in `env`. Verify with `get_server
 | `extract_text` | OCR — extract text with confidence levels |
 | `detect_objects` | Detect objects with bounding boxes |
 | `compare_images` | Compare 2-10 images |
+| `evaluate_image` | Calibrated `noul` / `choice` / `score` visual QA via `gemini-decision-1` (Gemini API `v1beta`) |
 
 Analysis tools and `optimize_prompt` accept a `model` override and optional `thinking_level` (default `gemini-3.5-flash-lite`; or `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-3.8-flash`, `gemini-3.6-flash`).
 
@@ -252,7 +253,7 @@ export PATH="$HOME/.local/bin:$PATH"
 src/pixelforge_mcp/
 ├── __init__.py          # Package init
 ├── config.py            # Pydantic config, YAML loading, VERSION, VertexConfig
-├── server.py            # FastMCP server — 19 async tool definitions + helpers
+├── server.py            # FastMCP server — 20 async tool definitions + helpers
 ├── templates/
 │   ├── __init__.py      # Templates package
 │   └── prompts.yaml     # 24 curated prompt templates

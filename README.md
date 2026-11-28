@@ -238,6 +238,7 @@ Verify by asking your client for `get_server_info`: `backend.name` should be `ve
 | `extract_text` | OCR — extract text with confidence levels |
 | `detect_objects` | Detect objects with bounding boxes |
 | `compare_images` | Compare 2-10 images for differences |
+| `evaluate_image` | Calibrated `noul` (yes/no), `choice` (A/B/N), and `score` rubric QA on 1-10 images via `gemini-decision-1` (Gemini API `v1beta`) |
 
 Analysis tools and `optimize_prompt` accept a `model` override and optional `thinking_level` (`minimal`, `low`, `medium`, `high`, `xhigh`). The default is `gemini-3.5-flash-lite`; use `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-3.8-flash`, or `gemini-3.6-flash` for harder OCR or reasoning.
 

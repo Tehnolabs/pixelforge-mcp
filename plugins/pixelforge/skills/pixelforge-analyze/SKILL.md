@@ -1,18 +1,19 @@
 ---
 name: pixelforge-analyze
 description: Understands image files with the PixelForge MCP server. Describes a picture or screenshot, writes alt text, runs OCR with per-block confidence, finds objects with bounding boxes, and compares two to ten images for QA. Use it whenever the user asks what is in an image, to describe or summarise a screenshot, to write or audit alt text for accessibility, to extract or OCR text, to find where something sits in a picture (logo, face, product, button), to check whether a screenshot matches a mockup, to list what changed between two versions, or to verify that a generated image matches its brief including the spelling of rendered text. Reach for it after any pixelforge generation or edit to confirm the result before reporting it.
-allowed-tools: mcp__plugin_pixelforge_pixelforge__analyze_image mcp__plugin_pixelforge_pixelforge__extract_text mcp__plugin_pixelforge_pixelforge__detect_objects mcp__plugin_pixelforge_pixelforge__compare_images mcp__plugin_pixelforge_pixelforge__estimate_cost mcp__plugin_pixelforge_pixelforge__list_available_models mcp__plugin_pixelforge_pixelforge__transform_image
+allowed-tools: mcp__plugin_pixelforge_pixelforge__analyze_image mcp__plugin_pixelforge_pixelforge__extract_text mcp__plugin_pixelforge_pixelforge__detect_objects mcp__plugin_pixelforge_pixelforge__compare_images mcp__plugin_pixelforge_pixelforge__evaluate_image mcp__plugin_pixelforge_pixelforge__estimate_cost mcp__plugin_pixelforge_pixelforge__list_available_models mcp__plugin_pixelforge_pixelforge__transform_image
 ---
 
 # PixelForge image analysis
 
-Four read-only tools on the PixelForge MCP server turn an image file into text: `analyze_image` (description or any question), `extract_text` (OCR with per-block confidence), `detect_objects` (labels with bounding boxes) and `compare_images` (2 to 10 images in one call). None of them returns pixels, so the answer is only as good as the question. Ask narrow questions and demand a fixed output shape.
+Five read-only tools on the PixelForge MCP server turn an image file into structured answers: `analyze_image` (description or any question), `extract_text` (OCR with per-block confidence), `detect_objects` (labels with bounding boxes), `compare_images` (2 to 10 images in one call) and `evaluate_image` (calibrated `noul`, `choice` and `score` decisions over 1 to 10 images via `gemini-decision-1` on the Gemini Developer API). None of them returns pixels, so the answer is only as good as the question. Ask narrow questions and demand a fixed output shape.
 
 ## Pick the tool
 
 | Need | Call | Read in the result |
 |---|---|---|
-| Describe, classify, answer a question, verify against a brief | `analyze_image` with a targeted `prompt` | `analysis` (free text) |
+| Calibrated yes/no checklist, A/B winner, or rubric score with probabilities | `evaluate_image` with `questions={...}` (Gemini API only; on Vertex AI fall back to `analyze_image`/`compare_images` with `gemini-4-hydrogen`) | `answers[qid]` (`noul`/`choice`/`score`, `confidence`, `probabilities`) |
+| Describe, classify, answer an open question, verify against a brief | `analyze_image` with a targeted `prompt` | `analysis` (free text) |
 | Read text, check the spelling of rendered text | `extract_text` | `text`, `blocks[].text`, `blocks[].confidence` (`high`, `medium`, `low`) |
 | Locate, count, or crop to a subject | `detect_objects` with an `objects` phrase | `detections[].label`, `detections[].box_2d`, `detections[].confidence`, `count` |
 | Screenshot vs mockup, before vs after, drift across variants | `compare_images` with a `prompt` that names each image by position | `comparison` (free text) |

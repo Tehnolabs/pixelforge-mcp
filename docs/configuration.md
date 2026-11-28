@@ -237,7 +237,7 @@ storage:
 
 server:
   name: "pixelforge-mcp"
-  version: "0.9.1"
+  version: "0.10.0"
   log_level: "INFO"
 
 vertex:

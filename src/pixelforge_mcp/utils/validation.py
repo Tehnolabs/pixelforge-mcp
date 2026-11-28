@@ -2,7 +2,7 @@
 
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, TypedDict
+from typing import Any, Dict, List, Optional, TypedDict
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -136,6 +136,17 @@ ANALYSIS_MODELS: List[str] = [
     "gemini-4-argon",
     "gemini-4-carbon",
 ]
+
+# Decision / structured visual QA models (Gemini Developer API v1beta).
+DECISION_MODELS = [
+    "gemini-decision-1",
+]
+
+DEFAULT_DECISION_MODEL = "gemini-decision-1"
+
+DECISION_QUESTION_TYPES = ["noul", "choice", "score"]
+
+COST_OPERATIONS = ["generate", "edit", "analyze", "evaluate"]
 
 DEFAULT_MODEL = "gemini-nano-banana-2.1"
 DEFAULT_ANALYSIS_MODEL = "gemini-3.5-flash-lite"
@@ -272,6 +283,9 @@ COST_TABLE = {
     },
     "gemini-4-carbon": {
         "analyze": 0.016,
+    },
+    "gemini-decision-1": {
+        "evaluate": 0.0001,
     },
 }
 
@@ -1011,6 +1025,163 @@ class CompareImagesInput(BaseModel):
         return self
 
 
+def _validate_decision_questions(
+    questions: Dict[str, Dict[str, Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """Validate structured questions for gemini-decision-1."""
+    if not questions:
+        raise ValueError("At least 1 decision question is required")
+    if len(questions) > 100:
+        raise ValueError("Maximum 100 decision questions allowed per call")
+
+    normalized: Dict[str, Dict[str, Any]] = {}
+    for qid, raw_spec in questions.items():
+        clean_id = str(qid).strip()
+        if not clean_id:
+            raise ValueError("Question identifiers cannot be empty")
+        if not isinstance(raw_spec, dict):
+            raise ValueError(f"Question '{clean_id}' must be a dictionary")
+
+        qtype = str(raw_spec.get("type", "")).strip().lower()
+        if qtype not in DECISION_QUESTION_TYPES:
+            raise ValueError(
+                f"Question '{clean_id}' has invalid type '{qtype}'. "
+                f"Must be one of: {', '.join(DECISION_QUESTION_TYPES)}"
+            )
+
+        instructions = raw_spec.get("instructions")
+        if not isinstance(instructions, str) or not instructions.strip():
+            raise ValueError(
+                f"Question '{clean_id}' requires non-empty string 'instructions'"
+            )
+        instructions = _validate_prompt_text(instructions)
+
+        spec: Dict[str, Any] = {
+            "type": qtype,
+            "instructions": instructions,
+        }
+        criteria = raw_spec.get("criteria")
+
+        if qtype == "noul":
+            if criteria is not None:
+                if not isinstance(criteria, dict):
+                    raise ValueError(
+                        f"Noul question '{clean_id}' criteria must be a dictionary "
+                        "with optional 'true_description' / 'false_description'"
+                    )
+                allowed_keys = {"true_description", "false_description"}
+                unknown_keys = set(criteria) - allowed_keys
+                if unknown_keys:
+                    raise ValueError(
+                        f"Noul question '{clean_id}' has unknown criteria keys: "
+                        f"{', '.join(sorted(unknown_keys))}"
+                    )
+                clean_noul: Dict[str, str] = {}
+                for k, val in criteria.items():
+                    if val is not None:
+                        if not isinstance(val, str) or not val.strip():
+                            raise ValueError(
+                                f"Noul question '{clean_id}' '{k}' must be non-empty"
+                            )
+                        clean_noul[k] = val.strip()
+                if clean_noul:
+                    spec["criteria"] = clean_noul
+        elif qtype == "choice":
+            if not isinstance(criteria, dict) or not (2 <= len(criteria) <= 255):
+                raise ValueError(
+                    f"Choice question '{clean_id}' requires 'criteria' as a dict "
+                    "of 2 to 255 option_id -> description pairs"
+                )
+            clean_choices: Dict[str, str] = {}
+            for opt_id, desc in criteria.items():
+                opt_key = str(opt_id).strip()
+                if not opt_key or not isinstance(desc, str) or not desc.strip():
+                    raise ValueError(
+                        f"Choice question '{clean_id}' options must have non-empty "
+                        "keys and string descriptions"
+                    )
+                clean_choices[opt_key] = desc.strip()
+            spec["criteria"] = clean_choices
+        elif qtype == "score":
+            if not isinstance(criteria, list) or not (2 <= len(criteria) <= 255):
+                raise ValueError(
+                    f"Score question '{clean_id}' requires 'criteria' as a list "
+                    "of 2 to 255 rubric level strings"
+                )
+            clean_rubric: List[str] = []
+            for item in criteria:
+                if not isinstance(item, str) or not item.strip():
+                    raise ValueError(
+                        f"Score question '{clean_id}' rubric levels must be "
+                        "non-empty strings"
+                    )
+                clean_rubric.append(item.strip())
+            spec["criteria"] = clean_rubric
+
+        normalized[clean_id] = spec
+    return normalized
+
+
+class EvaluateImageInput(BaseModel):
+    """Input validation for structured visual QA via gemini-decision-1."""
+
+    image_paths: List[str] = Field(
+        ...,
+        description="Paths to 1 to 10 local images evaluated as shared input",
+    )
+    questions: Dict[str, Dict[str, Any]] = Field(
+        ...,
+        description="1 to 100 structured questions keyed by question ID. "
+        "Each question has 'type' ('noul', 'choice', or 'score'), "
+        "'instructions', and type-specific 'criteria'.",
+    )
+    context: Optional[str] = Field(
+        None,
+        description="Optional shared context text evaluated with the images",
+    )
+    model: Optional[str] = Field(
+        None,
+        description=f"Decision model override (default: {DEFAULT_DECISION_MODEL})",
+    )
+
+    @field_validator("image_paths")
+    @classmethod
+    def validate_image_paths(cls, v: List[str]) -> List[str]:
+        if len(v) < 1:
+            raise ValueError("At least 1 image is required for evaluate_image")
+        if len(v) > 10:
+            raise ValueError("Maximum 10 images allowed for evaluate_image")
+        return [_validate_image_path(p) for p in v]
+
+    @field_validator("questions")
+    @classmethod
+    def validate_questions(
+        cls, v: Dict[str, Dict[str, Any]]
+    ) -> Dict[str, Dict[str, Any]]:
+        return _validate_decision_questions(v)
+
+    @field_validator("context")
+    @classmethod
+    def validate_context(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_optional_prompt(v)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        stripped = v[len("models/") :] if v.startswith("models/") else v
+        if stripped not in DECISION_MODELS:
+            raise ValueError(
+                f"Invalid decision model '{v}'. "
+                f"Must be one of: {', '.join(DECISION_MODELS)}"
+            )
+        return stripped
+
+
 class RemoveBackgroundInput(BaseModel):
     """Input validation for background removal."""
 
@@ -1184,7 +1355,7 @@ class EstimateCostInput(BaseModel):
 
     operation: str = Field(
         ...,
-        description="Operation type: generate, edit, or analyze",
+        description="Operation type: generate, edit, analyze, or evaluate",
     )
     model: Optional[str] = Field(
         None,
@@ -1196,9 +1367,9 @@ class EstimateCostInput(BaseModel):
     @classmethod
     def validate_operation(cls, v: str) -> str:
         v = v.lower()
-        if v not in ["generate", "edit", "analyze"]:
+        if v not in COST_OPERATIONS:
             raise ValueError(
-                "Invalid operation. " "Must be one of: generate, edit, analyze"
+                f"Invalid operation. Must be one of: {', '.join(COST_OPERATIONS)}"
             )
         return v
 
