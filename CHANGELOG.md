@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-11-29
+
+### Added
+
+- PixelForge pixel-anvil and rising pixel sparks brand icon across the MCP server, all MCP tools, and the Claude Code, Codex, and Cursor plugin bundles
+- MCP SEP-973 `icons` (`image/png` at `64x64` and `128x128` plus `image/svg+xml` as offline-safe `data:` URIs) and `website_url` on `FastMCP` and every `@mcp.tool()` registration
+- `icon`, `documentationUrl`, and `supportUrl` directory metadata in `plugins/pixelforge/.claude-plugin/plugin.json`
+
 ## [0.8.1] - 2026-11-29
 
 ### Changed
@@ -234,7 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 72 unit tests with full coverage
 - PyPI package distribution via pipx
 
-[Unreleased]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.6.0...v0.7.0

@@ -47,9 +47,11 @@ output/
 *.jpeg
 *.webp
 
-# Allow doc assets
+# Allow doc and icon assets
 !docs/assets/**
 !demo/assets/**
+!plugins/pixelforge/assets/**
+!src/pixelforge_mcp/assets/**
 
 # Testing
 .pytest_cache/

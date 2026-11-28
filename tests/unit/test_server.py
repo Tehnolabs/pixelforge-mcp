@@ -1325,9 +1325,27 @@ class TestAdvancedEditHandler:
 
 
 class TestToolCount:
-    """The documented tool count must match the registered tools."""
+    """The documented tool count and MCP icons must match the registered tools."""
 
     def test_nineteen_tools_registered(self):
-        """Count @mcp.tool() registrations in the server source."""
+        """Count @mcp.tool(icons=SERVER_ICONS) registrations in the server source."""
         source = Path(server_module.__file__).read_text()
-        assert source.count("@mcp.tool()") == 19
+        assert source.count("@mcp.tool(icons=SERVER_ICONS)") == 19
+        assert source.count("@mcp.tool()") == 0
+
+    @pytest.mark.asyncio
+    async def test_server_and_every_tool_expose_brand_icons(self):
+        """FastMCP server and every registered tool carry PNG and SVG data-URI icons."""
+        from pixelforge_mcp.icons import SERVER_ICONS, WEBSITE_URL
+
+        assert server_module.mcp.website_url == WEBSITE_URL
+        assert len(SERVER_ICONS) == 3
+        mime_types = [icon.mime_type for icon in SERVER_ICONS]
+        assert mime_types == ["image/png", "image/png", "image/svg+xml"]
+        for icon in SERVER_ICONS:
+            assert icon.src.startswith(f"data:{icon.mime_type};base64,")
+
+        tools = await server_module.mcp.list_tools()
+        assert len(tools) == 19
+        for tool in tools:
+            assert tool.icons is not None and len(tool.icons) == 3, tool.name
