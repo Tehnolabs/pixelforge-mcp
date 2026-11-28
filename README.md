@@ -239,7 +239,7 @@ Verify by asking your client for `get_server_info`: `backend.name` should be `ve
 | `detect_objects` | Detect objects with bounding boxes |
 | `compare_images` | Compare 2-10 images for differences |
 
-Analysis tools and `optimize_prompt` accept a `model` override. The default is `gemini-3.5-flash-lite`; use `gemini-3.8-flash` for harder OCR or reasoning.
+Analysis tools and `optimize_prompt` accept a `model` override and optional `thinking_level` (`minimal`, `low`, `medium`, `high`, `xhigh`). The default is `gemini-3.5-flash-lite`; use `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-3.8-flash`, or `gemini-3.6-flash` for harder OCR or reasoning.
 
 ### Utility
 
@@ -280,12 +280,17 @@ PixelForge supports **per-request model switching** with 4 stable Gemini image m
 
 ### Analysis Models (text)
 
-Used by `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, and `optimize_prompt`. Override per request with `model=`.
+Used by `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, and `optimize_prompt`. Override per request with `model=` and `thinking_level=`.
 
 | Model | Notes |
 |-------|-------|
-| `gemini-3.5-flash-lite` (default) | $0.30 in / $2.50 out per 1M tokens |
-| `gemini-3.8-flash` | Strongest. $0.75 in / $3.75 out per 1M tokens |
+| `gemini-3.5-flash-lite` (default) | Everyday low-cost analysis; $0.30 in / $2.50 out per 1M tokens |
+| `gemini-3.6-flash` | Balanced Gemini 3.6 workhorse; $0.75 in / $3.75 out per 1M tokens |
+| `gemini-3.8-flash` | Strong OCR & detection; $0.75 in / $3.75 out per 1M tokens |
+| `gemini-4-hydrogen` | Gemini 4 daily driver (`thinking_level` up to `xhigh`); $1.50 in / $7.50 out per 1M tokens |
+| `gemini-4-neon` | Dense OCR, diagrams, charts & UI (`thinking_level` up to `xhigh`); $3.00 in / $15.00 out per 1M tokens |
+| `gemini-4-argon` | Token-efficient frontier Gemini 4 reasoning (`low`/`medium`/`high`); $4.00 in / $20.00 out per 1M tokens |
+| `gemini-4-carbon` | Strongest Gemini 4 multimodal reasoning (`low`/`medium`/`high`); $4.00 in / $20.00 out per 1M tokens |
 
 ### Quality Presets
 

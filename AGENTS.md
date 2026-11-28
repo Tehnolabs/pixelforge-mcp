@@ -164,7 +164,7 @@ JSON-configured clients take the same two keys in `env`. Verify with `get_server
 | `detect_objects` | Detect objects with bounding boxes |
 | `compare_images` | Compare 2-10 images |
 
-Analysis tools and `optimize_prompt` accept a `model` override (default `gemini-3.5-flash-lite`; or `gemini-3.8-flash` for harder OCR or reasoning).
+Analysis tools and `optimize_prompt` accept a `model` override and optional `thinking_level` (default `gemini-3.5-flash-lite`; or `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-3.8-flash`, `gemini-3.6-flash`).
 
 ### Utility
 | Tool | Description |
@@ -197,7 +197,12 @@ Panoramic ratios (1:4, 4:1, 1:8, 8:1) require `gemini-nano-banana-2.1` or `gemin
 
 ### Analysis Models
 - **Default:** `gemini-3.5-flash-lite` — $0.30 in / $2.50 out per 1M tokens
-- **Strongest:** `gemini-3.8-flash` — $0.75 in / $3.75 out per 1M tokens
+- **Balanced 3.6:** `gemini-3.6-flash` — $0.75 in / $3.75 out per 1M tokens
+- **Strong 3.8 OCR/detection:** `gemini-3.8-flash` — $0.75 in / $3.75 out per 1M tokens
+- **Gemini 4 daily driver:** `gemini-4-hydrogen` — `thinking_level` up to `xhigh`, $1.50 in / $7.50 out per 1M tokens
+- **Gemini 4 OCR & diagrams:** `gemini-4-neon` — `thinking_level` up to `xhigh`, $3.00 in / $15.00 out per 1M tokens
+- **Gemini 4 token-efficient frontier:** `gemini-4-argon` — `low`/`medium`/`high`, $4.00 in / $20.00 out per 1M tokens
+- **Gemini 4 strongest reasoning:** `gemini-4-carbon` — `low`/`medium`/`high`, $4.00 in / $20.00 out per 1M tokens
 
 ### Quality Presets
 Use `quality="fast"` (`gemini-3.1-flash-lite-image`), `"balanced"` (`gemini-nano-banana-2.1`, 1K), or `"quality"` (`gemini-3-pro-image`, 2K) instead of choosing a model manually.

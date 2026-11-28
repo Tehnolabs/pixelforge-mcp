@@ -129,17 +129,47 @@ IMAGE_MODELS: List[str] = [
 # Text models used by the analysis tools
 ANALYSIS_MODELS: List[str] = [
     "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
     "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-4-argon",
+    "gemini-4-carbon",
 ]
 
 DEFAULT_MODEL = "gemini-nano-banana-2.1"
 DEFAULT_ANALYSIS_MODEL = "gemini-3.5-flash-lite"
+
+# Supported thinking levels across Gemini 3.5+, 3.8, and Gemini 4 models.
+THINKING_LEVELS: List[str] = ["minimal", "low", "medium", "high", "xhigh"]
+
+# Per-model supported thinking_level values (Gemini API & Vertex AI, 2026-11).
+MODEL_THINKING_LEVELS: Dict[str, List[str]] = {
+    "gemini-3.5-flash-lite": ["minimal", "low", "medium", "high"],
+    "gemini-3.6-flash": ["minimal", "low", "medium", "high"],
+    "gemini-3.8-flash": ["low", "medium", "high"],
+    "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+    "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+    "gemini-4-argon": ["low", "medium", "high"],
+    "gemini-4-carbon": ["low", "medium", "high"],
+}
 
 # Preview IDs Google shut down on 2026-06-25, mapped to the stable
 # replacements named on the Gemini API deprecations page.
 DEPRECATED_MODEL_ALIASES: Dict[str, str] = {
     "gemini-3-pro-image-preview": "gemini-3-pro-image",
     "gemini-3.1-flash-image-preview": "gemini-nano-banana-2.1",
+}
+
+# Deprecated or retired text/multimodal model IDs mapped to active analysis models.
+DEPRECATED_ANALYSIS_ALIASES: Dict[str, str] = {
+    "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-2.5-flash": "gemini-3.5-flash-lite",
+    "gemini-2.5-pro": "gemini-3.8-flash",
+    "gemini-3-flash-preview": "gemini-3.6-flash",
+    "gemini-3.5-flash": "gemini-3.6-flash",
+    "gemini-3.7-flash": "gemini-3.8-flash",
+    "gemini-3.1-pro-preview": "gemini-4-neon",
 }
 
 # Imagen 4 models Google shut down on 2026-08-17 (the API returns 404).
@@ -151,7 +181,8 @@ RETIRED_MODELS: Dict[str, str] = {
 
 # Cost per operation per model (USD).
 # Image models: price per image at 1K for generate/edit.
-# Analysis models: per-call estimate for a single image plus a short prompt.
+# Analysis models: per-call estimate for a single image plus a short prompt
+# (Gemini 4 Carbon and Argon reflect standard post-Nov-30 list rates).
 COST_TABLE = {
     "gemini-nano-banana-2.1": {
         "generate": 0.0336,
@@ -176,8 +207,23 @@ COST_TABLE = {
     "gemini-3.5-flash-lite": {
         "analyze": 0.001,
     },
+    "gemini-3.6-flash": {
+        "analyze": 0.002,
+    },
     "gemini-3.8-flash": {
         "analyze": 0.004,
+    },
+    "gemini-4-hydrogen": {
+        "analyze": 0.005,
+    },
+    "gemini-4-neon": {
+        "analyze": 0.010,
+    },
+    "gemini-4-argon": {
+        "analyze": 0.014,
+    },
+    "gemini-4-carbon": {
+        "analyze": 0.016,
     },
 }
 
@@ -261,6 +307,66 @@ def _validate_output_format(v: str) -> str:
             f"Invalid output format. " f"Must be one of: {', '.join(OUTPUT_FORMATS)}"
         )
     return v
+
+
+def _validate_analysis_model(v: Optional[str]) -> Optional[str]:
+    """Validate an optional analysis model override.
+
+    Rejects image-only and retired image model IDs up front while allowing
+    listed analysis models, deprecated text aliases, and forward-compatible
+    custom model names.
+    """
+    if v is None:
+        return v
+    v = v.strip()
+    if not v:
+        return None
+    if v in IMAGE_MODELS or v in DEPRECATED_MODEL_ALIASES or v in RETIRED_MODELS:
+        raise ValueError(
+            f"'{v}' is an image generation model, not an analysis model. "
+            f"Use one of: {', '.join(ANALYSIS_MODELS)}"
+        )
+    return v
+
+
+def _validate_thinking_level(v: Optional[str]) -> Optional[str]:
+    """Validate an optional thinking_level value."""
+    if v is None:
+        return v
+    v = v.strip().lower()
+    if not v:
+        return None
+    if v not in THINKING_LEVELS:
+        raise ValueError(
+            f"Invalid thinking_level '{v}'. "
+            f"Must be one of: {', '.join(THINKING_LEVELS)}"
+        )
+    return v
+
+
+def check_model_thinking_level(
+    model: Optional[str],
+    thinking_level: Optional[str],
+    default_model: Optional[str] = None,
+) -> None:
+    """Raise ValueError when the resolved model does not support thinking_level."""
+    if not thinking_level:
+        return
+    effective = model or default_model
+    if not effective:
+        return
+    effective = DEPRECATED_ANALYSIS_ALIASES.get(effective, effective)
+    effective = DEPRECATED_MODEL_ALIASES.get(effective, effective)
+    supported = MODEL_THINKING_LEVELS.get(effective)
+    if supported is None:
+        return
+    if not supported:
+        raise ValueError(f"{effective} does not support thinking_level.")
+    if thinking_level not in supported:
+        raise ValueError(
+            f"{effective} does not support thinking_level='{thinking_level}'. "
+            f"Supported levels: {', '.join(supported)}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -485,12 +591,18 @@ class AnalyzeImageInput(BaseModel):
         None,
         description="Analysis model override. "
         f"Default {DEFAULT_ANALYSIS_MODEL}. "
-        "Use gemini-3.8-flash for harder OCR or reasoning.",
+        "Options include gemini-4-hydrogen, gemini-4-neon, gemini-4-argon, "
+        "gemini-4-carbon, gemini-3.8-flash, and gemini-3.6-flash.",
     )
     use_grounding: bool = Field(
         False,
         description="Enable Google Search grounding for more accurate, "
         "factual analysis results",
+    )
+    thinking_level: Optional[str] = Field(
+        None,
+        description="Reasoning depth: minimal, low, medium, high, or xhigh "
+        "(supported values depend on the model).",
     )
 
     @field_validator("prompt")
@@ -503,6 +615,23 @@ class AnalyzeImageInput(BaseModel):
     def validate_image_path(cls, v: str) -> str:
         return _validate_image_path(v)
 
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_analysis_model(v)
+
+    @field_validator("thinking_level")
+    @classmethod
+    def validate_thinking_level(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_thinking_level(v)
+
+    @model_validator(mode="after")
+    def check_thinking_level_support(self) -> "AnalyzeImageInput":
+        check_model_thinking_level(
+            self.model, self.thinking_level, DEFAULT_ANALYSIS_MODEL
+        )
+        return self
+
 
 class ExtractTextInput(BaseModel):
     """Input validation for OCR / text extraction."""
@@ -512,18 +641,40 @@ class ExtractTextInput(BaseModel):
         None,
         description="Analysis model override. "
         f"Default {DEFAULT_ANALYSIS_MODEL}. "
-        "Use gemini-3.8-flash for harder OCR or reasoning.",
+        "Use gemini-4-neon or gemini-3.8-flash for dense or stylised OCR.",
     )
     use_grounding: bool = Field(
         False,
         description="Enable Google Search grounding for more accurate, "
         "factual analysis results",
     )
+    thinking_level: Optional[str] = Field(
+        None,
+        description="Reasoning depth: minimal, low, medium, high, or xhigh "
+        "(supported values depend on the model).",
+    )
 
     @field_validator("image_path")
     @classmethod
     def validate_image_path(cls, v: str) -> str:
         return _validate_image_path(v)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_analysis_model(v)
+
+    @field_validator("thinking_level")
+    @classmethod
+    def validate_thinking_level(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_thinking_level(v)
+
+    @model_validator(mode="after")
+    def check_thinking_level_support(self) -> "ExtractTextInput":
+        check_model_thinking_level(
+            self.model, self.thinking_level, DEFAULT_ANALYSIS_MODEL
+        )
+        return self
 
 
 class DetectObjectsInput(BaseModel):
@@ -539,18 +690,40 @@ class DetectObjectsInput(BaseModel):
         None,
         description="Analysis model override. "
         f"Default {DEFAULT_ANALYSIS_MODEL}. "
-        "Use gemini-3.8-flash for harder OCR or reasoning.",
+        "Use gemini-4-neon or gemini-3.8-flash for harder detection.",
     )
     use_grounding: bool = Field(
         False,
         description="Enable Google Search grounding for more accurate, "
         "factual analysis results",
     )
+    thinking_level: Optional[str] = Field(
+        None,
+        description="Reasoning depth: minimal, low, medium, high, or xhigh "
+        "(supported values depend on the model).",
+    )
 
     @field_validator("image_path")
     @classmethod
     def validate_image_path(cls, v: str) -> str:
         return _validate_image_path(v)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_analysis_model(v)
+
+    @field_validator("thinking_level")
+    @classmethod
+    def validate_thinking_level(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_thinking_level(v)
+
+    @model_validator(mode="after")
+    def check_thinking_level_support(self) -> "DetectObjectsInput":
+        check_model_thinking_level(
+            self.model, self.thinking_level, DEFAULT_ANALYSIS_MODEL
+        )
+        return self
 
 
 class CompareImagesInput(BaseModel):
@@ -568,12 +741,18 @@ class CompareImagesInput(BaseModel):
         None,
         description="Analysis model override. "
         f"Default {DEFAULT_ANALYSIS_MODEL}. "
-        "Use gemini-3.8-flash for harder OCR or reasoning.",
+        "Use gemini-4-hydrogen, gemini-4-neon, or gemini-4-carbon "
+        "for multi-image reasoning.",
     )
     use_grounding: bool = Field(
         False,
         description="Enable Google Search grounding for more accurate, "
         "factual analysis results",
+    )
+    thinking_level: Optional[str] = Field(
+        None,
+        description="Reasoning depth: minimal, low, medium, high, or xhigh "
+        "(supported values depend on the model).",
     )
 
     @field_validator("prompt")
@@ -589,6 +768,23 @@ class CompareImagesInput(BaseModel):
         if len(v) > 10:
             raise ValueError("Maximum 10 images for comparison")
         return [_validate_image_path(p) for p in v]
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_analysis_model(v)
+
+    @field_validator("thinking_level")
+    @classmethod
+    def validate_thinking_level(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_thinking_level(v)
+
+    @model_validator(mode="after")
+    def check_thinking_level_support(self) -> "CompareImagesInput":
+        check_model_thinking_level(
+            self.model, self.thinking_level, DEFAULT_ANALYSIS_MODEL
+        )
+        return self
 
 
 class RemoveBackgroundInput(BaseModel):
@@ -716,7 +912,12 @@ class OptimizePromptInput(BaseModel):
         None,
         description="Analysis model override. "
         f"Default {DEFAULT_ANALYSIS_MODEL}. "
-        "Use gemini-3.8-flash for harder OCR or reasoning.",
+        "Use gemini-4-hydrogen or gemini-3.8-flash for richer prompt crafting.",
+    )
+    thinking_level: Optional[str] = Field(
+        None,
+        description="Reasoning depth: minimal, low, medium, high, or xhigh "
+        "(supported values depend on the model).",
     )
 
     @field_validator("prompt")
@@ -735,6 +936,23 @@ class OptimizePromptInput(BaseModel):
                 f"Invalid style. " f"Must be one of: {', '.join(PROMPT_STYLES)}"
             )
         return v
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_analysis_model(v)
+
+    @field_validator("thinking_level")
+    @classmethod
+    def validate_thinking_level(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_thinking_level(v)
+
+    @model_validator(mode="after")
+    def check_thinking_level_support(self) -> "OptimizePromptInput":
+        check_model_thinking_level(
+            self.model, self.thinking_level, DEFAULT_ANALYSIS_MODEL
+        )
+        return self
 
 
 class EstimateCostInput(BaseModel):

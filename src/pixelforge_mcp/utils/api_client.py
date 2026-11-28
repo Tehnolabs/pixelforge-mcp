@@ -17,8 +17,10 @@ from pixelforge_mcp.config import prefer_vertex_from_env
 from .validation import (
     DEFAULT_ANALYSIS_MODEL,
     DEFAULT_MODEL,
+    DEPRECATED_ANALYSIS_ALIASES,
     DEPRECATED_MODEL_ALIASES,
     IMAGE_SIZE_PIXELS,
+    MODEL_THINKING_LEVELS,
     RETIRED_MODELS,
     SDK_IMAGE_SIZE_VALUES,
     UPSCALE_FACTORS,
@@ -334,6 +336,35 @@ class ImagenAPIClient:
         )
 
     @staticmethod
+    def _resolve_analysis_alias(model: Optional[str]) -> Tuple[str, Optional[str]]:
+        """Map a deprecated analysis/text model ID to its active replacement."""
+        chosen = model or TEXT_MODEL
+        replacement = DEPRECATED_ANALYSIS_ALIASES.get(chosen)
+        if replacement is None:
+            return chosen, None
+        return replacement, (
+            f"Model '{chosen}' is deprecated or retired. "
+            f"Using '{replacement}' instead. "
+            f"Update your configuration to use '{replacement}' directly."
+        )
+
+    @staticmethod
+    def _build_thinking_config(
+        thinking_level: Optional[str] = None,
+        thinking_budget: Optional[int] = None,
+    ) -> Optional[Any]:
+        """Build SDK ThinkingConfig from thinking_level or thinking_budget."""
+        from google.genai import types
+
+        if thinking_level:
+            enum_val = getattr(types.ThinkingLevel, thinking_level.upper(), None)
+            if enum_val is not None:
+                return types.ThinkingConfig(thinking_level=enum_val)
+        if thinking_budget is not None and thinking_budget > 0:
+            return types.ThinkingConfig(thinking_budget=thinking_budget)
+        return None
+
+    @staticmethod
     def _build_safety_settings(
         safety_setting: Optional[str],
     ) -> Optional[List["types.SafetySetting"]]:
@@ -578,16 +609,26 @@ class ImagenAPIClient:
 
         image.save(str(output_path), **save_kwargs)
 
-    async def _call_text_model(self, prompt: str, model: str = TEXT_MODEL) -> str:
+    async def _call_text_model(
+        self,
+        prompt: str,
+        model: str = TEXT_MODEL,
+        thinking_level: Optional[str] = None,
+    ) -> str:
         """Call a Gemini text model and return the text response."""
         from google.genai import types
 
+        resolved_model, _ = self._resolve_analysis_alias(model)
         client = self._get_genai_client()
-        config = types.GenerateContentConfig(
-            response_modalities=["TEXT"],
-        )
+        config_params: Dict[str, Any] = {
+            "response_modalities": ["TEXT"],
+        }
+        thinking_cfg = self._build_thinking_config(thinking_level=thinking_level)
+        if thinking_cfg is not None:
+            config_params["thinking_config"] = thinking_cfg
+        config = types.GenerateContentConfig(**config_params)
         response = await client.aio.models.generate_content(
-            model=model, contents=prompt, config=config
+            model=resolved_model, contents=prompt, config=config
         )
 
         # Check for safety blocks
@@ -603,11 +644,13 @@ class ImagenAPIClient:
         prompt: str,
         model: Optional[str] = None,
         use_grounding: bool = False,
+        thinking_level: Optional[str] = None,
     ) -> GenerationResult:
         """Analyze one or more images with a text prompt via SDK."""
         try:
             from google.genai import types
 
+            resolved_model, alias_warning = self._resolve_analysis_alias(model)
             client = self._get_genai_client()
 
             # Build content: images + prompt
@@ -624,10 +667,13 @@ class ImagenAPIClient:
                 config_params["tools"] = [
                     types.Tool(google_search=types.GoogleSearch())
                 ]
+            thinking_cfg = self._build_thinking_config(thinking_level=thinking_level)
+            if thinking_cfg is not None:
+                config_params["thinking_config"] = thinking_cfg
 
             config = types.GenerateContentConfig(**config_params)
             response = await client.aio.models.generate_content(
-                model=model or TEXT_MODEL, contents=content, config=config
+                model=resolved_model, contents=content, config=config
             )
 
             # Check for safety blocks
@@ -638,10 +684,13 @@ class ImagenAPIClient:
             text = self._extract_text_from_response(response)
 
             if text:
+                data: Dict[str, Any] = {"analysis": text}
+                if alias_warning:
+                    data["warnings"] = [alias_warning]
                 return GenerationResult(
                     success=True,
                     output=text,
-                    data={"analysis": text},
+                    data=data,
                 )
             else:
                 return GenerationResult(
@@ -941,6 +990,7 @@ class ImagenAPIClient:
         prompt: Optional[str] = None,
         model: Optional[str] = None,
         use_grounding: bool = False,
+        thinking_level: Optional[str] = None,
     ) -> GenerationResult:
         """Analyze an image and get a description via direct SDK."""
         kwargs: Dict[str, Any] = {}
@@ -948,6 +998,8 @@ class ImagenAPIClient:
             kwargs["model"] = model
         if use_grounding:
             kwargs["use_grounding"] = True
+        if thinking_level is not None:
+            kwargs["thinking_level"] = thinking_level
         result = await self._analyze_with_images(
             [image_path],
             prompt or DEFAULT_ANALYSIS_PROMPT,
@@ -963,41 +1015,51 @@ class ImagenAPIClient:
         image_path: Path,
         model: Optional[str] = None,
         use_grounding: bool = False,
+        thinking_level: Optional[str] = None,
     ) -> GenerationResult:
         """Extract text from an image using OCR."""
         try:
+            _, alias_warning = self._resolve_analysis_alias(model)
             kwargs: Dict[str, Any] = {}
             if model is not None:
                 kwargs["model"] = model
             if use_grounding:
                 kwargs["use_grounding"] = True
+            if thinking_level is not None:
+                kwargs["thinking_level"] = thinking_level
             text = await self._call_text_model_with_image(
                 image_path, OCR_PROMPT, **kwargs
             )
 
             parsed = self._parse_json_from_text(text)
             if parsed:
+                data: Dict[str, Any] = {
+                    "extracted_text": parsed.get("text", ""),
+                    "blocks": parsed.get("blocks", []),
+                    "raw_response": text,
+                    "image_path": str(image_path),
+                }
+                if alias_warning:
+                    data["warnings"] = [alias_warning]
                 return GenerationResult(
                     success=True,
                     output=parsed.get("text", text),
-                    data={
-                        "extracted_text": parsed.get("text", ""),
-                        "blocks": parsed.get("blocks", []),
-                        "raw_response": text,
-                        "image_path": str(image_path),
-                    },
+                    data=data,
                 )
             else:
                 # Fallback: return raw text if JSON parsing fails
+                fallback_data: Dict[str, Any] = {
+                    "extracted_text": text,
+                    "blocks": [],
+                    "raw_response": text,
+                    "image_path": str(image_path),
+                }
+                if alias_warning:
+                    fallback_data["warnings"] = [alias_warning]
                 return GenerationResult(
                     success=True,
                     output=text,
-                    data={
-                        "extracted_text": text,
-                        "blocks": [],
-                        "raw_response": text,
-                        "image_path": str(image_path),
-                    },
+                    data=fallback_data,
                 )
 
         except Exception as e:
@@ -1011,9 +1073,11 @@ class ImagenAPIClient:
         objects: Optional[str] = None,
         model: Optional[str] = None,
         use_grounding: bool = False,
+        thinking_level: Optional[str] = None,
     ) -> GenerationResult:
         """Detect objects in an image with bounding boxes."""
         try:
+            _, alias_warning = self._resolve_analysis_alias(model)
             target = objects or "all visible objects"
             prompt = DETECT_OBJECTS_PROMPT_TEMPLATE.format(target=target)
 
@@ -1022,6 +1086,8 @@ class ImagenAPIClient:
                 det_kwargs["model"] = model
             if use_grounding:
                 det_kwargs["use_grounding"] = True
+            if thinking_level is not None:
+                det_kwargs["thinking_level"] = thinking_level
             text = await self._call_text_model_with_image(
                 image_path, prompt, **det_kwargs
             )
@@ -1029,25 +1095,31 @@ class ImagenAPIClient:
             parsed = self._parse_json_from_text(text)
             if parsed:
                 detections = parsed if isinstance(parsed, list) else [parsed]
+                data: Dict[str, Any] = {
+                    "detections": detections,
+                    "count": len(detections),
+                    "image_path": str(image_path),
+                }
+                if alias_warning:
+                    data["warnings"] = [alias_warning]
                 return GenerationResult(
                     success=True,
                     output=f"Detected {len(detections)} object(s)",
-                    data={
-                        "detections": detections,
-                        "count": len(detections),
-                        "image_path": str(image_path),
-                    },
+                    data=data,
                 )
             else:
+                empty_data: Dict[str, Any] = {
+                    "detections": [],
+                    "count": 0,
+                    "raw_response": text,
+                    "image_path": str(image_path),
+                }
+                if alias_warning:
+                    empty_data["warnings"] = [alias_warning]
                 return GenerationResult(
                     success=True,
                     output=text,
-                    data={
-                        "detections": [],
-                        "count": 0,
-                        "raw_response": text,
-                        "image_path": str(image_path),
-                    },
+                    data=empty_data,
                 )
 
         except Exception as e:
@@ -1061,6 +1133,7 @@ class ImagenAPIClient:
         prompt: Optional[str] = None,
         model: Optional[str] = None,
         use_grounding: bool = False,
+        thinking_level: Optional[str] = None,
     ) -> GenerationResult:
         """Compare multiple images."""
         kwargs: Dict[str, Any] = {}
@@ -1068,6 +1141,8 @@ class ImagenAPIClient:
             kwargs["model"] = model
         if use_grounding:
             kwargs["use_grounding"] = True
+        if thinking_level is not None:
+            kwargs["thinking_level"] = thinking_level
         return await self._analyze_with_images(
             image_paths,
             prompt or COMPARE_IMAGES_PROMPT,
@@ -1083,9 +1158,11 @@ class ImagenAPIClient:
         prompt: str,
         style: Optional[str] = None,
         model: Optional[str] = None,
+        thinking_level: Optional[str] = None,
     ) -> GenerationResult:
         """Optimize a prompt for better image generation results."""
         try:
+            _, alias_warning = self._resolve_analysis_alias(model)
             style_instruction = ""
             if style:
                 style_instruction = (
@@ -1100,18 +1177,23 @@ class ImagenAPIClient:
             opt_kwargs: Dict[str, Any] = {}
             if model is not None:
                 opt_kwargs["model"] = model
+            if thinking_level is not None:
+                opt_kwargs["thinking_level"] = thinking_level
             enhanced = await self._call_text_model(meta_prompt, **opt_kwargs)
             enhanced = enhanced.strip().strip('"')
 
             if enhanced:
+                data: Dict[str, Any] = {
+                    "original_prompt": prompt,
+                    "enhanced_prompt": enhanced,
+                    "style": style,
+                }
+                if alias_warning:
+                    data["warnings"] = [alias_warning]
                 return GenerationResult(
                     success=True,
                     output=enhanced,
-                    data={
-                        "original_prompt": prompt,
-                        "enhanced_prompt": enhanced,
-                        "style": style,
-                    },
+                    data=data,
                 )
             else:
                 return GenerationResult(
@@ -1162,10 +1244,12 @@ class ImagenAPIClient:
         prompt: str,
         model: Optional[str] = None,
         use_grounding: bool = False,
+        thinking_level: Optional[str] = None,
     ) -> str:
         """Call text model with a single image + prompt."""
         from google.genai import types
 
+        resolved_model, _ = self._resolve_analysis_alias(model)
         client = self._get_genai_client()
         img = Image.open(str(image_path))
 
@@ -1174,10 +1258,13 @@ class ImagenAPIClient:
         }
         if use_grounding:
             config_params["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+        thinking_cfg = self._build_thinking_config(thinking_level=thinking_level)
+        if thinking_cfg is not None:
+            config_params["thinking_config"] = thinking_cfg
 
         config = types.GenerateContentConfig(**config_params)
         response = await client.aio.models.generate_content(
-            model=model or TEXT_MODEL,
+            model=resolved_model,
             contents=[img, prompt],
             config=config,
         )
@@ -1604,19 +1691,86 @@ class ImagenAPIClient:
                     "Everyday image description and prompt optimization",
                     "Low-cost, low-latency analysis",
                 ],
+                "thinking_levels": MODEL_THINKING_LEVELS["gemini-3.5-flash-lite"],
                 "pricing_per_1m_tokens": {"input": 0.30, "output": 2.50},
+            },
+            {
+                "name": "gemini-3.6-flash",
+                "nickname": "Gemini 3.6 Flash",
+                "default": False,
+                "description": "Balanced Gemini 3.6 workhorse with free-tier "
+                "availability and fast multimodal reasoning.",
+                "best_for": [
+                    "General screenshot and document understanding",
+                    "Balanced speed and accuracy",
+                ],
+                "thinking_levels": MODEL_THINKING_LEVELS["gemini-3.6-flash"],
+                "pricing_per_1m_tokens": {"input": 0.75, "output": 3.75},
             },
             {
                 "name": "gemini-3.8-flash",
                 "nickname": "Gemini 3.8 Flash",
                 "default": False,
-                "description": "Strongest analysis model. Pass "
-                "model='gemini-3.8-flash' to an analysis tool.",
+                "description": "High-accuracy Gemini 3.8 analysis model for "
+                "hard OCR and object detection.",
                 "best_for": [
-                    "Hardest OCR and reasoning over images",
+                    "Hard OCR and structured extraction",
                     "Precise object detection",
                 ],
+                "thinking_levels": MODEL_THINKING_LEVELS["gemini-3.8-flash"],
                 "pricing_per_1m_tokens": {"input": 0.75, "output": 3.75},
+            },
+            {
+                "name": "gemini-4-hydrogen",
+                "nickname": "Gemini 4 Hydrogen",
+                "default": False,
+                "description": "Gemini 4 daily-driver multimodal model with "
+                "1M context and thinking levels up to xhigh.",
+                "best_for": [
+                    "Multi-image comparison and visual QA",
+                    "Grounded visual fact-checking",
+                ],
+                "thinking_levels": MODEL_THINKING_LEVELS["gemini-4-hydrogen"],
+                "pricing_per_1m_tokens": {"input": 1.50, "output": 7.50},
+            },
+            {
+                "name": "gemini-4-neon",
+                "nickname": "Gemini 4 Neon",
+                "default": False,
+                "description": "Fast frontier Gemini 4 model tuned for dense "
+                "OCR, diagrams, charts, and UI screenshots.",
+                "best_for": [
+                    "Dense OCR, handwriting, and stylized text",
+                    "Technical diagrams, charts, and UI diffing",
+                ],
+                "thinking_levels": MODEL_THINKING_LEVELS["gemini-4-neon"],
+                "pricing_per_1m_tokens": {"input": 3.00, "output": 15.00},
+            },
+            {
+                "name": "gemini-4-argon",
+                "nickname": "Gemini 4 Argon",
+                "default": False,
+                "description": "Token-efficient frontier Gemini 4 reasoning "
+                "model for complex multi-step visual analysis.",
+                "best_for": [
+                    "Token-efficient deep multimodal reasoning",
+                    "Structured multi-criteria audits",
+                ],
+                "thinking_levels": MODEL_THINKING_LEVELS["gemini-4-argon"],
+                "pricing_per_1m_tokens": {"input": 4.00, "output": 20.00},
+            },
+            {
+                "name": "gemini-4-carbon",
+                "nickname": "Gemini 4 Carbon",
+                "default": False,
+                "description": "Strongest Gemini 4 reasoning model for maximum "
+                "visual comprehension and complex multi-image synthesis.",
+                "best_for": [
+                    "Hardest multimodal reasoning across 2-10 images",
+                    "Nuanced design and architectural critique",
+                ],
+                "thinking_levels": MODEL_THINKING_LEVELS["gemini-4-carbon"],
+                "pricing_per_1m_tokens": {"input": 4.00, "output": 20.00},
             },
         ]
 
@@ -1631,7 +1785,9 @@ class ImagenAPIClient:
                     "balanced (gemini-nano-banana-2.1, default), "
                     "quality (gemini-3-pro-image). "
                     "Analysis tools default to gemini-3.5-flash-lite; pass "
-                    "model='gemini-3.8-flash' for harder OCR or reasoning."
+                    "model='gemini-4-hydrogen' for daily Gemini 4 analysis, "
+                    "'gemini-4-neon' or 'gemini-3.8-flash' for dense OCR, or "
+                    "'gemini-4-carbon' for deepest multimodal reasoning."
                 ),
             },
         )

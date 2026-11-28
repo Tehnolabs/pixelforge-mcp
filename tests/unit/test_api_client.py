@@ -503,7 +503,12 @@ class TestImagenAPIClient:
         assert [m["name"] for m in analysis] == ANALYSIS_MODELS
         assert [m["name"] for m in analysis] == [
             "gemini-3.5-flash-lite",
+            "gemini-3.6-flash",
             "gemini-3.8-flash",
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-4-argon",
+            "gemini-4-carbon",
         ]
 
         defaults = [m["name"] for m in analysis if m["default"]]
@@ -513,12 +518,26 @@ class TestImagenAPIClient:
             assert "nickname" in model
             assert "description" in model
             assert "best_for" in model
+            assert "thinking_levels" in model
             assert set(model["pricing_per_1m_tokens"]) == {"input", "output"}
 
-        lite = analysis[0]
-        assert lite["pricing_per_1m_tokens"] == {"input": 0.30, "output": 2.50}
-        strongest = analysis[1]
-        assert strongest["pricing_per_1m_tokens"] == {"input": 0.75, "output": 3.75}
+        by_name = {m["name"]: m for m in analysis}
+        assert by_name["gemini-3.5-flash-lite"]["pricing_per_1m_tokens"] == {
+            "input": 0.30,
+            "output": 2.50,
+        }
+        assert by_name["gemini-3.8-flash"]["pricing_per_1m_tokens"] == {
+            "input": 0.75,
+            "output": 3.75,
+        }
+        assert by_name["gemini-4-hydrogen"]["pricing_per_1m_tokens"] == {
+            "input": 1.50,
+            "output": 7.50,
+        }
+        assert by_name["gemini-4-carbon"]["pricing_per_1m_tokens"] == {
+            "input": 4.00,
+            "output": 20.00,
+        }
 
     @pytest.mark.asyncio
     async def test_list_models_recommendation_names_presets(self):
@@ -2786,3 +2805,101 @@ class TestClassifyError:
 
     def test_other_errors_pass_through(self):
         assert ImagenAPIClient._classify_error(Exception("boom")) == "boom"
+
+
+class TestGemini4AnalysisClient:
+    """Tests for Gemini 4 analysis models, thinking_level, and text aliases."""
+
+    @pytest.mark.asyncio
+    async def test_analyze_sends_thinking_level_to_sdk(self, tmp_path):
+        img_path = tmp_path / "sample.png"
+        Image.new("RGB", (16, 16), "blue").save(img_path)
+
+        client = ImagenAPIClient(api_key="test-key")
+        mock_sdk = Mock()
+        mock_response = Mock()
+        mock_response.prompt_feedback = None
+        mock_part = Mock()
+        mock_part.text = "Detailed Gemini 4 Neon OCR output"
+        mock_candidate = Mock()
+        mock_candidate.finish_reason = "STOP"
+        mock_candidate.content.parts = [mock_part]
+        mock_response.candidates = [mock_candidate]
+        mock_sdk.aio.models.generate_content = AsyncMock(return_value=mock_response)
+        client._genai_client = mock_sdk
+
+        result = await client.analyze(
+            img_path,
+            prompt="Read dense diagram labels",
+            model="gemini-4-neon",
+            thinking_level="xhigh",
+        )
+
+        assert result.success is True
+        call_kwargs = mock_sdk.aio.models.generate_content.call_args.kwargs
+        assert call_kwargs["model"] == "gemini-4-neon"
+        assert (
+            call_kwargs["config"].thinking_config.thinking_level
+            == types.ThinkingLevel.XHIGH
+        )
+
+    @pytest.mark.asyncio
+    async def test_deprecated_analysis_alias_rewrites_model_and_warns(self, tmp_path):
+        img_path = tmp_path / "sample.png"
+        Image.new("RGB", (16, 16), "green").save(img_path)
+
+        client = ImagenAPIClient(api_key="test-key")
+        mock_sdk = Mock()
+        mock_response = Mock()
+        mock_response.prompt_feedback = None
+        mock_part = Mock()
+        mock_part.text = "Analysis via Neon"
+        mock_candidate = Mock()
+        mock_candidate.finish_reason = "STOP"
+        mock_candidate.content.parts = [mock_part]
+        mock_response.candidates = [mock_candidate]
+        mock_sdk.aio.models.generate_content = AsyncMock(return_value=mock_response)
+        client._genai_client = mock_sdk
+
+        result = await client.analyze(
+            img_path,
+            model="gemini-3.1-pro-preview",
+            thinking_level="high",
+        )
+
+        assert result.success is True
+        call_kwargs = mock_sdk.aio.models.generate_content.call_args.kwargs
+        assert call_kwargs["model"] == "gemini-4-neon"
+        assert result.data is not None
+        assert any("gemini-4-neon" in w for w in result.data.get("warnings", []))
+
+    @pytest.mark.asyncio
+    async def test_optimize_prompt_supports_thinking_level_and_alias(self):
+        client = ImagenAPIClient(api_key="test-key")
+        mock_sdk = Mock()
+        mock_response = Mock()
+        mock_response.prompt_feedback = None
+        mock_part = Mock()
+        mock_part.text = "A crisp dramatic cinematic sunset over jagged sea cliffs"
+        mock_candidate = Mock()
+        mock_candidate.finish_reason = "STOP"
+        mock_candidate.content.parts = [mock_part]
+        mock_response.candidates = [mock_candidate]
+        mock_sdk.aio.models.generate_content = AsyncMock(return_value=mock_response)
+        client._genai_client = mock_sdk
+
+        result = await client.optimize_prompt(
+            prompt="sunset cliffs",
+            model="gemini-3-flash-preview",
+            thinking_level="medium",
+        )
+
+        assert result.success is True
+        call_kwargs = mock_sdk.aio.models.generate_content.call_args.kwargs
+        assert call_kwargs["model"] == "gemini-3.6-flash"
+        assert (
+            call_kwargs["config"].thinking_config.thinking_level
+            == types.ThinkingLevel.MEDIUM
+        )
+        assert result.data is not None
+        assert any("gemini-3.6-flash" in w for w in result.data.get("warnings", []))

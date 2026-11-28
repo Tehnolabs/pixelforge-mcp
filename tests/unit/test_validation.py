@@ -12,12 +12,14 @@ from pixelforge_mcp.utils.validation import (
     COST_TABLE,
     DEFAULT_ANALYSIS_MODEL,
     DEFAULT_MODEL,
+    DEPRECATED_ANALYSIS_ALIASES,
     DEPRECATED_MODEL_ALIASES,
     FORMAT_EXTENSIONS,
     IMAGE_MODELS,
     IMAGE_SIZE_PIXELS,
     IMAGE_SIZES,
     MODEL_IMAGE_SIZES,
+    MODEL_THINKING_LEVELS,
     OUTPUT_FORMATS,
     PANORAMIC_MODELS,
     PANORAMIC_RATIOS,
@@ -26,6 +28,7 @@ from pixelforge_mcp.utils.validation import (
     QUALITY_PRESETS,
     RETIRED_MODELS,
     SDK_IMAGE_SIZE_VALUES,
+    THINKING_LEVELS,
     AdvancedEditInput,
     AnalyzeImageInput,
     CompareImagesInput,
@@ -38,6 +41,7 @@ from pixelforge_mcp.utils.validation import (
     RemoveBackgroundInput,
     UpscaleImageInput,
     check_model_image_size,
+    check_model_thinking_level,
     supported_aspect_ratios,
     supported_image_sizes,
 )
@@ -1394,3 +1398,103 @@ class TestSupportedAspectRatios:
     def test_unknown_or_missing_model_gets_every_ratio(self):
         assert supported_aspect_ratios("custom-model") == ASPECT_RATIOS
         assert supported_aspect_ratios(None) == ASPECT_RATIOS
+
+
+class TestGemini4AnalysisAndThinkingValidation:
+    """Validation for Gemini 4 analysis models, aliases, and thinking_level."""
+
+    def _image(self, tmp_path: Path, name: str = "img.png") -> Path:
+        p = tmp_path / name
+        p.write_bytes(b"fake")
+        return p
+
+    def test_gemini_4_models_present_in_analysis_models(self):
+        expected = {
+            "gemini-3.5-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3.8-flash",
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-4-argon",
+            "gemini-4-carbon",
+        }
+        assert expected <= set(ANALYSIS_MODELS)
+
+    @pytest.mark.parametrize("model", ANALYSIS_MODELS)
+    def test_all_analysis_models_accepted(self, tmp_path, model):
+        img = self._image(tmp_path)
+        data = AnalyzeImageInput(image_path=str(img), model=model)
+        assert data.model == model
+
+    @pytest.mark.parametrize("image_model", IMAGE_MODELS)
+    def test_image_model_rejected_on_analysis_tools(self, tmp_path, image_model):
+        img = self._image(tmp_path)
+        img2 = self._image(tmp_path, "img2.png")
+        with pytest.raises(ValidationError, match="image generation model"):
+            AnalyzeImageInput(image_path=str(img), model=image_model)
+        with pytest.raises(ValidationError, match="image generation model"):
+            ExtractTextInput(image_path=str(img), model=image_model)
+        with pytest.raises(ValidationError, match="image generation model"):
+            DetectObjectsInput(image_path=str(img), model=image_model)
+        with pytest.raises(ValidationError, match="image generation model"):
+            CompareImagesInput(image_paths=[str(img), str(img2)], model=image_model)
+        with pytest.raises(ValidationError, match="image generation model"):
+            OptimizePromptInput(prompt="sunset", model=image_model)
+
+    @pytest.mark.parametrize("alias", sorted(DEPRECATED_ANALYSIS_ALIASES))
+    def test_deprecated_analysis_aliases_accepted_and_mapped(self, tmp_path, alias):
+        img = self._image(tmp_path)
+        target = DEPRECATED_ANALYSIS_ALIASES[alias]
+        assert target in ANALYSIS_MODELS
+        data = AnalyzeImageInput(image_path=str(img), model=alias)
+        assert data.model == alias
+
+    @pytest.mark.parametrize("level", ["low", "medium", "high", "xhigh"])
+    def test_hydrogen_and_neon_support_low_to_xhigh_and_reject_minimal(
+        self, tmp_path, level
+    ):
+        img = self._image(tmp_path)
+        for model in ("gemini-4-hydrogen", "gemini-4-neon"):
+            data = AnalyzeImageInput(
+                image_path=str(img), model=model, thinking_level=level
+            )
+            assert data.thinking_level == level
+            with pytest.raises(ValidationError, match="does not support"):
+                AnalyzeImageInput(
+                    image_path=str(img), model=model, thinking_level="minimal"
+                )
+
+    @pytest.mark.parametrize("model", ["gemini-4-argon", "gemini-4-carbon"])
+    def test_argon_and_carbon_reject_minimal_and_xhigh(self, tmp_path, model):
+        img = self._image(tmp_path)
+        for valid in ("low", "medium", "high"):
+            data = AnalyzeImageInput(
+                image_path=str(img), model=model, thinking_level=valid
+            )
+            assert data.thinking_level == valid
+        for invalid in ("minimal", "xhigh"):
+            with pytest.raises(ValidationError, match="does not support"):
+                AnalyzeImageInput(
+                    image_path=str(img), model=model, thinking_level=invalid
+                )
+
+    def test_default_model_rejects_xhigh_thinking_level(self, tmp_path):
+        img = self._image(tmp_path)
+        with pytest.raises(ValidationError, match="does not support"):
+            AnalyzeImageInput(image_path=str(img), thinking_level="xhigh")
+
+    def test_unknown_thinking_level_rejected(self, tmp_path):
+        img = self._image(tmp_path)
+        with pytest.raises(ValidationError, match="Invalid thinking_level"):
+            AnalyzeImageInput(image_path=str(img), thinking_level="ultra")
+
+    def test_check_model_thinking_level_with_deprecated_alias(self):
+        # gemini-3.1-pro-preview resolves to gemini-4-neon (no minimal)
+        check_model_thinking_level("gemini-3.1-pro-preview", "xhigh")
+        with pytest.raises(ValueError, match="gemini-4-neon"):
+            check_model_thinking_level("gemini-3.1-pro-preview", "minimal")
+
+    def test_model_thinking_levels_table_covers_analysis_models(self):
+        for model in ANALYSIS_MODELS:
+            assert model in MODEL_THINKING_LEVELS
+            assert set(MODEL_THINKING_LEVELS[model]) <= set(THINKING_LEVELS)
