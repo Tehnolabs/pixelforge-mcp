@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-29
+
+### Added
+
+- Gemini 4 multimodal analysis and prompt optimization support across `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `optimize_prompt`, `estimate_cost`, and `list_available_models`: `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`, and `gemini-3.6-flash` (keeping `gemini-3.5-flash-lite` as the low-cost default)
+- `thinking_level` parameter (`minimal`, `low`, `medium`, `high`, `xhigh`) on all analysis tools and `optimize_prompt`, validated against each model's supported thinking levels (`types.ThinkingConfig(thinking_level=...)`)
+- Pre-API input validation rejecting image-only model IDs on analysis tools, plus automatic warning-backed alias mapping for deprecated Gemini 2.5/3/3.5/3.7 text model IDs (`gemini-3.1-pro-preview`, `gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3-flash-preview`, `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`)
+
 ## [0.8.2] - 2026-11-29
 
 ### Added

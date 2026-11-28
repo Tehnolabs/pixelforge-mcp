@@ -815,6 +815,7 @@ async def analyze_image(
     prompt: Optional[str] = None,
     model: Optional[str] = None,
     use_grounding: bool = False,
+    thinking_level: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Analyze an image and get a detailed description.
 
@@ -822,9 +823,11 @@ async def analyze_image(
         image_path: Path to the image to analyze
         prompt: Custom analysis prompt. Default: general description.
         model: Analysis model override. Default gemini-3.5-flash-lite.
-            Use gemini-3.8-flash for harder OCR or reasoning.
+            Options include gemini-4-hydrogen, gemini-4-neon, gemini-4-argon,
+            gemini-4-carbon, gemini-3.8-flash, and gemini-3.6-flash.
         use_grounding: Enable Google Search grounding for more
             accurate, factual analysis results.
+        thinking_level: Reasoning depth (minimal, low, medium, high, xhigh).
 
     Returns:
         Dictionary with analysis results
@@ -845,22 +848,31 @@ async def analyze_image(
             prompt=prompt,
             model=model,
             use_grounding=use_grounding,
+            thinking_level=thinking_level,
         )
 
         client = get_api_client()
+        call_kwargs: Dict[str, Any] = {
+            "prompt": inputs.prompt,
+            "model": inputs.model,
+            "use_grounding": inputs.use_grounding,
+        }
+        if inputs.thinking_level is not None:
+            call_kwargs["thinking_level"] = inputs.thinking_level
         result = await client.analyze(
             Path(inputs.image_path),
-            prompt=inputs.prompt,
-            model=inputs.model,
-            use_grounding=inputs.use_grounding,
+            **call_kwargs,
         )
 
         if result.success and result.data:
-            return {
+            response: Dict[str, Any] = {
                 "success": True,
                 "analysis": result.data.get("analysis", result.output),
                 "image_path": inputs.image_path,
             }
+            if result.data.get("warnings"):
+                response["warnings"] = result.data["warnings"]
+            return response
         else:
             return {
                 "success": False,
@@ -882,6 +894,7 @@ async def extract_text(
     image_path: str,
     model: Optional[str] = None,
     use_grounding: bool = False,
+    thinking_level: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Extract text from an image using OCR.
 
@@ -891,9 +904,10 @@ async def extract_text(
     Args:
         image_path: Path to the image to extract text from
         model: Analysis model override. Default gemini-3.5-flash-lite.
-            Use gemini-3.8-flash for harder OCR.
+            Use gemini-4-neon or gemini-3.8-flash for harder OCR.
         use_grounding: Enable Google Search grounding for more
             accurate, factual results.
+        thinking_level: Reasoning depth (minimal, low, medium, high, xhigh).
 
     Returns:
         Dictionary with extracted text and text blocks
@@ -905,23 +919,34 @@ async def extract_text(
 
     try:
         inputs = ExtractTextInput(
-            image_path=image_path, model=model, use_grounding=use_grounding
+            image_path=image_path,
+            model=model,
+            use_grounding=use_grounding,
+            thinking_level=thinking_level,
         )
 
         client = get_api_client()
+        call_kwargs: Dict[str, Any] = {
+            "model": inputs.model,
+            "use_grounding": inputs.use_grounding,
+        }
+        if inputs.thinking_level is not None:
+            call_kwargs["thinking_level"] = inputs.thinking_level
         result = await client.extract_text(
             Path(inputs.image_path),
-            model=inputs.model,
-            use_grounding=inputs.use_grounding,
+            **call_kwargs,
         )
 
         if result.success and result.data:
-            return {
+            response: Dict[str, Any] = {
                 "success": True,
                 "text": result.data.get("extracted_text", ""),
                 "blocks": result.data.get("blocks", []),
                 "image_path": inputs.image_path,
             }
+            if result.data.get("warnings"):
+                response["warnings"] = result.data["warnings"]
+            return response
         else:
             return {
                 "success": False,
@@ -944,6 +969,7 @@ async def detect_objects(
     objects: Optional[str] = None,
     model: Optional[str] = None,
     use_grounding: bool = False,
+    thinking_level: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Detect objects in an image with bounding boxes.
 
@@ -956,9 +982,10 @@ async def detect_objects(
         objects: Specific objects to detect (e.g. "cats and dogs").
             Default: detect all visible objects.
         model: Analysis model override. Default gemini-3.5-flash-lite.
-            Use gemini-3.8-flash for harder OCR or reasoning.
+            Use gemini-4-neon or gemini-3.8-flash for harder detection.
         use_grounding: Enable Google Search grounding for more
             accurate, factual results.
+        thinking_level: Reasoning depth (minimal, low, medium, high, xhigh).
 
     Returns:
         Dictionary with detected objects and bounding boxes
@@ -979,23 +1006,32 @@ async def detect_objects(
             objects=objects,
             model=model,
             use_grounding=use_grounding,
+            thinking_level=thinking_level,
         )
 
         client = get_api_client()
+        call_kwargs: Dict[str, Any] = {
+            "objects": inputs.objects,
+            "model": inputs.model,
+            "use_grounding": inputs.use_grounding,
+        }
+        if inputs.thinking_level is not None:
+            call_kwargs["thinking_level"] = inputs.thinking_level
         result = await client.detect_objects(
             Path(inputs.image_path),
-            objects=inputs.objects,
-            model=inputs.model,
-            use_grounding=inputs.use_grounding,
+            **call_kwargs,
         )
 
         if result.success and result.data:
-            return {
+            response: Dict[str, Any] = {
                 "success": True,
                 "detections": result.data.get("detections", []),
                 "count": result.data.get("count", 0),
                 "image_path": inputs.image_path,
             }
+            if result.data.get("warnings"):
+                response["warnings"] = result.data["warnings"]
+            return response
         else:
             return {
                 "success": False,
@@ -1018,6 +1054,7 @@ async def compare_images(
     prompt: Optional[str] = None,
     model: Optional[str] = None,
     use_grounding: bool = False,
+    thinking_level: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Compare two or more images and analyze differences.
 
@@ -1029,9 +1066,11 @@ async def compare_images(
         prompt: Comparison focus (e.g. "color differences").
             Default: general comparison.
         model: Analysis model override. Default gemini-3.5-flash-lite.
-            Use gemini-3.8-flash for harder OCR or reasoning.
+            Use gemini-4-hydrogen, gemini-4-neon, or gemini-4-carbon
+            for multi-image reasoning.
         use_grounding: Enable Google Search grounding for more
             accurate, factual results.
+        thinking_level: Reasoning depth (minimal, low, medium, high, xhigh).
 
     Returns:
         Dictionary with comparison analysis
@@ -1054,23 +1093,32 @@ async def compare_images(
             prompt=prompt,
             model=model,
             use_grounding=use_grounding,
+            thinking_level=thinking_level,
         )
 
         client = get_api_client()
+        call_kwargs: Dict[str, Any] = {
+            "prompt": inputs.prompt,
+            "model": inputs.model,
+            "use_grounding": inputs.use_grounding,
+        }
+        if inputs.thinking_level is not None:
+            call_kwargs["thinking_level"] = inputs.thinking_level
         result = await client.compare_images(
             [Path(p) for p in inputs.image_paths],
-            prompt=inputs.prompt,
-            model=inputs.model,
-            use_grounding=inputs.use_grounding,
+            **call_kwargs,
         )
 
         if result.success and result.data:
             data = result.data
-            return {
+            response: Dict[str, Any] = {
                 "success": True,
                 "comparison": data.get("analysis", result.output),
                 "image_count": len(inputs.image_paths),
             }
+            if data.get("warnings"):
+                response["warnings"] = data["warnings"]
+            return response
         elif result.success:
             return {
                 "success": True,
@@ -1100,7 +1148,10 @@ async def compare_images(
 
 @mcp.tool(icons=SERVER_ICONS)
 async def optimize_prompt(
-    prompt: str, style: Optional[str] = None, model: Optional[str] = None
+    prompt: str,
+    style: Optional[str] = None,
+    model: Optional[str] = None,
+    thinking_level: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Enhance a basic prompt for dramatically better image results.
 
@@ -1115,7 +1166,8 @@ async def optimize_prompt(
             anime, cinematic, product_photo, architecture, food,
             fashion, abstract
         model: Text model override. Default gemini-3.5-flash-lite.
-            Use gemini-3.8-flash for harder OCR or reasoning.
+            Use gemini-4-hydrogen or gemini-3.8-flash for richer prompt crafting.
+        thinking_level: Reasoning depth (minimal, low, medium, high, xhigh).
 
     Returns:
         Dictionary with original and enhanced prompts
@@ -1131,20 +1183,33 @@ async def optimize_prompt(
     logger.info(f"Optimizing prompt: {prompt[:50]}...")
 
     try:
-        inputs = OptimizePromptInput(prompt=prompt, style=style, model=model)
-
-        client = get_api_client()
-        result = await client.optimize_prompt(
-            prompt=inputs.prompt, style=inputs.style, model=inputs.model
+        inputs = OptimizePromptInput(
+            prompt=prompt,
+            style=style,
+            model=model,
+            thinking_level=thinking_level,
         )
 
+        client = get_api_client()
+        call_kwargs: Dict[str, Any] = {
+            "prompt": inputs.prompt,
+            "style": inputs.style,
+            "model": inputs.model,
+        }
+        if inputs.thinking_level is not None:
+            call_kwargs["thinking_level"] = inputs.thinking_level
+        result = await client.optimize_prompt(**call_kwargs)
+
         if result.success and result.data:
-            return {
+            response: Dict[str, Any] = {
                 "success": True,
                 "original_prompt": result.data.get("original_prompt", prompt),
                 "enhanced_prompt": result.data.get("enhanced_prompt", result.output),
                 "style": inputs.style,
             }
+            if result.data.get("warnings"):
+                response["warnings"] = result.data["warnings"]
+            return response
         else:
             return {
                 "success": False,
