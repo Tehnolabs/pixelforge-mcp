@@ -1327,10 +1327,10 @@ class TestAdvancedEditHandler:
 class TestToolCount:
     """The documented tool count and MCP icons must match the registered tools."""
 
-    def test_nineteen_tools_registered(self):
+    def test_twenty_tools_registered(self):
         """Count @mcp.tool(icons=SERVER_ICONS) registrations in the server source."""
         source = Path(server_module.__file__).read_text()
-        assert source.count("@mcp.tool(icons=SERVER_ICONS)") == 19
+        assert source.count("@mcp.tool(icons=SERVER_ICONS)") == 20
         assert source.count("@mcp.tool()") == 0
 
     @pytest.mark.asyncio
@@ -1346,6 +1346,39 @@ class TestToolCount:
             assert icon.src.startswith(f"data:{icon.mime_type};base64,")
 
         tools = await server_module.mcp.list_tools()
-        assert len(tools) == 19
+        assert len(tools) == 20
         for tool in tools:
             assert tool.icons is not None and len(tool.icons) == 3, tool.name
+
+    @pytest.mark.asyncio
+    @patch("pixelforge_mcp.server.get_api_client")
+    async def test_evaluate_image_handler_and_cost(self, mock_get_client, tmp_path):
+        img = tmp_path / "check.png"
+        img.write_bytes(b"fake")
+        client = Mock()
+        client.evaluate_image = AsyncMock(
+            return_value=GenerationResult(
+                success=True,
+                output="Evaluated 1 decision question(s)",
+                data={
+                    "model": "gemini-decision-1",
+                    "answers": {
+                        "ok": {"type": "noul", "noul": True, "confidence": 0.99}
+                    },
+                    "question_count": 1,
+                    "image_count": 1,
+                },
+            )
+        )
+        mock_get_client.return_value = client
+
+        resp = await server_module.evaluate_image(
+            image_paths=[str(img)],
+            questions={"ok": {"type": "noul", "instructions": "Valid?"}},
+        )
+        assert resp["success"] is True
+        assert resp["answers"]["ok"]["noul"] is True
+
+        cost = await server_module.estimate_cost(operation="evaluate")
+        assert cost["success"] is True
+        assert [e["model"] for e in cost["estimates"]] == ["gemini-decision-1"]

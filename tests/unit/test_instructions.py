@@ -8,6 +8,7 @@ from pixelforge_mcp.utils.validation import (
     ADVANCED_EDIT_MODES,
     ANALYSIS_MODELS,
     ASPECT_RATIOS,
+    DECISION_MODELS,
     IMAGE_MODELS,
     PANORAMIC_MODELS,
     PANORAMIC_RATIOS,
@@ -27,9 +28,11 @@ def test_server_is_created_with_instructions() -> None:
 def test_every_mentioned_model_exists() -> None:
     mentioned = {
         m.rstrip(".,;")
-        for m in re.findall(r"gemini-(?:\d|nano)[a-z0-9.\-]*", SERVER_INSTRUCTIONS)
+        for m in re.findall(
+            r"gemini-(?:\d|nano|decision)[a-z0-9.\-]*", SERVER_INSTRUCTIONS
+        )
     }
-    known = set(IMAGE_MODELS) | set(ANALYSIS_MODELS)
+    known = set(IMAGE_MODELS) | set(ANALYSIS_MODELS) | set(DECISION_MODELS)
     assert mentioned <= known, mentioned - known
 
 

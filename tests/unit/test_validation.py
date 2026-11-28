@@ -10,7 +10,9 @@ from pixelforge_mcp.utils.validation import (
     ANALYSIS_MODELS,
     ASPECT_RATIOS,
     COST_TABLE,
+    DECISION_MODELS,
     DEFAULT_ANALYSIS_MODEL,
+    DEFAULT_DECISION_MODEL,
     DEFAULT_MODEL,
     DEPRECATED_ANALYSIS_ALIASES,
     DEPRECATED_MODEL_ALIASES,
@@ -35,6 +37,7 @@ from pixelforge_mcp.utils.validation import (
     DetectObjectsInput,
     EditImageInput,
     EstimateCostInput,
+    EvaluateImageInput,
     ExtractTextInput,
     GenerateImageInput,
     OptimizePromptInput,
@@ -724,10 +727,12 @@ class TestConstants:
         assert "cinematic" in PROMPT_STYLES
 
     def test_cost_table_has_all_models(self):
-        """Test cost table covers every image and analysis model."""
-        for model_name in IMAGE_MODELS + ANALYSIS_MODELS:
+        """Test cost table covers every image, analysis, and decision model."""
+        for model_name in IMAGE_MODELS + ANALYSIS_MODELS + DECISION_MODELS:
             assert model_name in COST_TABLE, f"{model_name} missing from COST_TABLE"
-        assert set(COST_TABLE) == set(IMAGE_MODELS) | set(ANALYSIS_MODELS)
+        assert set(COST_TABLE) == (
+            set(IMAGE_MODELS) | set(ANALYSIS_MODELS) | set(DECISION_MODELS)
+        )
 
     def test_image_models_have_generate_and_edit(self):
         """Test image models price generate and edit, but not analyze."""
@@ -1585,3 +1590,85 @@ class TestNanoBanana21CapabilitiesValidation:
         )
         assert data.thinking_level == "medium"
         assert data.grounding == "web_and_image"
+
+
+class TestEvaluateImageInputValidation:
+    """Validation for EvaluateImageInput (gemini-decision-1)."""
+
+    def _img(self, tmp_path: Path, name: str = "a.png") -> str:
+        p = tmp_path / name
+        p.write_bytes(b"fake")
+        return str(p)
+
+    def test_valid_noul_choice_and_score_questions(self, tmp_path):
+        img = self._img(tmp_path)
+        data = EvaluateImageInput(
+            image_paths=[img],
+            context="Brand hero banner brief",
+            questions={
+                "has_logo": {
+                    "type": "noul",
+                    "instructions": "Is the PixelForge anvil logo clearly visible?",
+                    "criteria": {
+                        "true_description": "Logo is present and legible",
+                        "false_description": "Logo is missing or obscured",
+                    },
+                },
+                "best_crop": {
+                    "type": "choice",
+                    "instructions": "Which framing dominates the composition?",
+                    "criteria": {
+                        "centered": "Subject centered in frame",
+                        "rule_of_thirds": "Subject aligned to rule of thirds",
+                    },
+                },
+                "sharpness": {
+                    "type": "score",
+                    "instructions": "Rate overall crispness of rendered text",
+                    "criteria": ["Blurry", "Acceptable", "Crisp"],
+                },
+            },
+        )
+        assert len(data.questions) == 3
+        assert data.model is None
+        assert DEFAULT_DECISION_MODEL == "gemini-decision-1"
+
+    def test_invalid_question_types_and_criteria_rejected(self, tmp_path):
+        img = self._img(tmp_path)
+        with pytest.raises(ValidationError, match="invalid type"):
+            EvaluateImageInput(
+                image_paths=[img],
+                questions={"q1": {"type": "freeform", "instructions": "Describe"}},
+            )
+        with pytest.raises(ValidationError, match="2 to 255 option_id"):
+            EvaluateImageInput(
+                image_paths=[img],
+                questions={
+                    "q1": {
+                        "type": "choice",
+                        "instructions": "Pick one",
+                        "criteria": {"only_one": "Single option"},
+                    }
+                },
+            )
+        with pytest.raises(ValidationError, match="2 to 255 rubric"):
+            EvaluateImageInput(
+                image_paths=[img],
+                questions={
+                    "q1": {
+                        "type": "score",
+                        "instructions": "Score",
+                        "criteria": ["OnlyOneLevel"],
+                    }
+                },
+            )
+        with pytest.raises(ValidationError, match="Invalid decision model"):
+            EvaluateImageInput(
+                image_paths=[img],
+                model="gemini-4-hydrogen",
+                questions={"q1": {"type": "noul", "instructions": "Yes or no?"}},
+            )
+
+    def test_evaluate_cost_operation_accepted(self):
+        data = EstimateCostInput(operation="evaluate", model="gemini-decision-1")
+        assert data.operation == "evaluate"

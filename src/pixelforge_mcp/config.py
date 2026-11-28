@@ -69,7 +69,7 @@ class ServerConfig(BaseModel):
     """MCP server configuration."""
 
     name: str = Field(default="pixelforge-mcp", description="Server name")
-    version: str = Field(default="0.9.1", description="Server version")
+    version: str = Field(default="0.10.0", description="Server version")
     log_level: str = Field(default="INFO", description="Logging level")
 
 

@@ -1,5 +1,6 @@
 """API client for Google Gemini image generation via google-genai SDK."""
 
+import base64
 import json
 import logging
 import math
@@ -16,6 +17,7 @@ from pixelforge_mcp.config import prefer_vertex_from_env
 
 from .validation import (
     DEFAULT_ANALYSIS_MODEL,
+    DEFAULT_DECISION_MODEL,
     DEFAULT_MODEL,
     DEPRECATED_ANALYSIS_ALIASES,
     DEPRECATED_MODEL_ALIASES,
@@ -1271,6 +1273,111 @@ class ImagenAPIClient:
             **kwargs,
         )
 
+    @staticmethod
+    def _image_mime_type(path: Path) -> str:
+        """Map an image file suffix to its MIME type."""
+        ext = path.suffix.lower()
+        if ext in (".jpg", ".jpeg"):
+            return "image/jpeg"
+        if ext == ".webp":
+            return "image/webp"
+        return "image/png"
+
+    @staticmethod
+    def _serialize_decision_answer(answer: Any) -> Dict[str, Any]:
+        """Convert an SDK Decision Answer model or dict into a clean dict."""
+        if isinstance(answer, dict):
+            return dict(answer)
+        atype = getattr(answer, "type", None)
+        out: Dict[str, Any] = {}
+        if atype is not None:
+            out["type"] = atype
+        for field in (
+            "noul",
+            "choice",
+            "score",
+            "confidence",
+            "probabilities",
+            "legend",
+        ):
+            val = getattr(answer, field, None)
+            if val is not None:
+                out[field] = val
+        return out
+
+    async def evaluate_image(
+        self,
+        image_paths: List[Path],
+        questions: Dict[str, Dict[str, Any]],
+        context: Optional[str] = None,
+        model: Optional[str] = None,
+    ) -> GenerationResult:
+        """Evaluate structured noul/choice/score questions via gemini-decision-1."""
+        chosen_model = model or DEFAULT_DECISION_MODEL
+        if self.backend == BACKEND_VERTEX_AI:
+            return GenerationResult(
+                success=False,
+                output="",
+                error=(
+                    f"{chosen_model} (evaluate_image) is currently served on the "
+                    "Gemini Developer API (v1beta) only and is not yet available "
+                    "on Vertex AI. Configure GOOGLE_API_KEY without "
+                    "GOOGLE_GENAI_USE_VERTEXAI=true, or use analyze_image / "
+                    "compare_images with model='gemini-4-hydrogen' on Vertex AI."
+                ),
+            )
+
+        try:
+            client = self._get_genai_client()
+            input_blocks: List[Dict[str, Any]] = []
+            for img_path in image_paths:
+                b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+                input_blocks.append(
+                    {
+                        "type": "image",
+                        "data": b64,
+                        "mime_type": self._image_mime_type(img_path),
+                    }
+                )
+            if context:
+                input_blocks.append({"type": "text", "text": context})
+
+            api_model = (
+                chosen_model
+                if chosen_model.startswith("models/")
+                else f"models/{chosen_model}"
+            )
+            response = await client.aio.decisions.create(
+                model=api_model,
+                input=input_blocks,
+                questions=questions,
+                api_version=self._beta_api_version(),
+            )
+
+            blocked = self._check_safety_block(response)
+            if blocked is not None:
+                return blocked
+
+            raw_answers = getattr(response, "answers", None) or {}
+            serialized: Dict[str, Dict[str, Any]] = {
+                qid: self._serialize_decision_answer(ans)
+                for qid, ans in raw_answers.items()
+            }
+            return GenerationResult(
+                success=True,
+                output=f"Evaluated {len(serialized)} decision question(s)",
+                data={
+                    "model": chosen_model,
+                    "answers": serialized,
+                    "question_count": len(serialized),
+                    "image_count": len(image_paths),
+                },
+            )
+        except Exception as e:
+            error_msg = self._classify_error(e)
+            logger.error(f"Decision evaluation failed: {error_msg}", exc_info=True)
+            return GenerationResult(success=False, output="", error=error_msg)
+
     # ------------------------------------------------------------------
     # Utility tools
     # ------------------------------------------------------------------
@@ -1908,20 +2015,42 @@ class ImagenAPIClient:
             },
         ]
 
+        decision_models: List[Dict[str, Any]] = [
+            {
+                "name": "gemini-decision-1",
+                "nickname": "Gemini Decision 1",
+                "default": True,
+                "backend": "gemini_api (v1beta only)",
+                "description": "Calibrated structured visual QA model for "
+                "evaluate_image (noul yes/no, choice A/B/N, and ordered score "
+                "rubrics) with confidence probabilities and zero output-token "
+                "billing.",
+                "best_for": [
+                    "Post-generation brief compliance checklists",
+                    "A/B variant ranking across 1-10 images",
+                    "Calibrated rubric scoring with confidence probabilities",
+                ],
+                "question_types": ["noul", "choice", "score"],
+                "pricing_per_1m_tokens": {"input": 0.10, "output": 0.00},
+            },
+        ]
+
         return GenerationResult(
             success=True,
             output=f"Found {len(models)} available models",
             data={
                 "models": models,
                 "analysis_models": analysis_models,
+                "decision_models": decision_models,
                 "recommendation": (
                     "Use quality presets: fast (gemini-3.1-flash-lite-image), "
                     "balanced (gemini-nano-banana-2.1, default), "
                     "quality (gemini-3-pro-image). "
                     "Analysis tools default to gemini-3.5-flash-lite; pass "
                     "model='gemini-4-hydrogen' for daily Gemini 4 analysis, "
-                    "'gemini-4-neon' or 'gemini-3.8-flash' for dense OCR, or "
-                    "'gemini-4-carbon' for deepest multimodal reasoning."
+                    "'gemini-4-neon' or 'gemini-3.8-flash' for dense OCR, "
+                    "'gemini-4-carbon' for deepest multimodal reasoning, or "
+                    "evaluate_image (gemini-decision-1) for calibrated QA."
                 ),
             },
         )

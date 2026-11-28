@@ -24,6 +24,7 @@ from .utils.validation import (
     DetectObjectsInput,
     EditImageInput,
     EstimateCostInput,
+    EvaluateImageInput,
     ExtractTextInput,
     GenerateImageInput,
     ListTemplatesInput,
@@ -1183,6 +1184,79 @@ async def compare_images(
         }
 
 
+@mcp.tool(icons=SERVER_ICONS)
+async def evaluate_image(
+    image_paths: List[str],
+    questions: Dict[str, Dict[str, Any]],
+    context: Optional[str] = None,
+    model: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Evaluate structured visual QA questions on 1-10 images via gemini-decision-1.
+
+    Supports calibrated 'noul' (yes/no boolean), 'choice' (A/B/N categorical),
+    and 'score' (ordered rubric) questions in a single batched pass with
+    calibrated confidence probabilities and zero output-token billing.
+    Currently served on the Gemini Developer API (v1beta) only.
+
+    Args:
+        image_paths: Paths to 1-10 local images evaluated together
+        questions: 1-100 questions keyed by question ID. Each entry requires:
+            - "type": "noul", "choice", or "score"
+            - "instructions": human-readable criteria or question
+            - "criteria": optional {"true_description", "false_description"}
+              for "noul"; required {option_id: description} (2-255 items) for
+              "choice"; required [level_0_desc, ...] (2-255 items) for "score"
+        context: Optional shared text context (e.g. the generation brief)
+        model: Decision model override (default: gemini-decision-1)
+
+    Returns:
+        Dictionary with calibrated answers keyed by question ID
+    """
+    logger.info(
+        f"Evaluating {len(questions)} decision question(s) "
+        f"on {len(image_paths)} image(s)"
+    )
+
+    try:
+        inputs = EvaluateImageInput(
+            image_paths=image_paths,
+            questions=questions,
+            context=context,
+            model=model,
+        )
+
+        client = get_api_client()
+        result = await client.evaluate_image(
+            image_paths=[Path(p) for p in inputs.image_paths],
+            questions=inputs.questions,
+            context=inputs.context,
+            model=inputs.model,
+        )
+
+        if result.success and result.data:
+            return {
+                "success": True,
+                "model": result.data.get("model", "gemini-decision-1"),
+                "answers": result.data.get("answers", {}),
+                "question_count": result.data.get("question_count", 0),
+                "image_count": result.data.get("image_count", len(inputs.image_paths)),
+            }
+        else:
+            return {
+                "success": False,
+                "message": result.error or "Image evaluation failed",
+            }
+
+    except ValidationError as e:
+        return {"success": False, "message": f"Invalid input: {e}"}
+    except Exception as e:
+        logger.error(f"Unexpected error: {e}", exc_info=True)
+        return {
+            "success": False,
+            "message": f"Error evaluating image: {str(e)}",
+        }
+
+
 # ------------------------------------------------------------------
 # Utility tools
 # ------------------------------------------------------------------
@@ -1644,6 +1718,7 @@ async def list_available_models() -> Dict[str, Any]:
                 "success": True,
                 "models": result.data.get("models", []),
                 "analysis_models": result.data.get("analysis_models", []),
+                "decision_models": result.data.get("decision_models", []),
                 "recommendation": result.data.get("recommendation", ""),
                 "note": (
                     "Each model can be selected per-request "
@@ -1729,6 +1804,7 @@ def get_server_info() -> Dict[str, Any]:
                 "extract_text",
                 "detect_objects",
                 "compare_images",
+                "evaluate_image",
             ],
             "utility": [
                 "optimize_prompt",
@@ -1767,6 +1843,9 @@ def get_server_info() -> Dict[str, Any]:
             "image_transforms": "Crop, resize, rotate, flip, "
             "blur, sharpen, grayscale, watermark",
             "image_comparison": "Multi-image analysis",
+            "structured_decisions": (
+                "Calibrated noul/choice/score QA via gemini-decision-1"
+            ),
             "cost_estimation": "Per-operation pricing",
             "prompt_templates": "Curated templates with " "model/ratio recommendations",
             "generation_history": "Append-only JSON log of all operations",

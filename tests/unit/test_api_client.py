@@ -2988,3 +2988,78 @@ class TestNanoBanana21CapabilitiesClient:
                 "title": "Rover Photo",
             },
         ]
+
+
+class TestDecision1Client:
+    """Tests for ImagenAPIClient.evaluate_image (gemini-decision-1)."""
+
+    @pytest.mark.asyncio
+    async def test_evaluate_image_calls_decisions_create_v1beta(self, tmp_path):
+        img = tmp_path / "shot.png"
+        Image.new("RGB", (12, 12), "red").save(img)
+
+        noul_ans = Mock()
+        noul_ans.type = "noul"
+        noul_ans.noul = True
+        noul_ans.confidence = 0.97
+        noul_ans.choice = None
+        noul_ans.score = None
+        noul_ans.probabilities = None
+        noul_ans.legend = None
+
+        score_ans = Mock()
+        score_ans.type = "score"
+        score_ans.noul = None
+        score_ans.choice = None
+        score_ans.score = 2
+        score_ans.confidence = 0.91
+        score_ans.probabilities = [0.02, 0.07, 0.91]
+        score_ans.legend = None
+
+        decision_resp = Mock()
+        decision_resp.prompt_feedback = None
+        decision_resp.answers = {"has_logo": noul_ans, "quality": score_ans}
+
+        mock_sdk = Mock()
+        mock_sdk.aio.decisions.create = AsyncMock(return_value=decision_resp)
+
+        client = ImagenAPIClient(api_key="test-key", backend=BACKEND_GEMINI_API)
+        client._genai_client = mock_sdk
+
+        questions = {
+            "has_logo": {"type": "noul", "instructions": "Logo present?"},
+            "quality": {
+                "type": "score",
+                "instructions": "Rate quality",
+                "criteria": ["Low", "Medium", "High"],
+            },
+        }
+        result = await client.evaluate_image(
+            image_paths=[img],
+            questions=questions,
+            context="Hero banner check",
+        )
+
+        assert result.success is True
+        call_kwargs = mock_sdk.aio.decisions.create.call_args.kwargs
+        assert call_kwargs["model"] == "models/gemini-decision-1"
+        assert call_kwargs["api_version"] == "v1beta"
+        assert call_kwargs["input"][0]["type"] == "image"
+        assert call_kwargs["input"][1] == {"type": "text", "text": "Hero banner check"}
+        assert result.data["answers"]["has_logo"]["noul"] is True
+        assert result.data["answers"]["quality"]["score"] == 2
+
+    @pytest.mark.asyncio
+    async def test_evaluate_image_vertex_guard_returns_actionable_error(self, tmp_path):
+        img = tmp_path / "shot.png"
+        Image.new("RGB", (12, 12), "red").save(img)
+
+        client = ImagenAPIClient(backend=BACKEND_VERTEX_AI, project_id="demo-proj")
+        result = await client.evaluate_image(
+            image_paths=[img],
+            questions={"q1": {"type": "noul", "instructions": "Check?"}},
+        )
+
+        assert result.success is False
+        assert "Vertex AI" in result.error
+        assert "gemini-4-hydrogen" in result.error
