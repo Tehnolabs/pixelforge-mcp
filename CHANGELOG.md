@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-11-29
+
 ### Changed
 
+- Minimum Python version raised from 3.10 (EOL) to 3.11 (`requires-python = ">=3.11"`, CI matrix `3.11`, `3.12`, `3.14`)
+- Runtime dependency ranges updated: `google-genai>=3.6.1,<4.0.0`, `fastmcp>=4.2.6,<5.0.0`, `certifi>=2026.11.20`, `pillow>=12.0.0,<14.0.0`, `pydantic>=2.11.0,<3.0.0`, `pyyaml>=6.0.2,<7.0.0`
+- Development toolchain floors updated: `pytest>=8.4.0,<10.0.0`, `pytest-asyncio>=1.0.0,<2.0.0`, `mypy>=2.0.0,<3.0.0`, `ruff>=0.15.0`, `black>=26.1.0`, `types-PyYAML>=6.0.12.20250915`
+- GitHub Actions workflows updated to `actions/checkout@v7`, `actions/setup-python@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, and `actions/github-script@v9`
+- `_call_text_model` no longer sends a hardcoded `temperature=0.7` parameter, avoiding deprecation warnings on Gemini 3.5+/3.8/4 text models
+- `scripts/set_version.py` also keeps the example YAML snippet in `docs/configuration.md` synchronized
 - Releases are uploaded to PyPI through Trusted Publishing (OIDC) instead of an API token, so every release carries PEP 740 provenance attestations ([#29](https://github.com/Tehnolabs/pixelforge-mcp/issues/29))
 - `pyproject.toml` declares the license as a PEP 639 expression (`license = "AGPL-3.0-or-later"`, `license-files = ["LICENSE"]`), which clears the setuptools deprecation warnings printed on every build
 
@@ -226,7 +234,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 72 unit tests with full coverage
 - PyPI package distribution via pipx
 
-[Unreleased]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.5.4...v0.6.0

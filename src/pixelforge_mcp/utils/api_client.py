@@ -233,12 +233,12 @@ class ImagenAPIClient:
         return BACKEND_GEMINI_API
 
     @staticmethod
-    def _http_options() -> Any:
+    def _http_options(api_version: Optional[str] = None) -> Any:
         """Retry transient errors (rate limits, 5xx) with backoff."""
         from google.genai import types
 
-        return types.HttpOptions(
-            retry_options=types.HttpRetryOptions(
+        kwargs: Dict[str, Any] = {
+            "retry_options": types.HttpRetryOptions(
                 attempts=RETRY_ATTEMPTS,
                 initial_delay=RETRY_INITIAL_DELAY,
                 max_delay=RETRY_MAX_DELAY,
@@ -246,7 +246,21 @@ class ImagenAPIClient:
                 jitter=1.0,
                 http_status_codes=RETRY_STATUS_CODES,
             )
-        )
+        }
+        if api_version is not None:
+            kwargs["api_version"] = api_version
+        return types.HttpOptions(**kwargs)
+
+    def _beta_api_version(self) -> Optional[str]:
+        """Return 'v1beta' on the Gemini Developer API, or None on Vertex AI.
+
+        google-genai 3.x defaults the Gemini Developer API to v1, while
+        endpoints such as Decisions and Interactions are served on v1beta
+        (and on Vertex AI through its default v1beta1 project/location prefix).
+        """
+        if self.backend == BACKEND_GEMINI_API:
+            return "v1beta"
+        return None
 
     def _get_genai_client(self) -> Any:
         """Get or create the google-genai client for the active backend."""
@@ -571,7 +585,6 @@ class ImagenAPIClient:
         client = self._get_genai_client()
         config = types.GenerateContentConfig(
             response_modalities=["TEXT"],
-            temperature=0.7,
         )
         response = await client.aio.models.generate_content(
             model=model, contents=prompt, config=config

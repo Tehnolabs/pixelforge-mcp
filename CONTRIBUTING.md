@@ -12,7 +12,7 @@ source venv/bin/activate  # On Windows: venv\Scripts\activate
 pip install -e ".[dev]"
 ```
 
-Requires Python 3.10 or higher.
+Requires Python 3.11 or higher.
 
 ## Code Standards
 
@@ -67,7 +67,7 @@ When both are set the API key wins unless `GOOGLE_GENAI_USE_VERTEXAI=true`.
 
 | Job | Runs on | What it does |
 |-----|---------|--------------|
-| `test` | every push and pull request | ruff, black, mypy, unit tests on Python 3.10, 3.12, 3.14 |
+| `test` | every push and pull request | ruff, black, mypy, unit tests on Python 3.11, 3.12, 3.14 |
 | `integration` | push to `main`, `workflow_dispatch`, pull requests from branches in this repository | integration tests on Python 3.12 |
 
 The integration job uses one of these optional repository secrets. With neither set it prints a notice and passes.
