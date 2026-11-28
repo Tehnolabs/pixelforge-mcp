@@ -779,12 +779,14 @@ class TestConstants:
             "gemini-3.1-flash-image-preview": "gemini-nano-banana-2.1",
         }
 
-    def test_retired_models_are_imagen_4(self):
-        """Test all three Imagen 4 IDs are retired."""
+    def test_retired_models_are_imagen_4_and_shutdown_previews(self):
+        """Test retired image model IDs include Imagen 4 and shut-down previews."""
         assert set(RETIRED_MODELS) == {
             "imagen-4.0-generate-001",
             "imagen-4.0-fast-generate-001",
             "imagen-4.0-ultra-generate-001",
+            "gemini-2.5-flash-image-preview",
+            "gemini-2.0-flash-preview-image-generation",
         }
 
 
@@ -1498,3 +1500,88 @@ class TestGemini4AnalysisAndThinkingValidation:
         for model in ANALYSIS_MODELS:
             assert model in MODEL_THINKING_LEVELS
             assert set(MODEL_THINKING_LEVELS[model]) <= set(THINKING_LEVELS)
+
+
+class TestNanoBanana21CapabilitiesValidation:
+    """Validation for Nano Banana 2.1 thinking_level, grounding, and reference_video."""
+
+    def test_thinking_level_on_nano_banana_21(self):
+        for level in ("minimal", "medium", "high"):
+            data = GenerateImageInput(prompt="sunset", thinking_level=level)
+            assert data.thinking_level == level
+        with pytest.raises(ValidationError, match="does not support"):
+            GenerateImageInput(prompt="sunset", thinking_level="low")
+        with pytest.raises(ValidationError, match="does not support"):
+            GenerateImageInput(prompt="sunset", thinking_level="xhigh")
+
+    def test_thinking_level_rejected_on_pro_and_lite(self):
+        with pytest.raises(ValidationError, match="does not support thinking_level"):
+            GenerateImageInput(
+                prompt="sunset", model="gemini-3-pro-image", thinking_level="high"
+            )
+        with pytest.raises(ValidationError, match="does not support thinking_level"):
+            GenerateImageInput(
+                prompt="sunset", quality="fast", thinking_level="minimal"
+            )
+
+    def test_thinking_level_and_budget_mutually_exclusive(self):
+        with pytest.raises(ValidationError, match="mutually exclusive"):
+            GenerateImageInput(
+                prompt="sunset", thinking_level="high", thinking_budget=4096
+            )
+
+    def test_grounding_validation_per_image_model(self):
+        assert (
+            GenerateImageInput(prompt="sunset", grounding="web_and_image").grounding
+            == "web_and_image"
+        )
+        assert (
+            GenerateImageInput(
+                prompt="sunset", model="gemini-3-pro-image", grounding="web"
+            ).grounding
+            == "web"
+        )
+        with pytest.raises(ValidationError, match="does not support"):
+            GenerateImageInput(
+                prompt="sunset",
+                model="gemini-3-pro-image",
+                grounding="web_and_image",
+            )
+        with pytest.raises(ValidationError, match="does not support search grounding"):
+            GenerateImageInput(prompt="sunset", quality="fast", grounding="web")
+        with pytest.raises(ValidationError, match="Invalid grounding mode"):
+            GenerateImageInput(prompt="sunset", grounding="maps")
+
+    def test_reference_video_local_and_youtube(self, tmp_path):
+        vid = tmp_path / "clip.mp4"
+        vid.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        local_data = GenerateImageInput(prompt="frame style", reference_video=str(vid))
+        assert local_data.reference_video == str(vid)
+
+        yt_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        yt_data = GenerateImageInput(prompt="frame style", reference_video=yt_url)
+        assert yt_data.reference_video == yt_url
+
+        with pytest.raises(ValidationError, match="YouTube https URLs"):
+            GenerateImageInput(
+                prompt="frame style", reference_video="https://example.com/clip.mp4"
+            )
+        with pytest.raises(ValidationError, match="does not support reference_video"):
+            GenerateImageInput(
+                prompt="frame style",
+                model="gemini-3-pro-image",
+                reference_video=yt_url,
+            )
+
+    def test_edit_image_accepts_new_capabilities(self, tmp_path):
+        img = tmp_path / "src.png"
+        img.write_bytes(b"fake")
+        data = EditImageInput(
+            prompt="match lighting",
+            input_image_path=str(img),
+            thinking_level="medium",
+            grounding="web_and_image",
+            reference_video="https://youtu.be/dQw4w9WgXcQ",
+        )
+        assert data.thinking_level == "medium"
+        assert data.grounding == "web_and_image"

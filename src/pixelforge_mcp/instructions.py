@@ -17,7 +17,10 @@ Tool selection:
 (gemini-3.1-flash-lite-image, 1K only), "balanced" for most work \
 (gemini-nano-banana-2.1, the default), "quality" for text-heavy or brand \
 assets (gemini-3-pro-image at 2K). Set model only when no preset fits; \
-quality and model are mutually exclusive.
+quality and model are mutually exclusive. gemini-nano-banana-2.1 supports \
+thinking_level ("minimal", "medium", "high"), grounding ("web" or \
+"web_and_image"), and reference_video (local .mp4/.mov/.webm or YouTube URL); \
+gemini-3.1-flash-image is deprecated (kept for 0.5K).
 - Change an existing image: transform_image for exact geometry (crop, \
 resize, rotate, flip, blur, sharpen, grayscale, watermark); edit_image for \
 prompt-driven changes; advanced_edit for inpaint_removal, inpaint_insertion, \

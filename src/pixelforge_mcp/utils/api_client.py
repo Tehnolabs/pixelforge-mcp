@@ -21,9 +21,12 @@ from .validation import (
     DEPRECATED_MODEL_ALIASES,
     IMAGE_SIZE_PIXELS,
     MODEL_THINKING_LEVELS,
+    RETIRED_MODEL_DATES,
     RETIRED_MODELS,
     SDK_IMAGE_SIZE_VALUES,
     UPSCALE_FACTORS,
+    VIDEO_MIME_TYPES,
+    is_youtube_url,
     supported_aspect_ratios,
     supported_image_sizes,
 )
@@ -310,11 +313,12 @@ class ImagenAPIClient:
         replacement = RETIRED_MODELS.get(model)
         if replacement is None:
             return None
+        retired_on = RETIRED_MODEL_DATES.get(model, "2026-08-17")
         return GenerationResult(
             success=False,
             output="",
             error=(
-                f"Model '{model}' was retired by Google on 2026-08-17 and is "
+                f"Model '{model}' was retired by Google on {retired_on} and is "
                 "no longer served by the Gemini API. "
                 f"Use '{replacement}' instead (quality='balanced')."
             ),
@@ -363,6 +367,75 @@ class ImagenAPIClient:
         if thinking_budget is not None and thinking_budget > 0:
             return types.ThinkingConfig(thinking_budget=thinking_budget)
         return None
+
+    @staticmethod
+    def _build_image_grounding_tools(grounding: Optional[str]) -> Optional[List[Any]]:
+        """Build GoogleSearch Tool list for 'web' or 'web_and_image' grounding."""
+        if not grounding:
+            return None
+        from google.genai import types
+
+        if grounding == "web_and_image":
+            search_types = types.SearchTypes(
+                web_search=types.WebSearch(),
+                image_search=types.ImageSearch(),
+            )
+        else:
+            search_types = types.SearchTypes(web_search=types.WebSearch())
+        return [types.Tool(google_search=types.GoogleSearch(search_types=search_types))]
+
+    @staticmethod
+    def _extract_grounding_sources(response: Any) -> List[Dict[str, str]]:
+        """Extract web and image grounding citations from a response."""
+        sources: List[Dict[str, str]] = []
+        candidates = getattr(response, "candidates", None)
+        if not isinstance(candidates, (list, tuple)) or not candidates:
+            return sources
+        metadata = getattr(candidates[0], "grounding_metadata", None)
+        if metadata is None:
+            return sources
+        chunks = getattr(metadata, "grounding_chunks", None)
+        if not isinstance(chunks, (list, tuple)):
+            return sources
+        for chunk in chunks:
+            web = getattr(chunk, "web", None)
+            if web is not None:
+                uri = getattr(web, "uri", None)
+                title = getattr(web, "title", None)
+                if isinstance(uri, str) and uri:
+                    entry: Dict[str, str] = {"type": "web", "uri": uri}
+                    if isinstance(title, str) and title:
+                        entry["title"] = title
+                    sources.append(entry)
+            img = getattr(chunk, "image", None)
+            if img is not None:
+                uri = getattr(img, "image_uri", None) or getattr(
+                    img, "source_uri", None
+                )
+                title = getattr(img, "title", None)
+                if isinstance(uri, str) and uri:
+                    img_entry: Dict[str, str] = {"type": "image", "uri": uri}
+                    if isinstance(title, str) and title:
+                        img_entry["title"] = title
+                    sources.append(img_entry)
+        return sources
+
+    @staticmethod
+    def _build_video_part(reference_video: str) -> Any:
+        """Build a Part for a local video file or YouTube https URL."""
+        from google.genai import types
+
+        if is_youtube_url(reference_video):
+            return types.Part.from_uri(
+                file_uri=reference_video,
+                mime_type="video/mp4",
+            )
+        video_path = Path(reference_video)
+        mime_type = VIDEO_MIME_TYPES.get(video_path.suffix.lower(), "video/mp4")
+        return types.Part.from_bytes(
+            data=video_path.read_bytes(),
+            mime_type=mime_type,
+        )
 
     @staticmethod
     def _build_safety_settings(
@@ -750,6 +823,9 @@ class ImagenAPIClient:
         reference_images: Optional[List[str]] = None,
         output_format: str = "png",
         thinking_budget: Optional[int] = None,
+        thinking_level: Optional[str] = None,
+        grounding: Optional[str] = None,
+        reference_video: Optional[str] = None,
         alias_warning: Optional[str] = None,
     ) -> GenerationResult:
         """Generate using google-genai SDK directly."""
@@ -781,20 +857,27 @@ class ImagenAPIClient:
             if safety_settings:
                 config_params["safety_settings"] = safety_settings
 
-            # Thinking config (for models that support it)
-            if thinking_budget is not None and thinking_budget > 0:
-                config_params["thinking_config"] = types.ThinkingConfig(
-                    thinking_budget=thinking_budget
-                )
+            thinking_cfg = self._build_thinking_config(
+                thinking_level=thinking_level,
+                thinking_budget=thinking_budget,
+            )
+            if thinking_cfg is not None:
+                config_params["thinking_config"] = thinking_cfg
+
+            grounding_tools = self._build_image_grounding_tools(grounding)
+            if grounding_tools is not None:
+                config_params["tools"] = grounding_tools
 
             config = types.GenerateContentConfig(**config_params)
 
-            # Build content with reference images
+            # Build content with reference images / video
             contents: List[Any] = []
             if reference_images:
                 for ref_path in reference_images:
                     ref_img = Image.open(ref_path)
                     contents.append(ref_img)
+            if reference_video:
+                contents.append(self._build_video_part(reference_video))
             contents.append(prompt)
 
             # Call Gemini API
@@ -832,6 +915,16 @@ class ImagenAPIClient:
                         len(reference_images) if reference_images else 0
                     ),
                 }
+                if thinking_level:
+                    data["thinking_level"] = thinking_level
+                if reference_video:
+                    data["reference_video"] = reference_video
+                grounding_sources = self._extract_grounding_sources(response)
+                if grounding:
+                    data["grounding"] = grounding
+                    data["grounding_sources"] = grounding_sources
+                elif grounding_sources:
+                    data["grounding_sources"] = grounding_sources
                 warnings: List[str] = []
                 if alias_warning:
                     warnings.append(alias_warning)
@@ -876,6 +969,9 @@ class ImagenAPIClient:
         reference_images: Optional[List[str]] = None,
         output_format: str = "png",
         thinking_budget: Optional[int] = None,
+        thinking_level: Optional[str] = None,
+        grounding: Optional[str] = None,
+        reference_video: Optional[str] = None,
     ) -> GenerationResult:
         """Generate an image from a text prompt.
 
@@ -903,6 +999,9 @@ class ImagenAPIClient:
             reference_images=reference_images,
             output_format=output_format,
             thinking_budget=thinking_budget,
+            thinking_level=thinking_level,
+            grounding=grounding,
+            reference_video=reference_video,
             alias_warning=alias_warning,
         )
 
@@ -914,6 +1013,9 @@ class ImagenAPIClient:
         temperature: Optional[float] = None,
         model: Optional[str] = None,
         output_format: str = "png",
+        thinking_level: Optional[str] = None,
+        grounding: Optional[str] = None,
+        reference_video: Optional[str] = None,
     ) -> GenerationResult:
         """Edit an existing image with a text prompt via direct SDK."""
         use_model = model or self.model_name
@@ -930,6 +1032,10 @@ class ImagenAPIClient:
 
             # Load input image
             input_img = Image.open(str(input_path))
+            contents: List[Any] = [input_img]
+            if reference_video:
+                contents.append(self._build_video_part(reference_video))
+            contents.append(prompt)
 
             # Build config
             config_params: Dict[str, Any] = {
@@ -937,12 +1043,18 @@ class ImagenAPIClient:
             }
             if temperature is not None:
                 config_params["temperature"] = temperature
+            thinking_cfg = self._build_thinking_config(thinking_level=thinking_level)
+            if thinking_cfg is not None:
+                config_params["thinking_config"] = thinking_cfg
+            grounding_tools = self._build_image_grounding_tools(grounding)
+            if grounding_tools is not None:
+                config_params["tools"] = grounding_tools
             config = types.GenerateContentConfig(**config_params)
 
             # Call Gemini API with image + edit prompt
             response = await client.aio.models.generate_content(
                 model=use_model,
-                contents=[input_img, prompt],
+                contents=contents,
                 config=config,
             )
 
@@ -959,6 +1071,16 @@ class ImagenAPIClient:
                     "model": use_model,
                     "temperature": temperature,
                 }
+                if thinking_level:
+                    edit_data["thinking_level"] = thinking_level
+                if reference_video:
+                    edit_data["reference_video"] = reference_video
+                grounding_sources = self._extract_grounding_sources(response)
+                if grounding:
+                    edit_data["grounding"] = grounding
+                    edit_data["grounding_sources"] = grounding_sources
+                elif grounding_sources:
+                    edit_data["grounding_sources"] = grounding_sources
                 if alias_warning:
                     edit_data["warnings"] = [alias_warning]
                 return GenerationResult(
@@ -1427,6 +1549,7 @@ class ImagenAPIClient:
         mask_path: Optional[Path] = None,
         output_format: str = "png",
         model: Optional[str] = None,
+        thinking_level: Optional[str] = None,
     ) -> GenerationResult:
         """Mode-driven editing (inpaint, outpaint, background swap, ...).
 
@@ -1477,10 +1600,14 @@ class ImagenAPIClient:
             contents.append(template.format(prompt=prompt))
 
             client = self._get_genai_client()
-            config = types.GenerateContentConfig(
-                response_modalities=["IMAGE"],
-                image_config=types.ImageConfig(**image_config_params),
-            )
+            adv_config_params: Dict[str, Any] = {
+                "response_modalities": ["IMAGE"],
+                "image_config": types.ImageConfig(**image_config_params),
+            }
+            thinking_cfg = self._build_thinking_config(thinking_level=thinking_level)
+            if thinking_cfg is not None:
+                adv_config_params["thinking_config"] = thinking_cfg
+            config = types.GenerateContentConfig(**adv_config_params)
             response = await client.aio.models.generate_content(
                 model=use_model, contents=contents, config=config
             )
@@ -1563,6 +1690,7 @@ class ImagenAPIClient:
                     "thinking": "minimal/medium/high",
                     "panoramic": True,
                     "reference_images": 14,
+                    "reference_video": True,
                 },
                 "temperature": dict(temperature),
                 "pricing": {"0.5K": None, "1K": 0.0336, "2K": 0.0504, "4K": 0.113},
@@ -1591,6 +1719,7 @@ class ImagenAPIClient:
                     "thinking": None,
                     "panoramic": False,
                     "reference_images": None,
+                    "reference_video": True,
                 },
                 "temperature": dict(temperature),
                 "pricing": {"0.5K": None, "1K": 0.0336, "2K": None, "4K": None},
@@ -1601,13 +1730,12 @@ class ImagenAPIClient:
                 "speed": "fast",
                 "quality": "excellent",
                 "default": False,
-                "description": "Previous-generation workhorse. Panoramic "
-                "ratios, grounding, and a 0.5K tier for rapid iteration.",
+                "description": "Deprecated previous-generation workhorse "
+                "(deprecated 2026-10-06; still active with unique 0.5K tier). "
+                "Prefer gemini-nano-banana-2.1 unless 0.5K is needed.",
                 "best_for": [
-                    "Panoramic aspect ratios (1:4, 4:1, 1:8, 8:1)",
-                    "Grounded generation (web + Google Image Search)",
                     "0.5K rapid iteration tier",
-                    "Up to 14 reference images",
+                    "Existing workflows migrating to gemini-nano-banana-2.1",
                 ],
                 "capabilities": {
                     "text_rendering": "excellent",
@@ -1616,12 +1744,15 @@ class ImagenAPIClient:
                     "resolution": "0.5K/1K/2K/4K",
                     "person_generation": False,
                     "grounding": "web search + Google Image Search",
-                    "thinking": True,
+                    "thinking": "minimal/medium/high",
                     "panoramic": True,
                     "reference_images": 14,
+                    "reference_video": True,
                 },
                 "temperature": dict(temperature),
                 "pricing": {"0.5K": 0.045, "1K": 0.067, "2K": 0.101, "4K": 0.151},
+                "deprecated": True,
+                "replacement": "gemini-nano-banana-2.1",
             },
             {
                 "name": "gemini-3-pro-image",
@@ -1647,6 +1778,7 @@ class ImagenAPIClient:
                     "thinking": "always on",
                     "panoramic": False,
                     "reference_images": 6,
+                    "reference_video": False,
                 },
                 "temperature": dict(temperature),
                 "pricing": {"0.5K": None, "1K": 0.134, "2K": 0.134, "4K": 0.24},
@@ -1658,7 +1790,7 @@ class ImagenAPIClient:
                 "quality": "good",
                 "default": False,
                 "description": "Deprecated legacy model. Google has announced "
-                "its shutdown.",
+                "its shutdown on 2027-03-15.",
                 "best_for": [
                     "Existing workflows that have not migrated yet",
                 ],
@@ -1672,11 +1804,13 @@ class ImagenAPIClient:
                     "thinking": False,
                     "panoramic": False,
                     "reference_images": 3,
+                    "reference_video": False,
                 },
                 "temperature": dict(temperature),
                 "pricing": {"0.5K": None, "1K": 0.039, "2K": None, "4K": None},
                 "deprecated": True,
                 "replacement": "gemini-3.1-flash-lite-image",
+                "shutdown_date": "2027-03-15",
             },
         ]
 

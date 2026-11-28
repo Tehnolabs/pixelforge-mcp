@@ -26,7 +26,7 @@ When in doubt, offer Mermaid first and the image model as the upgrade.
 2. **Check it fits.** `prompt` is capped at 2000 characters on `generate_image` and `edit_image`. If the quoted labels plus the layout description will not fit, split into panels (one image per panel) or switch to hybrid rendering.
 3. **Pick model, ratio and size.** Defaults:
    - Text-carrying diagram or slide: `quality="quality"`, which is `gemini-3-pro-image` at `2K`, the strongest text rendering. Ratios: slides `16:9`, portrait poster `9:16` or `3:4`, square infographic `1:1`, wide system map `21:9`.
-   - Cheaper draft, or a crowded layout that needs reasoning: `model="gemini-nano-banana-2.1"`, `image_size="2K"`, `thinking_budget=8192` (range 0 to 24576; it is sent only when above 0). Do not add a `quality` preset to this call, see Gotchas.
+   - Cheaper draft, or a crowded layout that needs reasoning: `model="gemini-nano-banana-2.1"`, `image_size="2K"`, `thinking_level="high"` (or `grounding="web_and_image"` when factual visual reference helps). Do not add a `quality` preset to this call, see Gotchas.
    - Banner timeline or storyboard strip at `4:1` or `8:1`: `model="gemini-nano-banana-2.1"`. Pro does not honour panoramic ratios.
    - Never `quality="fast"` for text work. It is `gemini-3.1-flash-lite-image`, 1K only, with the weakest text rendering.
 4. **Gate the cost** when the job is more than a couple of images (a deck, a panel series). Call `estimate_cost(operation="generate", model=..., number_of_images=N)`. It prices the 1K tier only; for 2K or 4K read the `pricing` block from `list_available_models` and multiply yourself. Tell the user the figure before generating.

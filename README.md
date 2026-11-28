@@ -267,12 +267,12 @@ PixelForge supports **per-request model switching** with 4 stable Gemini image m
 
 | Use case | Model | Why |
 |----------|-------|-----|
-| General use (default) | `gemini-nano-banana-2.1` | 1K/2K/4K, web+image grounding, thinking levels, 1:4/4:1/1:8/8:1, up to 14 references. $0.0336/img at 1K |
-| Fastest, cheapest | `gemini-3.1-flash-lite-image` | 1K only, no panoramic, no grounding. $0.0336/img |
-| Previous-gen workhorse | `gemini-3.1-flash-image` | 0.5K/1K/2K/4K, panoramic, grounding. $0.067/img at 1K |
-| Max text fidelity | `gemini-3-pro-image` | Best text rendering, complex multi-turn edits. $0.134/img at 1K/2K |
+| General use (default) | `gemini-nano-banana-2.1` | 1K/2K/4K, `web` + `web_and_image` grounding, `thinking_level` (`minimal`/`medium`/`high`), 1:4/4:1/1:8/8:1, up to 14 image refs + `reference_video`. $0.0336/img at 1K |
+| Fastest, cheapest | `gemini-3.1-flash-lite-image` | 1K only, no panoramic, no grounding, supports `reference_video`. $0.0336/img |
+| Max text fidelity | `gemini-3-pro-image` | Best text rendering, complex multi-turn edits, `web` grounding. $0.134/img at 1K/2K |
+| Deprecated (`0.5K` tier) | `gemini-3.1-flash-image` | Deprecated 2026-10-06 (use `gemini-nano-banana-2.1`); still active for `0.5K` rapid iteration ($0.045/img at 0.5K) |
 
-`gemini-2.5-flash-image` is deprecated (Google has announced its shutdown) and remains only for existing setups. Use `gemini-3.1-flash-lite-image` instead.
+`gemini-2.5-flash-image` is deprecated (shutdown announced for `2027-03-15`) and remains only for existing setups; use `gemini-3.1-flash-lite-image` instead. Retired preview IDs (`gemini-2.5-flash-image-preview`, `gemini-2.0-flash-preview-image-generation`, `imagen-4.0-*`) fail fast with a migration hint.
 
 `0.5K` is `gemini-3.1-flash-image` only and is sent to the API as `512px`. `generate_image` rejects a size the chosen model cannot output.
 

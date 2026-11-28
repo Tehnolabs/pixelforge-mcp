@@ -145,6 +145,11 @@ THINKING_LEVELS: List[str] = ["minimal", "low", "medium", "high", "xhigh"]
 
 # Per-model supported thinking_level values (Gemini API & Vertex AI, 2026-11).
 MODEL_THINKING_LEVELS: Dict[str, List[str]] = {
+    "gemini-nano-banana-2.1": ["minimal", "medium", "high"],
+    "gemini-3.1-flash-image": ["minimal", "medium", "high"],
+    "gemini-3-pro-image": [],
+    "gemini-3.1-flash-lite-image": [],
+    "gemini-2.5-flash-image": [],
     "gemini-3.5-flash-lite": ["minimal", "low", "medium", "high"],
     "gemini-3.6-flash": ["minimal", "low", "medium", "high"],
     "gemini-3.8-flash": ["low", "medium", "high"],
@@ -153,6 +158,39 @@ MODEL_THINKING_LEVELS: Dict[str, List[str]] = {
     "gemini-4-argon": ["low", "medium", "high"],
     "gemini-4-carbon": ["low", "medium", "high"],
 }
+
+# Grounding modes supported on image generation and editing tools.
+IMAGE_GROUNDING_MODES: List[str] = ["web", "web_and_image"]
+
+MODEL_IMAGE_GROUNDING: Dict[str, List[str]] = {
+    "gemini-nano-banana-2.1": ["web", "web_and_image"],
+    "gemini-3.1-flash-image": ["web", "web_and_image"],
+    "gemini-3-pro-image": ["web"],
+    "gemini-3.1-flash-lite-image": [],
+    "gemini-2.5-flash-image": [],
+}
+
+# Video extensions and video-to-image reference model support.
+VALID_VIDEO_EXTENSIONS: List[str] = [".mp4", ".mov", ".webm"]
+
+VIDEO_MIME_TYPES: Dict[str, str] = {
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+}
+
+VIDEO_REFERENCE_IMAGE_MODELS = {
+    "gemini-nano-banana-2.1",
+    "gemini-3.1-flash-image",
+    "gemini-3.1-flash-lite-image",
+}
+
+YOUTUBE_URL_PREFIXES = (
+    "https://www.youtube.com/",
+    "https://youtube.com/",
+    "https://m.youtube.com/",
+    "https://youtu.be/",
+)
 
 # Preview IDs Google shut down on 2026-06-25, mapped to the stable
 # replacements named on the Gemini API deprecations page.
@@ -172,11 +210,21 @@ DEPRECATED_ANALYSIS_ALIASES: Dict[str, str] = {
     "gemini-3.1-pro-preview": "gemini-4-neon",
 }
 
-# Imagen 4 models Google shut down on 2026-08-17 (the API returns 404).
+# Retired image generation models that return 404 on the Gemini API.
 RETIRED_MODELS: Dict[str, str] = {
     "imagen-4.0-generate-001": "gemini-nano-banana-2.1",
     "imagen-4.0-fast-generate-001": "gemini-nano-banana-2.1",
     "imagen-4.0-ultra-generate-001": "gemini-nano-banana-2.1",
+    "gemini-2.5-flash-image-preview": "gemini-nano-banana-2.1",
+    "gemini-2.0-flash-preview-image-generation": "gemini-nano-banana-2.1",
+}
+
+RETIRED_MODEL_DATES: Dict[str, str] = {
+    "imagen-4.0-generate-001": "2026-08-17",
+    "imagen-4.0-fast-generate-001": "2026-08-17",
+    "imagen-4.0-ultra-generate-001": "2026-08-17",
+    "gemini-2.5-flash-image-preview": "2026-06-25",
+    "gemini-2.0-flash-preview-image-generation": "2026-03-31",
 }
 
 # Cost per operation per model (USD).
@@ -369,6 +417,106 @@ def check_model_thinking_level(
         )
 
 
+def _validate_image_grounding(v: Optional[str]) -> Optional[str]:
+    """Validate optional grounding mode for image generation/editing."""
+    if v is None:
+        return None
+    v = v.strip().lower()
+    if not v:
+        return None
+    if v not in IMAGE_GROUNDING_MODES:
+        raise ValueError(
+            f"Invalid grounding mode '{v}'. "
+            f"Must be one of: {', '.join(IMAGE_GROUNDING_MODES)}"
+        )
+    return v
+
+
+def check_model_image_grounding(
+    model: Optional[str],
+    grounding: Optional[str],
+    default_model: str = DEFAULT_MODEL,
+) -> None:
+    """Raise ValueError when the resolved image model rejects grounding."""
+    if not grounding:
+        return
+    effective = DEPRECATED_MODEL_ALIASES.get(
+        model or default_model, model or default_model
+    )
+    supported = MODEL_IMAGE_GROUNDING.get(effective)
+    if supported is None:
+        return
+    if not supported:
+        raise ValueError(
+            f"{effective} does not support search grounding. "
+            f"Use {DEFAULT_MODEL} or gemini-3-pro-image."
+        )
+    if grounding not in supported:
+        raise ValueError(
+            f"{effective} does not support grounding='{grounding}'. "
+            f"Supported modes: {', '.join(supported)}"
+        )
+
+
+def is_youtube_url(value: str) -> bool:
+    """Return True when value is an https YouTube URL."""
+    return value.startswith(YOUTUBE_URL_PREFIXES)
+
+
+def _validate_video_file_path(v: str) -> str:
+    """Validate an existing local video path (.mp4, .mov, .webm)."""
+    v = v.strip()
+    if not v:
+        raise ValueError("Video path cannot be empty")
+    path = Path(v)
+    if not path.exists():
+        raise ValueError(f"Video file not found: {v}")
+    if not path.is_file():
+        raise ValueError(f"Path is not a file: {v}")
+    if path.suffix.lower() not in VALID_VIDEO_EXTENSIONS:
+        raise ValueError(
+            f"Invalid video format '{path.suffix}'. "
+            f"Must be one of: {', '.join(VALID_VIDEO_EXTENSIONS)}"
+        )
+    return v
+
+
+def _validate_video_reference(v: Optional[str]) -> Optional[str]:
+    """Validate optional reference_video (local video file or YouTube URL)."""
+    if v is None:
+        return None
+    v = v.strip()
+    if not v:
+        return None
+    if v.startswith(("http://", "https://")):
+        if not is_youtube_url(v):
+            raise ValueError(
+                "Remote reference_video URLs must be YouTube https URLs "
+                "(https://www.youtube.com/... or https://youtu.be/...); "
+                "pass a local .mp4/.mov/.webm path for other videos."
+            )
+        return v
+    return _validate_video_file_path(v)
+
+
+def check_model_video_reference(
+    model: Optional[str],
+    reference_video: Optional[str],
+    default_model: str = DEFAULT_MODEL,
+) -> None:
+    """Raise ValueError when the resolved image model rejects reference_video."""
+    if not reference_video:
+        return
+    effective = DEPRECATED_MODEL_ALIASES.get(
+        model or default_model, model or default_model
+    )
+    if effective in IMAGE_MODELS and effective not in VIDEO_REFERENCE_IMAGE_MODELS:
+        raise ValueError(
+            f"{effective} does not support reference_video. "
+            f"Use {DEFAULT_MODEL} instead."
+        )
+
+
 # ---------------------------------------------------------------------------
 # Generation tools
 # ---------------------------------------------------------------------------
@@ -435,9 +583,26 @@ class GenerateImageInput(BaseModel):
     thinking_budget: Optional[int] = Field(
         None,
         description="Thinking budget for extended reasoning (0-24576 tokens). "
-        "Higher values = deeper reasoning. Only for Gemini models.",
+        "Higher values = deeper reasoning. Mutually exclusive with thinking_level.",
         ge=0,
         le=24576,
+    )
+    thinking_level: Optional[str] = Field(
+        None,
+        description="Native thinking level: 'minimal', 'medium', or 'high' "
+        "(supported on gemini-nano-banana-2.1 and gemini-3.1-flash-image). "
+        "Mutually exclusive with thinking_budget.",
+    )
+    grounding: Optional[str] = Field(
+        None,
+        description="Search grounding mode: 'web' (Google Web Search) or "
+        "'web_and_image' (Web + Google Image Search, supported on "
+        "gemini-nano-banana-2.1 and gemini-3.1-flash-image).",
+    )
+    reference_video: Optional[str] = Field(
+        None,
+        description="Optional video-to-image reference: path to a local "
+        ".mp4/.mov/.webm file or a YouTube https URL.",
     )
 
     @field_validator("prompt")
@@ -513,11 +678,31 @@ class GenerateImageInput(BaseModel):
             )
         return v
 
+    @field_validator("thinking_level")
+    @classmethod
+    def validate_thinking_level(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_thinking_level(v)
+
+    @field_validator("grounding")
+    @classmethod
+    def validate_grounding(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_image_grounding(v)
+
+    @field_validator("reference_video")
+    @classmethod
+    def validate_reference_video(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_video_reference(v)
+
     @model_validator(mode="after")
     def check_quality_model_exclusive(self) -> "GenerateImageInput":
         if self.quality and self.model:
             raise ValueError(
                 "'quality' and 'model' are mutually " "exclusive. Use one or the other."
+            )
+        if self.thinking_level and self.thinking_budget is not None:
+            raise ValueError(
+                "'thinking_level' and 'thinking_budget' are mutually "
+                "exclusive. Use one or the other."
             )
         # Check the model and size the server will send: a preset fixes the
         # model and may leave the caller's image_size in place.
@@ -528,6 +713,9 @@ class GenerateImageInput(BaseModel):
             model = preset["model"]
             image_size = preset["image_size"] or self.image_size
         check_model_image_size(model, image_size)
+        check_model_thinking_level(model, self.thinking_level, DEFAULT_MODEL)
+        check_model_image_grounding(model, self.grounding, DEFAULT_MODEL)
+        check_model_video_reference(model, self.reference_video, DEFAULT_MODEL)
         return self
 
 
@@ -552,6 +740,20 @@ class EditImageInput(BaseModel):
         "png",
         description="Output format: png (default), jpeg, or webp",
     )
+    thinking_level: Optional[str] = Field(
+        None,
+        description="Native thinking level: 'minimal', 'medium', or 'high' "
+        "(supported on gemini-nano-banana-2.1 and gemini-3.1-flash-image).",
+    )
+    grounding: Optional[str] = Field(
+        None,
+        description="Search grounding mode: 'web' or 'web_and_image'.",
+    )
+    reference_video: Optional[str] = Field(
+        None,
+        description="Optional video reference: local .mp4/.mov/.webm path "
+        "or YouTube https URL.",
+    )
 
     @field_validator("prompt")
     @classmethod
@@ -572,6 +774,28 @@ class EditImageInput(BaseModel):
     @classmethod
     def validate_output_format(cls, v: str) -> str:
         return _validate_output_format(v)
+
+    @field_validator("thinking_level")
+    @classmethod
+    def validate_thinking_level(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_thinking_level(v)
+
+    @field_validator("grounding")
+    @classmethod
+    def validate_grounding(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_image_grounding(v)
+
+    @field_validator("reference_video")
+    @classmethod
+    def validate_reference_video(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_video_reference(v)
+
+    @model_validator(mode="after")
+    def check_edit_capabilities(self) -> "EditImageInput":
+        check_model_thinking_level(self.model, self.thinking_level, DEFAULT_MODEL)
+        check_model_image_grounding(self.model, self.grounding, DEFAULT_MODEL)
+        check_model_video_reference(self.model, self.reference_video, DEFAULT_MODEL)
+        return self
 
 
 # ---------------------------------------------------------------------------
@@ -1119,6 +1343,11 @@ class AdvancedEditInput(BaseModel):
     )
     output_filename: Optional[str] = Field(None, description="Custom output filename")
     output_format: str = Field("png", description="Output format")
+    thinking_level: Optional[str] = Field(
+        None,
+        description="Native thinking level: 'minimal', 'medium', or 'high' "
+        "(supported on gemini-nano-banana-2.1 and gemini-3.1-flash-image).",
+    )
 
     @field_validator("image_path")
     @classmethod
@@ -1162,3 +1391,13 @@ class AdvancedEditInput(BaseModel):
     @classmethod
     def validate_output_format(cls, v: str) -> str:
         return _validate_output_format(v)
+
+    @field_validator("thinking_level")
+    @classmethod
+    def validate_thinking_level(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_thinking_level(v)
+
+    @model_validator(mode="after")
+    def check_advanced_edit_thinking(self) -> "AdvancedEditInput":
+        check_model_thinking_level(self.model, self.thinking_level, DEFAULT_MODEL)
+        return self

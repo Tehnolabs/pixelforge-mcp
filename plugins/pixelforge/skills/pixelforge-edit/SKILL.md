@@ -36,9 +36,9 @@ Work down the list and stop at the first match.
 
 1. Note the source's pixel size (`file image.png` prints it) and keep the original
    untouched. Every retry starts from the original, not from a previous output.
-2. Pick the model. Default `gemini-nano-banana-2.1`. Pass `model="gemini-3-pro-image"`
+2. Pick the model. Default `gemini-nano-banana-2.1` (supports `thinking_level` in `minimal`/`medium`/`high`, `grounding="web_and_image"`, and `reference_video` on `edit_image`). Pass `model="gemini-3-pro-image"`
    when the image carries text that must survive, when faces or product details drift,
-   or when a chain of edits keeps degrading. Do not edit with
+   or when a chain of edits keeps degrading. `gemini-3.1-flash-image` is deprecated in favour of `gemini-nano-banana-2.1`. Do not edit with
    `gemini-3.1-flash-lite-image` (1K only, not built for multi-turn editing;
    `upscale_image` rejects it outright).
 3. Cost gate: for more than a few edits, or any source over 1024 px on its longest edge
