@@ -91,12 +91,14 @@ jobs:
           fi
 
   # Live API tests. Forks cannot read repository secrets, so pull requests
-  # from forks skip this job and run the unit checks only.
+  # from forks skip this job and run the unit checks only. Draft PRs also
+  # skip live quota consumption so stacked Draft PRs do not cancel Ready PRs.
   integration:
     needs: test
     if: >-
       github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # One live run at a time: the image models' per-minute quota is shared

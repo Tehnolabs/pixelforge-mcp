@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from fastmcp import FastMCP
 from pydantic import ValidationError
 
-from .config import get_config
+from .config import ServerConfig, get_config
 from .icons import SERVER_ICONS, WEBSITE_URL
 from .instructions import SERVER_INSTRUCTIONS
 from .utils.api_client import GenerationResult, ImagenAPIClient
@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 # Initialize FastMCP server
 mcp = FastMCP(
     "pixelforge-mcp",
+    version=ServerConfig().version,
     instructions=SERVER_INSTRUCTIONS,
     website_url=WEBSITE_URL,
     icons=SERVER_ICONS,

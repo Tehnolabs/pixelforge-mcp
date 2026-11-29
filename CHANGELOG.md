@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-11-29
+
+### Fixed
+
+- Remove deprecated `response_modalities=["VIDEO"]` from `generate_video` and `edit_video` Interactions API requests so `response_format={"type": "video", ...}` executes cleanly against live `gemini-omni-1.2-flash` endpoints
+- Validate in `EditVideoInput` that `duration_seconds` is only passed when `task="extend"` (matching Google's Interactions API constraint for `edit` and `upscale` tasks)
+- Set `version` on the `FastMCP` server instance so MCP `initialize` `serverInfo.version` reports the package release version rather than FastMCP's library version
+- Skip live `integration` quota runs on Draft pull requests in `.github/workflows/ci.yml` and add live integration coverage for `gemini-4-neon`, `gemini-decision-1`, and `gemini-omni-1.2-flash`
+
 ## [0.11.0] - 2026-11-29
 
 ### Added
