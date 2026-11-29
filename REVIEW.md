@@ -1,0 +1,46 @@
+# Code Review Guidelines (`pixelforge-mcp`)
+
+This document defines repository-specific invariants and domain conventions for automated and human code reviews.
+
+## 1. Architecture & Tool Contract
+
+- **Three-layer tool flow:** Every MCP tool change must stay aligned across:
+  1. `src/pixelforge_mcp/utils/validation.py` — Pydantic v2 input schemas, defaults, model registries, and field/model validators.
+  2. `src/pixelforge_mcp/utils/api_client.py` — `ImagenAPIClient` async SDK calls, response parsing, and sanitized error handling.
+  3. `src/pixelforge_mcp/server.py` — `@mcp.tool()` registration (with `icons=SERVER_ICONS`), input validation, output path handling, history logging, and structured response formatting.
+- **Top-level imports:** Keep imports at module top level rather than inside functions unless breaking a documented circular import.
+- **Import-time side effects:** Importing `pixelforge_mcp.server` must not create output directories or mutate the filesystem before a tool or `get_config()` is invoked.
+- **Instruction budget:** `SERVER_INSTRUCTIONS` in `src/pixelforge_mcp/instructions.py` must stay under `4,096` characters.
+
+## 2. Google GenAI SDK (`google-genai` v3.6+) & Endpoint Conventions
+
+Verify model names and wire formats against `validation.py` and `api_client.py` before flagging unfamiliar identifiers:
+
+- **Dual backend support:** Most tools run against both the Gemini Developer API (`GOOGLE_API_KEY` / `GEMINI_API_KEY` / `GOOGLE_GENERATIVE_AI_API_KEY`) and Vertex AI (`GOOGLE_CLOUD_PROJECT` + ADC). Verify backend-specific behavior when touching client initialization, auth precedence, or endpoint selection.
+- **`v1` vs `v1beta` routing:** Stable `v1` is the default API version. `_beta_api_version()` selects `v1beta` only when preview features require it (`thinking_level`, `SearchTypes` image search grounding, `reference_video`, `decisions`, and `interactions`).
+- **Decisions API (`gemini-decision-1`):**
+  - Called via `client.aio.decisions.create` on `v1beta` (Gemini API only; Vertex AI must raise a clear configuration error).
+  - Valid Google Decisions API question types are `"noul"` (calibrated yes/no belief in nouls), `"choice"`, and `"score"` (`DECISION_QUESTION_TYPES` in `validation.py`) — `"noul"` is intentional, not a typo for `"bool"`.
+- **Interactions API (`gemini-omni-1.2-flash`):**
+  - Video generation and editing use `client.aio.interactions.create` with `store=False` and `response_format={"type": "video", ...}`.
+  - Do **not** pass `response_modalities=["VIDEO"]` on Interactions requests (deprecated and rejected with HTTP 400 by `/v1beta/interactions`).
+  - `duration` in `VideoResponseFormat` is accepted for generation and `task="extend"`, and rejected by the API when `task="edit"`.
+- **Multimodal analysis (`gemini-4-*` / `gemini-3.6-flash`):**
+  - `_call_text_model()` intentionally omits a hardcoded `temperature` override so Gemini 4 thinking models retain their calibrated default sampling.
+  - Image-only models (`IMAGE_MODELS`) must be rejected on text/analysis tools with a clear error message.
+
+## 3. Security & Input Validation
+
+- **Secret redaction:** Never log, print, return, or commit raw API keys, bearer tokens, or service-account JSON payloads. Exceptions surfaced from SDK/network calls must pass through sanitization helpers before reaching MCP clients.
+- **Filesystem safety:** Validate user-supplied input/output paths, image/video file extensions, byte size limits, dimensions, and aspect ratios in `validation.py` or `transforms.py` before reading large blobs or calling external APIs.
+- **GitHub Actions workflows:** Never interpolate untrusted PR titles, descriptions, branch names, or comment bodies directly into `run:` shell scripts; pass untrusted values through `env:` variables or structured JSON (`jq`).
+
+## 4. Plugin Bundle & Version Synchronization
+
+- **Version lockstep:** Package and plugin versions must match across `pyproject.toml`, `src/pixelforge_mcp/config.py`, `config/config.example.yaml`, `tests/unit/test_config.py`, `.claude-plugin/marketplace.json`, and `plugins/pixelforge/.{claude,codex,cursor}-plugin/plugin.json` (managed via `python scripts/set_version.py X.Y.Z`). Pure CI, workflow, test, or documentation PRs do not require a version bump.
+- **Plugin layout:** `plugins/pixelforge/` serves Claude Code, Codex, and Cursor simultaneously via per-client manifests and `mcp/{claude,codex,cursor}.json`. Never add a shared root `plugin.json`, `.mcp.json`, or `mcp.json` inside `plugins/pixelforge/`.
+- **Agent Skills (`plugins/pixelforge/skills/*/SKILL.md`):** Must stay `<= 200` lines, use only standard frontmatter keys (`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`), avoid `mcp__` prefixes in skill bodies, and reference only current model IDs.
+
+## 5. What Automated CI Already Enforces (Avoid Duplicate Nitpicks)
+
+CI runs `black --check src/ tests/`, `ruff check src/ tests/`, `mypy src/` (strict mode), `claude plugin validate`, `pytest tests/unit/`, and live Vertex AI `pytest tests/integration/`. Focus review feedback on behavioral correctness, API wire contracts, security boundaries, edge cases, and missing tests rather than formatting or import-order style remarks.

@@ -8,10 +8,17 @@ on:
 
 jobs:
   dispatch:
-    # Trigger on "/gemini-review" from trusted users
+    # Trigger on "/gemini-review" or "@gemini-cli /review" on pull requests from trusted users
     if: |-
       github.event.sender.type == 'User' &&
-      startsWith(github.event.comment.body, '/gemini-review') &&
+      (
+        github.event_name == 'pull_request_review_comment' ||
+        github.event.issue.pull_request != null
+      ) &&
+      (
+        startsWith(github.event.comment.body, '/gemini-review') ||
+        startsWith(github.event.comment.body, '@gemini-cli /review')
+      ) &&
       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
     runs-on: ubuntu-latest
     permissions:
@@ -23,8 +30,7 @@ jobs:
       additional_context: ${{ steps.extract_command.outputs.additional_context }}
       issue_number: ${{ github.event.pull_request.number || github.event.issue.number }}
     steps:
-      # Note: github.event.comment.body is passed via env (safe pattern)
-      # and processed in JS (not shell), preventing command injection.
+      # Comment text is read from process.env inside JavaScript to prevent shell injection.
       - name: Extract command
         id: extract_command
         uses: actions/github-script@v9
@@ -32,11 +38,15 @@ jobs:
           REQUEST: ${{ github.event.comment.body }}
         with:
           script: |
-            const request = process.env.REQUEST;
+            const request = (process.env.REQUEST || '').trimStart();
 
             if (request.startsWith('/gemini-review')) {
               core.setOutput('command', 'review');
-              const ctx = request.replace(/^\/gemini-review/, '').trim();
+              const ctx = request.replace(/^\/gemini-review\b/, '').trim();
+              core.setOutput('additional_context', ctx);
+            } else if (request.startsWith('@gemini-cli /review')) {
+              core.setOutput('command', 'review');
+              const ctx = request.replace(/^@gemini-cli\s+\/review\b/, '').trim();
               core.setOutput('additional_context', ctx);
             } else {
               core.setOutput('command', 'fallthrough');
@@ -46,12 +56,17 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: |
-            await github.rest.reactions.createForIssueComment({
+            const params = {
               owner: context.repo.owner,
               repo: context.repo.repo,
               comment_id: context.payload.comment.id,
               content: 'eyes',
-            });
+            };
+            if (context.eventName === 'pull_request_review_comment') {
+              await github.rest.reactions.createForPullRequestReviewComment(params);
+            } else {
+              await github.rest.reactions.createForIssueComment(params);
+            }
 
   review:
     needs: dispatch
@@ -59,6 +74,7 @@ jobs:
     uses: ./.github/workflows/gemini-review.yml
     permissions:
       contents: read
+      id-token: write
       issues: write
       pull-requests: write
     with:
@@ -79,12 +95,17 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: |
-            await github.rest.reactions.createForIssueComment({
+            const params = {
               owner: context.repo.owner,
               repo: context.repo.repo,
               comment_id: context.payload.comment.id,
               content: '+1',
-            });
+            };
+            if (context.eventName === 'pull_request_review_comment') {
+              await github.rest.reactions.createForPullRequestReviewComment(params);
+            } else {
+              await github.rest.reactions.createForIssueComment(params);
+            }
 
   fallthrough:
     needs:
@@ -101,12 +122,17 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: |
-            await github.rest.reactions.createForIssueComment({
+            const params = {
               owner: context.repo.owner,
               repo: context.repo.repo,
               comment_id: context.payload.comment.id,
               content: 'confused',
-            });
+            };
+            if (context.eventName === 'pull_request_review_comment') {
+              await github.rest.reactions.createForPullRequestReviewComment(params);
+            } else {
+              await github.rest.reactions.createForIssueComment(params);
+            }
       - name: Send failure comment
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -114,5 +140,5 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           gh issue comment "${ISSUE_NUMBER}" \
-            --body "Sorry, I couldn't process that request." \
+            --body "Sorry, I couldn't process that review request. Check the [workflow run logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details." \
             --repo "${REPOSITORY}"
