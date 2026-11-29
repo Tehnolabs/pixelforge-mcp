@@ -21,13 +21,15 @@ import pytest
 import pytest_asyncio
 from PIL import Image
 
-from pixelforge_mcp.config import get_config
+from pixelforge_mcp.config import BACKEND_GEMINI_API, get_config
 from pixelforge_mcp.server import (
     advanced_edit,
     analyze_image,
     edit_image,
+    evaluate_image,
     extract_text,
     generate_image,
+    generate_video,
     get_server_info,
     list_available_models,
     upscale_image,
@@ -173,5 +175,51 @@ async def test_advanced_edit_background_swap(generated_image: Path) -> None:
     assert result["image_size"] == "1K"
     assert result["mask_used"] is False
     path = Path(result["output_path"])
+    assert path.is_file()
+    assert path.stat().st_size > 0
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_analyze_image_gemini_4(generated_image: Path) -> None:
+    await _pause()
+    result = await analyze_image(
+        image_path=str(generated_image),
+        prompt="Identify the main geometric shape in one sentence.",
+        model="gemini-4-neon",
+        thinking_level="low",
+    )
+    assert result["success"] is True, result.get("message")
+    assert result["analysis"].strip()
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_evaluate_image_decision_1(generated_image: Path) -> None:
+    result = await evaluate_image(
+        image_paths=[str(generated_image)],
+        questions={
+            "has_circle": {
+                "type": "noul",
+                "instructions": "Does the image contain a circle?",
+            }
+        },
+    )
+    if get_config().backend == BACKEND_GEMINI_API:
+        assert result["success"] is True, result.get("message")
+        assert "has_circle" in result["answers"]
+    else:
+        assert result["success"] is False
+        assert "Vertex AI" in result["message"]
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_generate_video_omni() -> None:
+    await _pause()
+    result = await generate_video(
+        prompt="A red circle pulsing gently on a plain white background",
+        resolution="360p",
+        duration_seconds=3,
+    )
+    assert result["success"] is True, result.get("message")
+    path = Path(result["video_path"])
     assert path.is_file()
     assert path.stat().st_size > 0

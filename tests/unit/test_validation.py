@@ -1725,6 +1725,14 @@ class TestOmniVideoValidation:
         with pytest.raises(ValidationError, match="Invalid video task"):
             EditVideoInput(video_path=str(clip), prompt="x", task="trim")
 
+        with pytest.raises(ValidationError, match="task='extend'"):
+            EditVideoInput(
+                video_path=str(clip),
+                prompt="x",
+                task="edit",
+                duration_seconds=5,
+            )
+
         with pytest.raises(ValidationError, match="gs://"):
             EditVideoInput(
                 video_path=str(clip),

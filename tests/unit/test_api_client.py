@@ -3107,6 +3107,7 @@ class TestOmniVideoClient:
         assert call_kwargs["generation_config"] == {
             "video_config": {"task": "text_to_video"}
         }
+        assert "response_modalities" not in call_kwargs
         assert call_kwargs["response_format"] == {
             "type": "video",
             "aspect_ratio": "16:9",
@@ -3162,5 +3163,6 @@ class TestOmniVideoClient:
         assert result.success is True
         call_kwargs = mock_sdk.aio.interactions.create.call_args.kwargs
         assert call_kwargs["api_version"] is None
+        assert "response_modalities" not in call_kwargs
         assert call_kwargs["response_format"]["delivery"] == "uri"
         assert result.data["video_uri"] == "gs://demo-bucket/extended.mp4"

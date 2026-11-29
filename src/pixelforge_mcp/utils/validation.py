@@ -1882,6 +1882,15 @@ class EditVideoInput(BaseModel):
     def validate_gcs(cls, v: Optional[str]) -> Optional[str]:
         return _validate_gcs_uri(v)
 
+    @model_validator(mode="after")
+    def validate_edit_constraints(self) -> "EditVideoInput":
+        if self.duration_seconds is not None and self.task != "extend":
+            raise ValueError(
+                "duration_seconds can only be set when task='extend' "
+                "(edit and upscale preserve input clip duration)"
+            )
+        return self
+
     @field_validator("model")
     @classmethod
     def validate_model(cls, v: Optional[str]) -> Optional[str]:
