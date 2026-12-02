@@ -14,12 +14,11 @@ from pydantic import ValidationError
 from .config import VERSION, get_config
 from .icons import SERVER_ICONS, WEBSITE_URL
 from .instructions import SERVER_INSTRUCTIONS
+from .utils import history as history_module
 from .utils.api_client import GenerationResult, ImagenAPIClient
 from .utils.validation import (
-    ASPECT_RATIOS,
     COST_TABLE,
     FORMAT_EXTENSIONS,
-    MAX_BATCH_PROMPTS,
     QUALITY_PRESETS,
     AdvancedEditInput,
     AdvancedEditModeParam,
@@ -27,6 +26,7 @@ from .utils.validation import (
     AnalyzeImageInput,
     ApplyTemplateInput,
     AspectRatioParam,
+    BatchGenerateInput,
     BatchPromptsParam,
     CompareImagePathsParam,
     CompareImagesInput,
@@ -79,7 +79,6 @@ from .utils.validation import (
     VideoReferenceImagesParam,
     VideoResolutionParam,
     WatermarkPositionParam,
-    _validate_output_format,
 )
 
 # Configure logging
@@ -187,13 +186,19 @@ def _invalid(error: ValidationError) -> ToolResult:
     """Return a validation failure as a short "Invalid input" error result.
 
     Each problem reads ``field: message``; errors from model validators have
-    no field and read as the bare message. Documentation URLs and pydantic's
-    "Value error, " prefix are left out.
+    no field and read as the bare message. List positions read as
+    ``prompts[0]``. Documentation URLs and pydantic's "Value error, " prefix
+    are left out.
     """
     parts = []
     for err in error.errors(include_url=False):
         msg = err["msg"].removeprefix("Value error, ")
-        loc = ".".join(str(part) for part in err["loc"])
+        loc = ""
+        for part in err["loc"]:
+            if isinstance(part, int):
+                loc += f"[{part}]"
+            else:
+                loc += f".{part}" if loc else str(part)
         parts.append(f"{loc}: {msg}" if loc else msg)
     return _fail("Invalid input: " + "; ".join(parts))
 
@@ -437,9 +442,7 @@ async def generate_image(
             )
 
         # Log to history
-        from pixelforge_mcp.utils.history import get_history
-
-        history = get_history()
+        history = history_module.get_history()
         history.log(
             tool="generate_image",
             params={"prompt": prompt, "model": resolved_model},
@@ -542,9 +545,7 @@ async def edit_image(
             logger.info(f"Image edited: {output_path}")
 
             # Log to history
-            from pixelforge_mcp.utils.history import get_history
-
-            history = get_history()
+            history = history_module.get_history()
             history.log(
                 tool="edit_image",
                 params={"prompt": prompt, "input_image_path": input_image_path},
@@ -617,9 +618,7 @@ async def remove_background(
 
         if result.success:
             # Log to history
-            from pixelforge_mcp.utils.history import get_history
-
-            history = get_history()
+            history = history_module.get_history()
             history.log(
                 tool="remove_background",
                 params={"image_path": image_path},
@@ -760,9 +759,7 @@ async def transform_image(
         ImagenAPIClient._save_image(img, output_path, inputs.output_format)
 
         # Log to history
-        from pixelforge_mcp.utils.history import get_history
-
-        history = get_history()
+        history = history_module.get_history()
         history.log(
             tool="transform_image",
             params={"image_path": image_path, "operation": operation},
@@ -1061,9 +1058,7 @@ async def generate_video(
             data = result.data
             saved = data.get("video_path")
             out_paths = [saved] if saved else []
-            from pixelforge_mcp.utils.history import get_history
-
-            get_history().log(
+            history_module.get_history().log(
                 tool="generate_video",
                 params={
                     "prompt": prompt,
@@ -1168,9 +1163,7 @@ async def edit_video(
             data = result.data
             saved = data.get("video_path")
             out_paths = [saved] if saved else []
-            from pixelforge_mcp.utils.history import get_history
-
-            get_history().log(
+            history_module.get_history().log(
                 tool="edit_video",
                 params={"video_path": video_path, "task": inputs.task},
                 success=True,
@@ -1889,10 +1882,8 @@ async def list_history(
     Returns:
         Dictionary with history entries
     """
-    from pixelforge_mcp.utils.history import get_history
-
     try:
-        history = get_history()
+        history = history_module.get_history()
         entries = history.list_entries(
             limit=limit, offset=offset, tool_filter=tool_filter
         )
@@ -1927,10 +1918,8 @@ async def get_generation_details(
     Returns:
         Dictionary with generation details
     """
-    from pixelforge_mcp.utils.history import get_history
-
     try:
-        entry = get_history().get_entry(generation_id)
+        entry = history_module.get_history().get_entry(generation_id)
     except Exception as e:
         logger.error(f"History lookup failed: {e}", exc_info=True)
         return _fail(f"Error reading history: {e}")
@@ -1956,38 +1945,36 @@ async def batch_generate(
     """Generate multiple images in parallel from a list of prompts.
 
     Args:
-        prompts: List of text prompts (1-10)
+        prompts: List of text prompts (1-10, each at most 2000 characters)
         model: Model to use for all generations (optional)
         aspect_ratio: Aspect ratio for all images (default: 1:1)
         output_format: Output format for all images (default: png)
-        quality: Quality preset (fast, balanced, quality)
+        quality: Quality preset (fast, balanced, quality). Mutually exclusive
+            with 'model'.
 
     Returns:
         Dictionary with per-prompt results
     """
-    if not prompts:
-        return _fail("No prompts provided")
-    if len(prompts) > MAX_BATCH_PROMPTS:
-        return _fail(f"Maximum {MAX_BATCH_PROMPTS} prompts per batch")
-    if aspect_ratio not in ASPECT_RATIOS:
-        return _fail(
-            "Invalid input: aspect_ratio: Invalid aspect ratio. "
-            f"Must be one of: {', '.join(ASPECT_RATIOS)}"
-        )
     try:
-        output_format = _validate_output_format(output_format)
-    except ValueError as e:
-        return _fail(f"Invalid input: output_format: {e}")
+        inputs = BatchGenerateInput(
+            prompts=prompts,
+            model=model,
+            aspect_ratio=aspect_ratio,
+            output_format=output_format,
+            quality=quality,
+        )
+    except ValidationError as e:
+        logger.error(f"Validation error: {e}")
+        return _invalid(e)
 
+    prompts = inputs.prompts
     logger.info(f"Batch generating {len(prompts)} images")
 
     # Resolve quality preset
-    resolved_model = model
+    resolved_model = inputs.model
     resolved_image_size = None
-    if quality:
-        if quality.lower() not in QUALITY_PRESETS:
-            return _fail(f"Invalid quality preset: {quality}")
-        preset = QUALITY_PRESETS[quality.lower()]
+    if inputs.quality:
+        preset = QUALITY_PRESETS[inputs.quality]
         resolved_model = preset["model"]
         resolved_image_size = preset["image_size"]
 
@@ -2000,16 +1987,29 @@ async def batch_generate(
     async def _gen_one(i: int, prompt: str) -> Dict[str, Any]:
         path = generate_output_path(
             prefix=f"batch_{i + 1}",
-            output_format=output_format,
+            output_format=inputs.output_format,
         )
         result = await client.generate(
             prompt=prompt,
             output_path=path,
-            aspect_ratio=aspect_ratio,
+            aspect_ratio=inputs.aspect_ratio,
             model=resolved_model,
             image_size=resolved_image_size,
-            output_format=output_format,
+            output_format=inputs.output_format,
         )
+        if result.success:
+            history_module.get_history().log(
+                tool="batch_generate",
+                params={
+                    "prompt": prompt,
+                    "model": resolved_model,
+                    "aspect_ratio": inputs.aspect_ratio,
+                    "batch_index": i,
+                },
+                success=True,
+                output_paths=[str(path.absolute())],
+                model=resolved_model,
+            )
         return {
             "index": i,
             "prompt": prompt[:100],

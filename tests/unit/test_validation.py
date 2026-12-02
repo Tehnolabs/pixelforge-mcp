@@ -23,6 +23,7 @@ from pixelforge_mcp.utils.validation import (
     IMAGE_MODELS,
     IMAGE_SIZE_PIXELS,
     IMAGE_SIZES,
+    MAX_BATCH_PROMPTS,
     MODEL_IMAGE_SIZES,
     MODEL_THINKING_LEVELS,
     OUTPUT_FORMATS,
@@ -40,6 +41,7 @@ from pixelforge_mcp.utils.validation import (
     WATERMARK_POSITIONS,
     AdvancedEditInput,
     AnalyzeImageInput,
+    BatchGenerateInput,
     CompareImagesInput,
     DetectObjectsInput,
     EditImageInput,
@@ -413,6 +415,94 @@ class TestQualityPresets:
         """'quality' pins 2K, so a 4K request is accepted and overridden."""
         data = GenerateImageInput(prompt="test", quality="quality", image_size="4K")
         assert data.quality == "quality"
+
+
+class TestBatchGenerateInput:
+    """batch_generate shares the generate_image rules for its settings."""
+
+    def test_defaults(self):
+        data = BatchGenerateInput(prompts=["  a red bicycle  "])
+        assert data.prompts == ["a red bicycle"]
+        assert data.model is None
+        assert data.aspect_ratio == "1:1"
+        assert data.output_format == "png"
+        assert data.quality is None
+
+    def test_empty_list_rejected(self):
+        with pytest.raises(ValidationError, match="No prompts provided"):
+            BatchGenerateInput(prompts=[])
+
+    def test_too_many_prompts_rejected(self):
+        with pytest.raises(
+            ValidationError, match=f"Maximum {MAX_BATCH_PROMPTS} prompts per batch"
+        ):
+            BatchGenerateInput(prompts=["x"] * (MAX_BATCH_PROMPTS + 1))
+
+    def test_count_is_checked_before_the_prompts(self):
+        """An oversized batch of blank prompts reports its size."""
+        with pytest.raises(ValidationError) as exc:
+            BatchGenerateInput(prompts=[" "] * (MAX_BATCH_PROMPTS + 1))
+        errors = exc.value.errors()
+        assert len(errors) == 1
+        assert "prompts per batch" in errors[0]["msg"]
+
+    def test_blank_prompt_rejected_with_its_index(self):
+        with pytest.raises(ValidationError) as exc:
+            BatchGenerateInput(prompts=["fine", "   "])
+        errors = exc.value.errors()
+        assert errors[0]["loc"] == ("prompts", 1)
+        assert "Prompt cannot be empty" in errors[0]["msg"]
+
+    def test_overlong_prompt_rejected_with_its_index(self):
+        with pytest.raises(ValidationError) as exc:
+            BatchGenerateInput(prompts=["x" * 2001])
+        errors = exc.value.errors()
+        assert errors[0]["loc"] == ("prompts", 0)
+        assert "max 2000 characters" in errors[0]["msg"]
+
+    def test_prompt_at_limit_accepted(self):
+        assert BatchGenerateInput(prompts=["x" * 2000]).prompts == ["x" * 2000]
+
+    def test_unknown_output_format_rejected(self):
+        with pytest.raises(ValidationError, match="Invalid output format"):
+            BatchGenerateInput(prompts=["x"], output_format="gif")
+
+    def test_output_format_normalised(self):
+        assert BatchGenerateInput(prompts=["x"], output_format="PNG").output_format == (
+            "png"
+        )
+
+    def test_unknown_aspect_ratio_rejected(self):
+        with pytest.raises(ValidationError, match="Invalid aspect ratio"):
+            BatchGenerateInput(prompts=["x"], aspect_ratio="7:3")
+
+    def test_panoramic_ratio_accepted_on_any_model(self):
+        """Same policy as GenerateImageInput: no panoramic gate per model."""
+        data = BatchGenerateInput(
+            prompts=["x"], aspect_ratio="1:8", model="gemini-3-pro-image"
+        )
+        assert data.aspect_ratio == "1:8"
+
+    def test_quality_and_model_mutually_exclusive(self):
+        with pytest.raises(ValidationError, match="mutually exclusive"):
+            BatchGenerateInput(
+                prompts=["x"], quality="fast", model="gemini-3-pro-image"
+            )
+
+    @pytest.mark.parametrize("preset", list(QUALITY_PRESETS))
+    def test_quality_preset_any_case(self, preset):
+        data = BatchGenerateInput(prompts=["x"], quality=preset.upper())
+        assert data.quality == preset
+
+    def test_unknown_quality_rejected(self):
+        with pytest.raises(ValidationError, match="Invalid quality preset"):
+            BatchGenerateInput(prompts=["x"], quality="ultra")
+
+    def test_blank_model_means_default(self):
+        """A blank model is no model, so it does not clash with quality."""
+        data = BatchGenerateInput(prompts=["x"], model="  ", quality="fast")
+        assert data.model is None
+        assert data.quality == "fast"
 
 
 class TestEditImageInput:
