@@ -390,3 +390,10 @@ Test files mirror source structure:
 - `test_config.py` — configuration loading
 - `test_server.py` — server handler tests (format_image_result, generate_output_path, estimate_cost)
 - `test_transforms.py` — image transform operations
+- `test_dependencies.py` — dependency floors in `pyproject.toml` match `ci/constraints-min.txt` and the installed libraries
+
+pytest turns `FastMCPDeprecationWarning` into an error (`filterwarnings` in `pyproject.toml`), and CI runs the unit tests with `FASTMCP_MCP_CAMELCASE_COMPAT=false`. Use the snake_case protocol fields (`input_schema`, `is_error`, `structured_content`).
+
+### Dependencies
+
+Declare every package the code imports directly; `mcp` is listed for `mcp.types` even though `fastmcp` also installs it. Runtime floors live in `pyproject.toml` and are pinned in `ci/constraints-min.txt`, which the `lower-bounds` CI job installs on Python 3.11. When raising a floor, update both files.

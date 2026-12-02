@@ -63,12 +63,26 @@ When both are set the API key wins unless `GOOGLE_GENAI_USE_VERTEXAI=true`.
 
 ## Continuous Integration
 
-`.github/workflows/ci.yml` runs two jobs:
+`.github/workflows/ci.yml` runs four jobs:
 
 | Job | Runs on | What it does |
 |-----|---------|--------------|
-| `test` | every push and pull request | ruff, black, mypy, unit tests on Python 3.11, 3.12, 3.14 |
+| `test` | every push and pull request | ruff, black, mypy, unit tests on Python 3.11, 3.12, 3.14 against the latest dependency releases |
+| `lower-bounds` | every push and pull request | unit tests on Python 3.11 with the minimum dependency versions pinned in `ci/constraints-min.txt` |
+| `plugin` | every push and pull request | validates the plugin bundle and marketplace manifests, and checks the plugin stays out of the sdist |
 | `integration` | push to `main`, `workflow_dispatch`, pull requests from branches in this repository | integration tests on Python 3.12 |
+
+Both unit test jobs set `FASTMCP_MCP_CAMELCASE_COMPAT=false`, and `[tool.pytest.ini_options]` turns `FastMCPDeprecationWarning` into an error, so FastMCP or MCP SDK API drift fails the suite instead of passing as a warning.
+
+### Dependency floors
+
+`pyproject.toml` declares every package the code imports, `mcp` included (for `mcp.types`), with a `>=` floor and a `<` next-major cap. `ci/constraints-min.txt` pins each runtime dependency to its floor; `tests/unit/test_dependencies.py` fails when the two drift. When you raise a floor, update both. To reproduce the `lower-bounds` job locally:
+
+```bash
+python3.11 -m venv .venv-min
+.venv-min/bin/pip install -e ".[dev]" -c ci/constraints-min.txt
+.venv-min/bin/pytest tests/unit -q
+```
 
 The integration job uses one of these optional repository secrets. With neither set it prints a notice and passes.
 
