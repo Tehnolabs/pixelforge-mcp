@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import fastmcp
 import pytest
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StdioTransport
 from mcp.types import CallToolResult, TextContent
 
@@ -102,6 +102,134 @@ async def test_handshake_and_tool_list(mode: str, protocol: str) -> None:
     for tool in tools:
         assert tool.input_schema["type"] == "object", tool.name
         assert isinstance(tool.input_schema.get("properties", {}), dict), tool.name
+
+
+# (read_only, destructive, idempotent, open_world) per tool. None means the
+# hint is not set and the spec default applies. Tools whose output_filename can
+# replace an existing file stay destructive until overwriting becomes opt-in.
+LOCAL_READ = (True, None, None, False)
+REMOTE_READ = (True, None, None, True)
+BILLED_WRITE = (False, False, False, True)
+BILLED_OVERWRITE = (False, True, False, True)
+LOCAL_OVERWRITE = (False, True, False, False)
+
+EXPECTED_ANNOTATIONS: dict[str, tuple[bool | None, ...]] = {
+    "estimate_cost": LOCAL_READ,
+    "list_templates": LOCAL_READ,
+    "apply_template": LOCAL_READ,
+    "list_history": LOCAL_READ,
+    "get_generation_details": LOCAL_READ,
+    "list_available_models": LOCAL_READ,
+    "get_server_info": LOCAL_READ,
+    "analyze_image": REMOTE_READ,
+    "extract_text": REMOTE_READ,
+    "detect_objects": REMOTE_READ,
+    "compare_images": REMOTE_READ,
+    "evaluate_image": REMOTE_READ,
+    "optimize_prompt": REMOTE_READ,
+    "batch_generate": BILLED_WRITE,
+    "generate_image": BILLED_OVERWRITE,
+    "edit_image": BILLED_OVERWRITE,
+    "remove_background": BILLED_OVERWRITE,
+    "upscale_image": BILLED_OVERWRITE,
+    "advanced_edit": BILLED_OVERWRITE,
+    "generate_video": BILLED_OVERWRITE,
+    "edit_video": BILLED_OVERWRITE,
+    "transform_image": LOCAL_OVERWRITE,
+}
+
+EXPECTED_GROUPS = {
+    "generate_image": "generation",
+    "edit_image": "generation",
+    "remove_background": "generation",
+    "transform_image": "generation",
+    "upscale_image": "generation",
+    "advanced_edit": "generation",
+    "batch_generate": "generation",
+    "generate_video": "video",
+    "edit_video": "video",
+    "analyze_image": "analysis",
+    "extract_text": "analysis",
+    "detect_objects": "analysis",
+    "compare_images": "analysis",
+    "evaluate_image": "analysis",
+    "optimize_prompt": "utility",
+    "list_templates": "utility",
+    "apply_template": "utility",
+    "estimate_cost": "utility",
+    "list_available_models": "utility",
+    "get_server_info": "utility",
+    "list_history": "history",
+    "get_generation_details": "history",
+}
+
+# Tools that call Google and are billed per call.
+BILLED_TOOLS = {
+    "generate_image",
+    "edit_image",
+    "remove_background",
+    "upscale_image",
+    "advanced_edit",
+    "batch_generate",
+    "generate_video",
+    "edit_video",
+    "analyze_image",
+    "extract_text",
+    "detect_objects",
+    "compare_images",
+    "evaluate_image",
+    "optimize_prompt",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_tool_annotations_match_table(mode: str) -> None:
+    """Every tool publishes the hints from the mapping table on both eras."""
+    async with Client(mcp, mode=mode) as client:
+        tools = await client.list_tools()
+    assert set(EXPECTED_ANNOTATIONS) == {tool.name for tool in tools}
+    for tool in tools:
+        annotations = tool.annotations
+        assert annotations is not None, tool.name
+        hints = (
+            annotations.read_only_hint,
+            annotations.destructive_hint,
+            annotations.idempotent_hint,
+            annotations.open_world_hint,
+        )
+        assert hints == EXPECTED_ANNOTATIONS[tool.name], tool.name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_tool_tags_mark_billed_tools_and_group(mode: str) -> None:
+    """Tags carry "billed" exactly on Google-calling tools, plus one group tag."""
+    async with Client(mcp, mode=mode) as client:
+        tools = await client.list_tools()
+    assert set(EXPECTED_GROUPS) == {tool.name for tool in tools}
+    # Every billed tool sends data to Google, and only those do.
+    assert BILLED_TOOLS == {
+        name for name, hints in EXPECTED_ANNOTATIONS.items() if hints[3] is True
+    }
+    for tool in tools:
+        assert tool.meta is not None, tool.name
+        tags = set(tool.meta["fastmcp"]["tags"])
+        expected = {EXPECTED_GROUPS[tool.name]}
+        if tool.name in BILLED_TOOLS:
+            expected.add("billed")
+        assert tags == expected, tool.name
+
+
+@pytest.mark.asyncio
+async def test_billed_tag_can_hide_google_tools() -> None:
+    """An operator can hide every billed tool by tag."""
+    hidden = FastMCP("tag-probe")
+    hidden.mount(mcp)
+    hidden.disable(tags={"billed"})
+    async with Client(hidden) as client:
+        names = {tool.name for tool in await client.list_tools()}
+    assert names == set(EXPECTED_ANNOTATIONS) - BILLED_TOOLS
 
 
 @pytest.mark.asyncio
