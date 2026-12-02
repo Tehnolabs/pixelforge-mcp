@@ -32,6 +32,7 @@ from pixelforge_mcp.server import (
     generate_image as _generate_image_tool,
 )
 from pixelforge_mcp.utils.api_client import GenerationResult, ImagenAPIClient
+from pixelforge_mcp.utils.history import GenerationHistory
 from pixelforge_mcp.utils.validation import (
     ANALYSIS_MODELS,
     COST_TABLE,
@@ -1371,6 +1372,142 @@ class TestAdvancedEditHandler:
 
         assert result["success"] is False
         assert result["message"] == "No image returned (finish_reason=IMAGE_SAFETY)"
+
+
+class TestBatchGenerateHandler:
+    """batch_generate validates before any billed call and logs successes."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("arguments", "message"),
+        [
+            ({"prompts": []}, "Invalid input: prompts: No prompts provided"),
+            (
+                {"prompts": ["x"] * 11},
+                "Invalid input: prompts: Maximum 10 prompts per batch",
+            ),
+            (
+                {"prompts": ["ok", "  "]},
+                "Invalid input: prompts[1]: Prompt cannot be empty",
+            ),
+            (
+                {"prompts": ["x" * 2001]},
+                "Invalid input: prompts[0]: Prompt too long (max 2000 characters)",
+            ),
+            ({"prompts": ["x"], "aspect_ratio": "7:3"}, "Invalid input: aspect_ratio"),
+            (
+                {"prompts": ["x"], "output_format": "gif"},
+                "Invalid input: output_format",
+            ),
+            ({"prompts": ["x"], "quality": "ultra"}, "Invalid input: quality"),
+            (
+                {"prompts": ["x"], "quality": "fast", "model": "gemini-3-pro-image"},
+                "Invalid input: 'quality' and 'model' are mutually exclusive",
+            ),
+        ],
+        ids=[
+            "empty",
+            "too-many",
+            "blank-prompt",
+            "long-prompt",
+            "aspect-ratio",
+            "output-format",
+            "quality",
+            "quality-and-model",
+        ],
+    )
+    @patch("pixelforge_mcp.utils.history.get_history")
+    @patch("pixelforge_mcp.server.get_api_client")
+    async def test_invalid_batch_is_rejected_before_the_client(
+        self, mock_get_client, mock_history, arguments, message
+    ):
+        result = await server_module.batch_generate(**arguments)
+
+        payload = error_payload(result)
+        assert payload["message"].startswith(message)
+        mock_get_client.assert_not_called()
+        mock_history.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("pixelforge_mcp.server.get_api_client")
+    @patch("pixelforge_mcp.server.get_config")
+    async def test_each_success_is_logged_to_history(
+        self, mock_config, mock_get_client, tmp_path
+    ):
+        mock_config.return_value.storage.output_dir = tmp_path
+        history = GenerationHistory(tmp_path)
+
+        async def generate(**kwargs: Any) -> GenerationResult:
+            if kwargs["prompt"] == "fails":
+                return GenerationResult(success=False, error="quota")
+            Path(kwargs["output_path"]).write_bytes(b"png")
+            return GenerationResult(success=True, output="ok")
+
+        client = Mock()
+        client.generate = AsyncMock(side_effect=generate)
+        mock_get_client.return_value = client
+
+        with patch("pixelforge_mcp.utils.history.get_history", return_value=history):
+            result = await server_module.batch_generate(
+                prompts=[" one ", "fails", "three"], quality="FAST"
+            )
+
+        assert result["success"] is True
+        assert result["message"] == "2/3 images generated"
+        assert sorted(result) == [
+            "failed",
+            "message",
+            "results",
+            "succeeded",
+            "success",
+            "total",
+        ]
+        assert [r["prompt"] for r in result["results"]] == ["one", "fails", "three"]
+
+        entries = history.list_entries(limit=10)
+        assert len(entries) == 2
+        assert {e["tool"] for e in entries} == {"batch_generate"}
+        assert sorted(e["params"]["batch_index"] for e in entries) == [0, 2]
+        assert {e["model"] for e in entries} == {"gemini-3.1-flash-lite-image"}
+        logged = {p for e in entries for p in e["output_paths"]}
+        returned = {r["output_path"] for r in result["results"] if r["success"]}
+        assert logged == returned
+
+        # The preset resolved case-insensitively and reached the client.
+        kwargs = client.generate.await_args.kwargs
+        assert kwargs["model"] == "gemini-3.1-flash-lite-image"
+        assert {c.kwargs["prompt"] for c in client.generate.await_args_list} == {
+            "one",
+            "fails",
+            "three",
+        }
+
+    @pytest.mark.asyncio
+    @patch("pixelforge_mcp.server.get_api_client")
+    @patch("pixelforge_mcp.server.get_config")
+    async def test_history_logs_the_returned_path_for_a_relative_output_dir(
+        self, mock_config, mock_get_client, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "out").mkdir()
+        mock_config.return_value.storage.output_dir = Path("out")
+        history = GenerationHistory(tmp_path / "history")
+
+        async def generate(**kwargs: Any) -> GenerationResult:
+            Path(kwargs["output_path"]).write_bytes(b"png")
+            return GenerationResult(success=True, output="ok")
+
+        client = Mock()
+        client.generate = AsyncMock(side_effect=generate)
+        mock_get_client.return_value = client
+
+        with patch("pixelforge_mcp.utils.history.get_history", return_value=history):
+            result = await server_module.batch_generate(prompts=["one"])
+
+        returned = result["results"][0]["output_path"]
+        assert Path(returned).is_absolute()
+        entries = history.list_entries(limit=10)
+        assert [e["output_paths"] for e in entries] == [[returned]]
 
 
 class TestToolCount:

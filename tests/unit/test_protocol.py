@@ -954,6 +954,35 @@ async def test_batch_generate_rejects_unknown_closed_set_values(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (
+            {"prompts": ["x"], "quality": "fast", "model": "gemini-3-pro-image"},
+            "Invalid input: 'quality' and 'model' are mutually exclusive. "
+            "Use one or the other.",
+        ),
+        (
+            {"prompts": ["a red bicycle", " "]},
+            "Invalid input: prompts[1]: Prompt cannot be empty",
+        ),
+    ],
+    ids=["quality-and-model", "blank-prompt"],
+)
+async def test_batch_generate_invalid_input_is_error_before_any_call(
+    arguments: dict[str, Any], message: str, fake_client: Mock
+) -> None:
+    """Invalid batches are isError results and never reach the API client."""
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "batch_generate", arguments, raise_on_error=False
+        )
+    payload = _failed(result)
+    assert payload["message"] == message
+    assert fake_client.mock_calls == []
+
+
+@pytest.mark.asyncio
 async def test_batch_generate_normalises_output_format_case(
     output_config: Config, fake_client: Mock
 ) -> None:

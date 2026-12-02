@@ -4,7 +4,13 @@ import re
 from pathlib import Path
 from typing import Annotated, Any, Dict, Iterable, List, Optional, TypedDict
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 # Supported aspect ratios
 ASPECT_RATIOS = [
@@ -416,6 +422,27 @@ def _validate_output_filename(v: Optional[str]) -> Optional[str]:
     return v
 
 
+def _validate_aspect_ratio(v: str) -> str:
+    """Validate an image aspect ratio against ASPECT_RATIOS."""
+    if v not in ASPECT_RATIOS:
+        raise ValueError(
+            f"Invalid aspect ratio. Must be one of: {', '.join(ASPECT_RATIOS)}"
+        )
+    return v
+
+
+def _validate_quality(v: Optional[str]) -> Optional[str]:
+    """Validate an optional quality preset name (any letter case)."""
+    if v is None:
+        return v
+    v = v.lower()
+    if v not in QUALITY_PRESETS:
+        raise ValueError(
+            f"Invalid quality preset. Must be one of: {', '.join(QUALITY_PRESETS)}"
+        )
+    return v
+
+
 def _validate_output_format(v: str) -> str:
     """Validate output format (png, jpeg, webp)."""
     v = v.lower()
@@ -682,11 +709,7 @@ class GenerateImageInput(BaseModel):
     @field_validator("aspect_ratio")
     @classmethod
     def validate_aspect_ratio(cls, v: str) -> str:
-        if v not in ASPECT_RATIOS:
-            raise ValueError(
-                f"Invalid aspect ratio. " f"Must be one of: {', '.join(ASPECT_RATIOS)}"
-            )
-        return v
+        return _validate_aspect_ratio(v)
 
     @field_validator("output_filename")
     @classmethod
@@ -747,15 +770,7 @@ class GenerateImageInput(BaseModel):
     @field_validator("quality")
     @classmethod
     def validate_quality(cls, v: Optional[str]) -> Optional[str]:
-        if v is None:
-            return v
-        v = v.lower()
-        if v not in QUALITY_PRESETS:
-            raise ValueError(
-                f"Invalid quality preset. "
-                f"Must be one of: {', '.join(QUALITY_PRESETS)}"
-            )
-        return v
+        return _validate_quality(v)
 
     @field_validator("thinking_level")
     @classmethod
@@ -795,6 +810,74 @@ class GenerateImageInput(BaseModel):
         check_model_thinking_level(model, self.thinking_level, DEFAULT_MODEL)
         check_model_image_grounding(model, self.grounding, DEFAULT_MODEL)
         check_model_video_reference(model, self.reference_video, DEFAULT_MODEL)
+        return self
+
+
+class BatchGenerateInput(BaseModel):
+    """Input validation for batch_generate (1-10 prompts, shared settings).
+
+    Every prompt follows the generate_image prompt rules, and the shared
+    settings follow the generate_image rules for the same fields, so an
+    invalid batch is rejected before any billed call.
+    """
+
+    prompts: List[Annotated[str, AfterValidator(_validate_prompt_text)]] = Field(
+        ..., description=f"Text prompts, 1-{MAX_BATCH_PROMPTS}"
+    )
+    model: Optional[str] = Field(
+        None, description=f"Model for every image (default: {DEFAULT_MODEL})"
+    )
+    aspect_ratio: str = Field("1:1", description="Aspect ratio for every image")
+    output_format: str = Field("png", description="Output format: png, jpeg, webp")
+    quality: Optional[str] = Field(
+        None,
+        description="Quality preset: fast, balanced or quality. "
+        "Mutually exclusive with 'model'.",
+    )
+
+    @field_validator("prompts", mode="before")
+    @classmethod
+    def validate_prompt_count(cls, v: Any) -> Any:
+        # Checked before the items so an oversized batch of blank prompts
+        # reports its size, and with the messages the tool has always used.
+        if isinstance(v, list):
+            if not v:
+                raise ValueError("No prompts provided")
+            if len(v) > MAX_BATCH_PROMPTS:
+                raise ValueError(f"Maximum {MAX_BATCH_PROMPTS} prompts per batch")
+        return v
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_generative_model(v)
+
+    @field_validator("aspect_ratio")
+    @classmethod
+    def validate_aspect_ratio(cls, v: str) -> str:
+        return _validate_aspect_ratio(v)
+
+    @field_validator("output_format")
+    @classmethod
+    def validate_output_format(cls, v: str) -> str:
+        return _validate_output_format(v)
+
+    @field_validator("quality")
+    @classmethod
+    def validate_quality(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_quality(v)
+
+    @model_validator(mode="after")
+    def check_quality_model_exclusive(self) -> "BatchGenerateInput":
+        if self.quality and self.model:
+            raise ValueError(
+                "'quality' and 'model' are mutually exclusive. Use one or the other."
+            )
+        # Panoramic ratios stay accepted on every model, as in
+        # GenerateImageInput: models without them render a standard shape.
+        if self.quality:
+            preset = QUALITY_PRESETS[self.quality]
+            check_model_image_size(preset["model"], preset["image_size"])
         return self
 
 
