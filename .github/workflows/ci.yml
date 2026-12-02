@@ -13,6 +13,10 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Fail on FastMCP's v1 camelCase protocol shim instead of bridging the
+    # read with a deprecation warning.
+    env:
+      FASTMCP_MCP_CAMELCASE_COMPAT: "false"
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +42,30 @@ jobs:
 
       - name: Type check
         run: mypy src/
+
+      - name: Unit tests
+        run: pytest tests/unit/ -q
+
+  # Installs the minimum versions declared in pyproject.toml, pinned in
+  # ci/constraints-min.txt, so a floor that is too low fails here instead
+  # of on a user's machine. The test job keeps resolving the latest versions.
+  lower-bounds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FASTMCP_MCP_CAMELCASE_COMPAT: "false"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install the declared minimum versions
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]" -c ci/constraints-min.txt
 
       - name: Unit tests
         run: pytest tests/unit/ -q
