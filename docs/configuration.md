@@ -252,6 +252,18 @@ The server version is not configurable. It comes from the installed package, and
 
 At startup the server logs `Starting pixelforge-mcp v<version>` and the output directory to stderr. It does not print the FastMCP banner and does not check PyPI for FastMCP updates, so a launch contacts no host until a tool calls Google. Update PixelForge itself with `pipx upgrade pixelforge-mcp`; the `uvx pixelforge-mcp@latest` plugin launcher picks up new releases on its own.
 
+## Tool annotations
+
+Every tool publishes MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) and FastMCP tags under `_meta.fastmcp.tags`. Hosts read the hints to decide when to ask before a call and which calls may run in parallel. The hints are advisory: the MCP specification tells clients to treat them as untrusted.
+
+- **Local reads** (`estimate_cost`, `list_templates`, `apply_template`, `list_history`, `get_generation_details`, `list_available_models`, `get_server_info`) are read-only and closed-world: they read config, templates, history and price tables on this machine.
+- **Remote reads** (`analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt`) are read-only and open-world.
+- **Generation** tools are not read-only and are open-world. `batch_generate` always writes new timestamped files, so it is not destructive. `generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `generate_video` and `edit_video` are marked destructive, because a caller-supplied `output_filename` replaces an existing file of that name. `transform_image` is marked destructive for the same reason, and closed-world because it runs locally.
+
+**Consent trade-off for remote reads.** The analysis tools, `evaluate_image` and `optimize_prompt` do not change anything on your machine, so they are marked read-only. A host that skips confirmation for read-only tools (for example an approval mode that only asks before writes) will run them without a prompt. Each such call still uploads the image or text to Google and is billed. `openWorldHint: true` marks that data leaves the machine. To require a prompt for these tools, configure per-tool approval in your client.
+
+**Tags.** Every tool that calls Google carries the `billed` tag, and each tool has one group tag: `generation`, `video`, `analysis`, `utility` or `history`. Code that embeds the server can hide all billed tools with `mcp.disable(tags={"billed"})`.
+
 ## Troubleshooting
 
 **"Command not found: pixelforge-mcp"**

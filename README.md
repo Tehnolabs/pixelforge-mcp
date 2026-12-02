@@ -266,6 +266,20 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 
 A call that fails inside a tool comes back as an MCP error result (`isError: true`). Its structured content and text block carry the same payload every tool has always used: `{"success": false, "message": "..."}`, plus tool-specific fields such as `errors` (`generate_image`), `results` (`batch_generate`) or `available_templates` (`apply_template`). Arguments that pass the type checks but fail a tool's validation rules read `Invalid input: <field>: <reason>` with that payload. Arguments of the wrong type and missing required arguments are rejected by the MCP framework before the tool runs: they come back as `isError: true` with plain text from the framework, no structured content and no `success` field. Partial successes are not errors: `generate_image` with `partial_failure` and a `batch_generate` run with at least one image keep `isError: false` and `success: true`. An unexpected server bug is reported as `Error calling tool '<name>'`; the details stay in the server log on stderr.
 
+### Tool annotations
+
+Every tool declares MCP annotations so hosts can decide when to ask for confirmation and which calls may run in parallel:
+
+| Hints | Tools |
+|-------|-------|
+| Read-only, local | `estimate_cost`, `list_templates`, `apply_template`, `list_history`, `get_generation_details`, `list_available_models`, `get_server_info` |
+| Read-only, sends data to Google | `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt` |
+| Writes new files, calls Google | `batch_generate` |
+| Can replace a file named by `output_filename`, calls Google | `generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `generate_video`, `edit_video` |
+| Can replace a file named by `output_filename`, local | `transform_image` |
+
+Tools that call Google carry the `billed` tag, and every tool has one group tag (`generation`, `video`, `analysis`, `utility` or `history`). Read-only analysis tools may run without a confirmation prompt in some hosts even though they upload the image and are billed: see [Tool annotations](docs/configuration.md#tool-annotations).
+
 ## Model Selection
 
 PixelForge supports **per-request model switching** with 4 stable Gemini image models:
