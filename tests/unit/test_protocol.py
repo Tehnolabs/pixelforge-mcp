@@ -3,20 +3,27 @@
 The checks run in memory and over a stdio subprocess.
 """
 
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, Mock, patch
 
 import fastmcp
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StdioTransport
+from mcp.types import CallToolResult, TextContent
 
 from pixelforge_mcp import config as config_module
+from pixelforge_mcp import server as server_module
 from pixelforge_mcp.config import VERSION, Config
 from pixelforge_mcp.icons import WEBSITE_URL
 from pixelforge_mcp.server import mcp
+from pixelforge_mcp.utils import history as history_module
+from pixelforge_mcp.utils.api_client import GenerationResult
 
 CREDENTIAL_VARS = (
     "GOOGLE_API_KEY",
@@ -129,3 +136,247 @@ def _child_env() -> dict[str, str]:
     }
     env["FASTMCP_CHECK_FOR_UPDATES"] = "off"
     return env
+
+
+# ------------------------------------------------------------------
+# Tool failures: isError=true with the {success, message} payload
+# ------------------------------------------------------------------
+
+MODES = ["auto", "legacy"]
+
+
+@pytest.fixture
+def output_config(isolated_config: Config, tmp_path: Path) -> Config:
+    """Isolated config whose output directory is tmp_path."""
+    isolated_config.storage.output_dir = tmp_path
+    return isolated_config
+
+
+@pytest.fixture
+def fake_client(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """API client stand-in returned by get_api_client; no network calls."""
+    client = Mock()
+    monkeypatch.setattr(server_module, "get_api_client", lambda: client)
+    monkeypatch.setattr(history_module, "get_history", lambda: Mock())
+    return client
+
+
+def _failed(result: CallToolResult) -> dict[str, Any]:
+    """Assert an isError result carrying the failure payload in both blocks."""
+    assert result.is_error is True
+    payload = result.structured_content
+    assert payload is not None
+    assert payload["success"] is False
+    assert isinstance(payload["message"], str) and payload["message"]
+    assert "errors.pydantic.dev" not in payload["message"]
+    assert isinstance(result.content[0], TextContent)
+    assert json.loads(result.content[0].text) == payload
+    return payload
+
+
+def _quota_failure() -> GenerationResult:
+    return GenerationResult(success=False, output="", error="quota")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_invalid_enum_is_error(mode: str, isolated_config: Config) -> None:
+    """A rejected value returns a short "Invalid input" message."""
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "estimate_cost", {"operation": "bogus"}, raise_on_error=False
+        )
+    payload = _failed(result)
+    assert payload["message"].startswith("Invalid input: operation: ")
+    assert "Value error," not in payload["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_missing_image_is_error(mode: str, isolated_config: Config) -> None:
+    """A missing input file fails validation before any API call."""
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "analyze_image", {"image_path": "/missing.png"}, raise_on_error=False
+        )
+    payload = _failed(result)
+    assert (
+        payload["message"] == "Invalid input: image_path: Image not found: /missing.png"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_api_failures_are_errors(
+    mode: str, output_config: Config, fake_client: Mock, tmp_path: Path
+) -> None:
+    """A failed client result reaches the caller verbatim with isError=true."""
+    image = tmp_path / "in.png"
+    image.touch()
+    video = tmp_path / "in.mp4"
+    video.touch()
+    for method in ("generate", "generate_video", "edit_video", "evaluate_image"):
+        setattr(fake_client, method, AsyncMock(return_value=_quota_failure()))
+
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("generate_image", {"prompt": "a red bicycle"}),
+        ("generate_video", {"prompt": "a red bicycle"}),
+        ("edit_video", {"video_path": str(video), "prompt": "make it blue"}),
+        (
+            "evaluate_image",
+            {
+                "image_paths": [str(image)],
+                "questions": {"red": {"type": "noul", "instructions": "Is it red?"}},
+            },
+        ),
+    ]
+    async with Client(mcp, mode=mode) as client:
+        for name, args in calls:
+            result = await client.call_tool(name, args, raise_on_error=False)
+            payload = _failed(result)
+            if name == "generate_image":
+                assert payload["message"] == "All image generations failed"
+                assert payload["errors"] == ["quota"]
+            else:
+                assert payload["message"] == "quota", name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_unknown_generation_id_is_error(
+    mode: str, output_config: Config, fake_client: Mock
+) -> None:
+    """An unknown history ID is reported as an error result."""
+    history = Mock()
+    history.get_entry.return_value = None
+    with patch.object(history_module, "get_history", return_value=history):
+        async with Client(mcp, mode=mode) as client:
+            result = await client.call_tool(
+                "get_generation_details",
+                {"generation_id": "nope"},
+                raise_on_error=False,
+            )
+    payload = _failed(result)
+    assert payload["message"] == "Generation 'nope' not found"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_batch_all_failed_is_error(
+    mode: str, output_config: Config, fake_client: Mock
+) -> None:
+    """A batch with no image is an error; per-prompt results are kept."""
+    fake_client.generate = AsyncMock(return_value=_quota_failure())
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "batch_generate", {"prompts": ["a", "b"]}, raise_on_error=False
+        )
+    payload = _failed(result)
+    assert payload["message"] == "0/2 images generated: quota"
+    assert payload["failed"] == 2
+    assert [r["error"] for r in payload["results"]] == ["quota", "quota"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_batch_partial_success_is_not_error(
+    mode: str, output_config: Config, fake_client: Mock
+) -> None:
+    """Two of three images is a partial success, reported with isError=false."""
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        if kwargs["prompt"] == "fails":
+            return _quota_failure()
+        return GenerationResult(success=True, output="ok")
+
+    fake_client.generate = AsyncMock(side_effect=generate)
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "batch_generate",
+            {"prompts": ["one", "fails", "three"]},
+            raise_on_error=False,
+        )
+    assert result.is_error is False
+    assert result.structured_content is not None
+    assert result.structured_content["success"] is True
+    assert result.structured_content["message"] == "2/3 images generated"
+    assert result.structured_content["failed"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_generate_image_partial_failure_is_not_error(
+    mode: str, output_config: Config, fake_client: Mock
+) -> None:
+    """generate_image with some images saved keeps isError=false."""
+    outcomes = iter([True, False])
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        if next(outcomes):
+            Path(kwargs["output_path"]).write_bytes(b"png")
+            return GenerationResult(success=True, output="ok")
+        return _quota_failure()
+
+    fake_client.generate = AsyncMock(side_effect=generate)
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "generate_image",
+            {"prompt": "a red bicycle", "number_of_images": 2},
+            raise_on_error=False,
+        )
+    assert result.is_error is False
+    payload = result.structured_content
+    assert payload is not None
+    assert payload["success"] is True
+    assert payload["partial_failure"] is True
+    assert payload["errors"] == ["quota"]
+    assert len(payload["images"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_batch_without_credentials_carries_setup_hint(
+    mode: str, output_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing credentials are an error result that still names the fix."""
+    monkeypatch.setattr(server_module, "_client", None)
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "batch_generate", {"prompts": ["a red bicycle"]}, raise_on_error=False
+        )
+    payload = _failed(result)
+    assert "No credentials found" in payload["message"]
+    assert "GOOGLE_API_KEY" in payload["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_success_is_not_error(mode: str, isolated_config: Config) -> None:
+    """Successful calls keep isError=false."""
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "estimate_cost", {"operation": "generate"}, raise_on_error=False
+        )
+    assert result.is_error is False
+    assert result.structured_content is not None
+    assert result.structured_content["success"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_unexpected_exception_is_masked(mode: str) -> None:
+    """An exception that escapes a handler reaches the client without detail."""
+    name = "raise_for_masking_test"
+
+    def raise_for_masking_test() -> None:
+        raise RuntimeError("internal detail /secret/path")
+
+    mcp.tool(name=name)(raise_for_masking_test)
+    try:
+        async with Client(mcp, mode=mode) as client:
+            result = await client.call_tool(name, {}, raise_on_error=False)
+    finally:
+        mcp.local_provider.remove_tool(name)
+    assert result.is_error is True
+    assert isinstance(result.content[0], TextContent)
+    assert result.content[0].text == f"Error calling tool {name!r}"

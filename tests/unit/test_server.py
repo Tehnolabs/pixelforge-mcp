@@ -6,9 +6,11 @@ os.environ.setdefault("GOOGLE_API_KEY", "test-placeholder-key")
 
 import re
 from pathlib import Path
+from typing import Any, Dict
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from fastmcp.tools import ToolResult
 
 from pixelforge_mcp import server as server_module
 from pixelforge_mcp.config import (
@@ -39,6 +41,16 @@ from pixelforge_mcp.utils.validation import (
 # In FastMCP 3.x, @mcp.tool() returns the original function directly.
 estimate_cost_fn = _estimate_cost_tool
 generate_image_fn = _generate_image_tool
+
+
+def error_payload(result: Any) -> Dict[str, Any]:
+    """Assert a handler failed with isError=true and return its payload."""
+    assert isinstance(result, ToolResult)
+    assert result.is_error is True
+    payload = result.structured_content
+    assert payload is not None
+    assert payload["success"] is False
+    return payload
 
 
 # ------------------------------------------------------------------
@@ -113,6 +125,8 @@ class TestFormatImageResult:
 
         response = format_image_result(result, [])
 
+        response = error_payload(response)
+
         assert response["success"] is False
         assert response["message"] == "API quota exceeded"
         assert "images" not in response
@@ -126,6 +140,8 @@ class TestFormatImageResult:
         )
 
         response = format_image_result(result, [])
+
+        response = error_payload(response)
 
         assert response["success"] is False
         assert response["message"] == "Operation failed"
@@ -361,6 +377,7 @@ class TestEstimateCost:
             operation="analyze",
             model="gemini-nano-banana-2.1",
         )
+        result = error_payload(result)
         assert result["success"] is False
         assert "does not support" in result["message"]
 
@@ -451,6 +468,8 @@ class TestEstimateCost:
             number_of_images=1,
         )
 
+        result = error_payload(result)
+
         assert result["success"] is False
         assert "Invalid" in result["message"] or "invalid" in result["message"].lower()
 
@@ -462,6 +481,8 @@ class TestEstimateCost:
             model="nonexistent-model",
             number_of_images=1,
         )
+
+        result = error_payload(result)
 
         assert result["success"] is False
         assert "Unknown model" in result["message"]
@@ -611,6 +632,8 @@ class TestGenerateImageMultiImage:
             prompt="test prompt",
             number_of_images=2,
         )
+
+        result = error_payload(result)
 
         assert result["success"] is False
         assert "All image generations failed" in result["message"]
@@ -767,6 +790,8 @@ class TestGenerateImageModelResolution:
         result = await generate_image_fn(
             prompt="test prompt", model="imagen-4.0-generate-001"
         )
+
+        result = error_payload(result)
 
         assert result["success"] is False
         assert "retired" in result["errors"][0]
@@ -1179,6 +1204,8 @@ class TestUpscaleImageHandler:
             image_path=str(image), model="gemini-3.1-flash-lite-image"
         )
 
+        result = error_payload(result)
+
         assert result["success"] is False
         assert result["message"].startswith("Invalid input")
         assert "outputs 1K only" in result["message"]
@@ -1205,6 +1232,8 @@ class TestUpscaleImageHandler:
         mock_get_client.return_value = client
 
         result = await server_module.upscale_image(image_path=str(image))
+
+        result = error_payload(result)
 
         assert result["success"] is False
         assert result["message"] == "No image returned (finish_reason=IMAGE_SAFETY)"
@@ -1306,6 +1335,8 @@ class TestAdvancedEditHandler:
             image_path=str(image), prompt="edit", edit_mode="erase"
         )
 
+        result = error_payload(result)
+
         assert result["success"] is False
         assert result["message"].startswith("Invalid input")
         assert "Invalid edit mode" in result["message"]
@@ -1334,6 +1365,8 @@ class TestAdvancedEditHandler:
         result = await server_module.advanced_edit(
             image_path=str(image), prompt="edit", edit_mode="outpaint"
         )
+
+        result = error_payload(result)
 
         assert result["success"] is False
         assert result["message"] == "No image returned (finish_reason=IMAGE_SAFETY)"
