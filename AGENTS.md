@@ -273,7 +273,7 @@ src/pixelforge_mcp/
 - `validation.py` — input models and constraints (Pydantic)
 - `api_client.py` — API interaction logic
 - `server.py` — tool registration and response formatting
-- `config.py` — server configuration and version
+- `config.py` — server configuration and the `VERSION` constant
 
 ## Development Workflow
 
@@ -318,13 +318,13 @@ Then add tests in `tests/unit/` covering the new validation rules and API client
 
 ## Version Bumping
 
-The version is recorded in the package metadata, the server config default, the example config and the plugin manifests. Set it everywhere with one command; `tests/unit/test_set_version.py` and `tests/unit/test_plugin_manifests.py` fail when any copy drifts:
+The version is recorded in the package metadata, the `VERSION` constant in `src/pixelforge_mcp/config.py` and the plugin manifests. `VERSION` is the only copy in the source: serverInfo, `get_server_info` and the startup log read it, and a `server.version` key in a config file is ignored with a warning. Set it everywhere with one command; `tests/unit/test_set_version.py` and `tests/unit/test_plugin_manifests.py` fail when any copy drifts:
 
 ```bash
 python scripts/set_version.py X.Y.Z
 ```
 
-Locations it touches: `pyproject.toml`, `src/pixelforge_mcp/config.py`, `config/config.example.yaml`, `tests/unit/test_config.py`, `plugins/pixelforge/.claude-plugin/plugin.json`, `plugins/pixelforge/.codex-plugin/plugin.json`, `plugins/pixelforge/.cursor-plugin/plugin.json`, `.claude-plugin/marketplace.json`.
+Locations it touches: `pyproject.toml`, `src/pixelforge_mcp/config.py` (`VERSION`), `plugins/pixelforge/.claude-plugin/plugin.json`, `plugins/pixelforge/.codex-plugin/plugin.json`, `plugins/pixelforge/.cursor-plugin/plugin.json`, `.claude-plugin/marketplace.json`.
 
 **When to bump:** Ask the user before bumping. After bumping, add a CHANGELOG entry under the new version.
 
