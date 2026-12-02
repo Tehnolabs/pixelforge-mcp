@@ -100,7 +100,7 @@ Pull requests from forks cannot read repository secrets, so they run the unit ch
 pixelforge-mcp/
 ├── src/pixelforge_mcp/
 │   ├── config.py         # Pydantic config, VertexConfig
-│   ├── server.py         # FastMCP server with 19 async tools
+│   ├── server.py         # FastMCP server with 22 async tools
 │   ├── templates/        # Prompt template YAML files
 │   └── utils/
 │       ├── api_client.py # Direct google-genai SDK client
@@ -109,7 +109,7 @@ pixelforge-mcp/
 │       ├── transforms.py # Image transforms (crop, resize, etc.)
 │       └── validation.py # Input validation with Pydantic
 ├── tests/
-│   └── unit/             # 237 unit tests
+│   └── unit/             # Unit tests (no API key needed)
 ├── config/               # Configuration examples
 └── docs/                 # Documentation
 ```
