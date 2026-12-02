@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- All 22 tools declare MCP tool annotations from five shared presets. Local reads (`estimate_cost`, `list_templates`, `apply_template`, `list_history`, `get_generation_details`, `list_available_models`, `get_server_info`) are read-only and closed-world; remote reads (`analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt`) are read-only and open-world; `batch_generate` is a non-destructive open-world write; `generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `generate_video` and `edit_video` are destructive open-world writes, and `transform_image` a destructive local write, because `output_filename` can replace an existing file. Hosts can skip confirmation for read-only tools and run them in parallel. Tool parameters and results are unchanged
+- Tools carry FastMCP tags in `_meta.fastmcp.tags`: `billed` on every tool that calls Google, plus one group tag (`generation`, `video`, `analysis`, `utility` or `history`), so an embedding server can hide billed tools with `mcp.disable(tags={"billed"})`
+
 ### Changed
 
 - Tool failures are MCP error results: every failure path in all 22 tools returns `isError: true`, with the unchanged `{"success": false, "message": ...}` payload in both structured content and the text block (extra fields such as `errors`, `results` and `available_templates` are kept). Partial successes stay ordinary results: `generate_image` with `partial_failure`, and `batch_generate` when at least one image succeeds. A `batch_generate` run where every image fails is now an error result whose message includes the first error

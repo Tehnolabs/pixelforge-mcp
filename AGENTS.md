@@ -308,7 +308,7 @@ Every tool change touches 3 files in order:
 
 1. **`validation.py`** — Add or update the Pydantic input model (e.g., `AnalyzeImageInput`). This defines parameters, types, defaults, and validation rules.
 2. **`api_client.py`** — Add or update the corresponding method on `ImagenAPIClient` (e.g., `analyze_image()`). This handles the actual API call.
-3. **`server.py`** — Add or update the `@mcp.tool()` handler. This wires validation → API client → response formatting.
+3. **`server.py`** — Add or update the `@mcp.tool()` handler. This wires validation → API client → response formatting. Every registration passes `icons=SERVER_ICONS`, one annotation preset (`LOCAL_READ`, `REMOTE_READ`, `BILLED_WRITE`, `BILLED_OVERWRITE` or `LOCAL_OVERWRITE`) and its tags: `billed` when the tool calls Google, plus one group tag (`generation`, `video`, `analysis`, `utility` or `history`). Add the tool to `EXPECTED_ANNOTATIONS`, `EXPECTED_GROUPS` and, when billed, `BILLED_TOOLS` in `tests/unit/test_protocol.py`.
 
 Then add tests in `tests/unit/` covering the new validation rules and API client behavior.
 
@@ -387,7 +387,7 @@ Test files mirror source structure:
 - `test_api_client.py` — API client behavior with mocked google-genai SDK
 - `test_config.py` — configuration loading
 - `test_server.py` — server handler tests (format_image_result, generate_output_path, estimate_cost, `main()`)
-- `test_protocol.py` — protocol checks through `fastmcp.Client` in both `auto` (2026-07-28) and `legacy` (2025-11-25) modes: the negotiated version, serverInfo, all 22 tools with object input schemas, argument validation and `isError` results for failures. A stdio smoke test starts `python -m pixelforge_mcp.server` with no credentials in a temporary directory, lists the tools and calls `estimate_cost`; it fails on any non-JSON line on stdout, a server process left running, or a file written outside its log. Never call a billed tool from these tests
+- `test_protocol.py` — protocol checks through `fastmcp.Client` in both `auto` (2026-07-28) and `legacy` (2025-11-25) modes: the negotiated version, serverInfo, all 22 tools with object input schemas, each tool's annotation hints and tags against a fixed table, argument validation and `isError` results for failures. A stdio smoke test starts `python -m pixelforge_mcp.server` with no credentials in a temporary directory, lists the tools and calls `estimate_cost`; it fails on any non-JSON line on stdout, a server process left running, or a file written outside its log. Never call a billed tool from these tests
 - `test_transforms.py` — image transform operations
 - `test_dependencies.py` — dependency floors in `pyproject.toml` match `ci/constraints-min.txt` and the installed libraries
 
