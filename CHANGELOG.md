@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Declare `mcp>=2.3.0,<3.0.0` as a direct dependency (`icons.py` imports `mcp.types`) and raise the pydantic floor to `pydantic>=2.12.5,<3.0.0`, the minimum that fastmcp 4.2.6, mcp 2.3.0 and google-genai 3.6.1 require
+- pytest turns `FastMCPDeprecationWarning` into an error, and the CI unit test jobs run with `FASTMCP_MCP_CAMELCASE_COMPAT=false`
+- New `lower-bounds` CI job installs the declared minimum versions from `ci/constraints-min.txt` on Python 3.11 and runs the unit tests
+
 ## [0.11.1] - 2026-11-29
 
 ### Fixed
