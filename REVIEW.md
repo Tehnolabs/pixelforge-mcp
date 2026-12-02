@@ -45,4 +45,4 @@ Verify model names and wire formats against `validation.py` and `api_client.py` 
 
 ## 5. What Automated CI Already Enforces (Avoid Duplicate Nitpicks)
 
-CI runs `black --check src/ tests/`, `ruff check src/ tests/`, `mypy src/` (strict mode), `claude plugin validate`, `pytest tests/unit/`, and live Vertex AI `pytest tests/integration/`. Focus review feedback on behavioral correctness, API wire contracts, security boundaries, edge cases, and missing tests rather than formatting or import-order style remarks.
+CI runs `black --check src/ tests/`, `ruff check src/ tests/`, `mypy src/` (strict mode), `claude plugin validate`, `pytest tests/unit/` (including the in-memory `fastmcp.Client` protocol tests and a stdio smoke test of the real server in `tests/unit/test_protocol.py`), and live Vertex AI `pytest tests/integration/`. Focus review feedback on behavioral correctness, API wire contracts, security boundaries, edge cases, and missing tests rather than formatting or import-order style remarks.

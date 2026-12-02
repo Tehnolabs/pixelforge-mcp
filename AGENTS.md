@@ -387,7 +387,7 @@ Test files mirror source structure:
 - `test_api_client.py` — API client behavior with mocked google-genai SDK
 - `test_config.py` — configuration loading
 - `test_server.py` — server handler tests (format_image_result, generate_output_path, estimate_cost, `main()`)
-- `test_protocol.py` — protocol checks through `fastmcp.Client`, in memory and over a stdio subprocess, including `isError` results for failures in both `auto` and `legacy` modes
+- `test_protocol.py` — protocol checks through `fastmcp.Client` in both `auto` (2026-07-28) and `legacy` (2025-11-25) modes: the negotiated version, serverInfo, all 22 tools with object input schemas, argument validation and `isError` results for failures. A stdio smoke test starts `python -m pixelforge_mcp.server` with no credentials in a temporary directory, lists the tools and calls `estimate_cost`; it fails on any non-JSON line on stdout, a server process left running, or a file written outside its log. Never call a billed tool from these tests
 - `test_transforms.py` — image transform operations
 - `test_dependencies.py` — dependency floors in `pyproject.toml` match `ci/constraints-min.txt` and the installed libraries
 
