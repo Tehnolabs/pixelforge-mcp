@@ -226,7 +226,7 @@ Verify by asking your client for `get_server_info`: `backend.name` should be `ve
 | `edit_image` | Modify existing images with text prompts |
 | `remove_background` | Remove image background (transparent or white) |
 | `transform_image` | Crop, resize, rotate, flip, blur, sharpen, grayscale, or watermark |
-| `batch_generate` | Generate up to 10 images in parallel from multiple prompts |
+| `batch_generate` | Generate up to 10 images in parallel from multiple prompts (all inputs checked before any call; each image logged to history) |
 | `upscale_image` | Generative upscale to the next 1K/2K/4K tier (re-render with a Gemini image model) |
 | `advanced_edit` | Inpainting, outpainting, background swap, style transfer, product shots (prompt-driven, optional mask guidance) |
 | `generate_video` | Generate 3-15s MP4 video + stereo audio via `gemini-omni-1.2-flash` (`360p`/`720p`/`1080p`/`4K`, frame interpolation, up to 6 reference images) |
@@ -264,7 +264,7 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 
 ### Errors
 
-A call that fails inside a tool comes back as an MCP error result (`isError: true`). Its structured content and text block carry the same payload every tool has always used: `{"success": false, "message": "..."}`, plus tool-specific fields such as `errors` (`generate_image`), `results` (`batch_generate`) or `available_templates` (`apply_template`). Arguments that pass the type checks but fail a tool's validation rules read `Invalid input: <field>: <reason>` with that payload. Arguments of the wrong type and missing required arguments are rejected by the MCP framework before the tool runs: they come back as `isError: true` with plain text from the framework, no structured content and no `success` field. Partial successes are not errors: `generate_image` with `partial_failure` and a `batch_generate` run with at least one image keep `isError: false` and `success: true`. An unexpected server bug is reported as `Error calling tool '<name>'`; the details stay in the server log on stderr.
+A call that fails inside a tool comes back as an MCP error result (`isError: true`). Its structured content and text block carry the same payload every tool has always used: `{"success": false, "message": "..."}`, plus tool-specific fields such as `errors` (`generate_image`), `results` (`batch_generate`) or `available_templates` (`apply_template`). Arguments that pass the type checks but fail a tool's validation rules read `Invalid input: <field>: <reason>` with that payload; a list item names its position, as in `Invalid input: prompts[1]: Prompt cannot be empty`. Arguments of the wrong type and missing required arguments are rejected by the MCP framework before the tool runs: they come back as `isError: true` with plain text from the framework, no structured content and no `success` field. Partial successes are not errors: `generate_image` with `partial_failure` and a `batch_generate` run with at least one image keep `isError: false` and `success: true`. An unexpected server bug is reported as `Error calling tool '<name>'`; the details stay in the server log on stderr.
 
 ### Parameter schemas
 
