@@ -250,6 +250,8 @@ In YAML, `project_id` selects Vertex AI only together with `enabled: true`; the 
 
 The server version is not configurable. It comes from the installed package, and serverInfo, `get_server_info` and the startup log all report it. A `server.version` key left in an older `config.yaml` is ignored, and the server logs a warning at startup.
 
+At startup the server logs `Starting pixelforge-mcp v<version>` and the output directory to stderr. It does not print the FastMCP banner and does not check PyPI for FastMCP updates, so a launch contacts no host until a tool calls Google. Update PixelForge itself with `pipx upgrade pixelforge-mcp`; the `uvx pixelforge-mcp@latest` plugin launcher picks up new releases on its own.
+
 ## Troubleshooting
 
 **"Command not found: pixelforge-mcp"**

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Startup no longer prints the FastMCP banner or runs FastMCP's update check: `main()` calls `mcp.run(show_banner=False)`, so a launch makes no request to pypi.org and no longer suggests `pip install --upgrade fastmcp`. The `Starting pixelforge-mcp v<version>` log line on stderr stays
 - The version is set once, as `VERSION` in `src/pixelforge_mcp/config.py`. serverInfo, `get_server_info` and the startup log all report it. A `server.version` key in a config file is ignored with a warning, `Config.save` no longer writes it, and `config/config.example.yaml` and `docs/configuration.md` no longer carry a version line. `scripts/set_version.py` rewrites the constant
 - Declare `mcp>=2.3.0,<3.0.0` as a direct dependency (`icons.py` imports `mcp.types`) and raise the pydantic floor to `pydantic>=2.12.5,<3.0.0`, the minimum that fastmcp 4.2.6, mcp 2.3.0 and google-genai 3.6.1 require
 - pytest turns `FastMCPDeprecationWarning` into an error, and the CI unit test jobs run with `FASTMCP_MCP_CAMELCASE_COMPAT=false`
