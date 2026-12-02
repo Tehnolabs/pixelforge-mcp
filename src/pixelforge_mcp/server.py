@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
+from mcp.types import ToolAnnotations
 from pydantic import ValidationError
 
 from .config import VERSION, get_config
@@ -55,6 +56,35 @@ mcp = FastMCP(
     # Every tool reports its own failures through _fail(); anything that
     # still escapes a handler is a bug, and its text stays in the logs.
     mask_error_details=True,
+)
+
+
+# Tool annotation presets. Hosts use these hints to decide when to ask for
+# confirmation and which calls may run in parallel; they are advisory only.
+# Reads that stay on this machine (config, templates, history, price tables).
+LOCAL_READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+# Reads that send images or text to Google and are billed per call.
+REMOTE_READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+# Billed generation that only ever writes new, timestamped files.
+BILLED_WRITE = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=True,
+)
+# Billed generation whose output_filename can replace an existing file.
+BILLED_OVERWRITE = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=False,
+    open_world_hint=True,
+)
+# Local image processing whose output_filename can replace an existing file.
+LOCAL_OVERWRITE = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=False,
+    open_world_hint=False,
 )
 
 
@@ -168,7 +198,11 @@ def _image_payload(
 # ------------------------------------------------------------------
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "generation"},
+)
 async def generate_image(
     prompt: str,
     output_filename: Optional[str] = None,
@@ -375,7 +409,11 @@ async def generate_image(
         return _fail(f"Error generating image: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "generation"},
+)
 async def edit_image(
     prompt: str,
     input_image_path: str,
@@ -477,7 +515,11 @@ async def edit_image(
         return _fail(f"Error editing image: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "generation"},
+)
 async def remove_background(
     image_path: str,
     output_filename: Optional[str] = None,
@@ -545,7 +587,11 @@ async def remove_background(
         return _fail(f"Error removing background: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_OVERWRITE,
+    tags={"generation"},
+)
 async def transform_image(
     image_path: str,
     operation: str,
@@ -691,7 +737,11 @@ async def transform_image(
 # ------------------------------------------------------------------
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "generation"},
+)
 async def upscale_image(
     image_path: str,
     upscale_factor: str = "x2",
@@ -767,7 +817,11 @@ async def upscale_image(
         return _fail(str(e))
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "generation"},
+)
 async def advanced_edit(
     image_path: str,
     prompt: str,
@@ -869,7 +923,11 @@ def generate_video_output_path(
     return output_dir / f"{prefix}_{timestamp}.mp4"
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "video"},
+)
 async def generate_video(
     prompt: str,
     output_filename: Optional[str] = None,
@@ -980,7 +1038,11 @@ async def generate_video(
         return _fail(f"Error generating video: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "video"},
+)
 async def edit_video(
     video_path: str,
     prompt: str,
@@ -1082,7 +1144,11 @@ async def edit_video(
 # ------------------------------------------------------------------
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=REMOTE_READ,
+    tags={"billed", "analysis"},
+)
 async def analyze_image(
     image_path: str,
     prompt: Optional[str] = None,
@@ -1156,7 +1222,11 @@ async def analyze_image(
         return _fail(f"Error analyzing image: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=REMOTE_READ,
+    tags={"billed", "analysis"},
+)
 async def extract_text(
     image_path: str,
     model: Optional[str] = None,
@@ -1224,7 +1294,11 @@ async def extract_text(
         return _fail(f"Error extracting text: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=REMOTE_READ,
+    tags={"billed", "analysis"},
+)
 async def detect_objects(
     image_path: str,
     objects: Optional[str] = None,
@@ -1303,7 +1377,11 @@ async def detect_objects(
         return _fail(f"Error detecting objects: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=REMOTE_READ,
+    tags={"billed", "analysis"},
+)
 async def compare_images(
     image_paths: List[str],
     prompt: Optional[str] = None,
@@ -1390,7 +1468,11 @@ async def compare_images(
         return _fail(f"Error comparing images: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=REMOTE_READ,
+    tags={"billed", "analysis"},
+)
 async def evaluate_image(
     image_paths: List[str],
     questions: Dict[str, Dict[str, Any]],
@@ -1462,7 +1544,11 @@ async def evaluate_image(
 # ------------------------------------------------------------------
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=REMOTE_READ,
+    tags={"billed", "utility"},
+)
 async def optimize_prompt(
     prompt: str,
     style: Optional[str] = None,
@@ -1536,7 +1622,11 @@ async def optimize_prompt(
         return _fail(f"Error optimizing prompt: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"utility"},
+)
 async def list_templates(
     category: Optional[str] = None,
 ) -> Dict[str, Any] | ToolResult:
@@ -1574,7 +1664,11 @@ async def list_templates(
         return _fail(str(e))
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"utility"},
+)
 async def apply_template(
     template_name: str,
     subject: str,
@@ -1629,7 +1723,11 @@ async def apply_template(
         return _fail(str(e))
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"utility"},
+)
 async def estimate_cost(
     operation: str,
     model: Optional[str] = None,
@@ -1718,7 +1816,11 @@ async def estimate_cost(
 # ------------------------------------------------------------------
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"history"},
+)
 async def list_history(
     limit: int = 20,
     offset: int = 0,
@@ -1756,7 +1858,11 @@ async def list_history(
     }
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"history"},
+)
 async def get_generation_details(
     generation_id: str,
 ) -> Dict[str, Any] | ToolResult:
@@ -1782,7 +1888,11 @@ async def get_generation_details(
         return _fail(f"Generation '{generation_id}' not found")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_WRITE,
+    tags={"billed", "generation"},
+)
 async def batch_generate(
     prompts: List[str],
     model: Optional[str] = None,
@@ -1889,7 +1999,11 @@ async def batch_generate(
 # ------------------------------------------------------------------
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"utility"},
+)
 async def list_available_models() -> Dict[str, Any] | ToolResult:
     """List all available image generation models with capabilities.
 
@@ -1956,7 +2070,11 @@ async def list_available_models() -> Dict[str, Any] | ToolResult:
         return _fail(f"Error listing models: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"utility"},
+)
 def get_server_info() -> Dict[str, Any] | ToolResult:
     """Get MCP server configuration, capabilities, and available tools.
 
