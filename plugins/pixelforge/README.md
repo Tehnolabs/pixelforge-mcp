@@ -1,6 +1,6 @@
 # PixelForge plugin
 
-Image generation, editing, analysis and transformation for coding agents, backed by Google's Gemini image models. The plugin bundles the [pixelforge-mcp](https://github.com/Tehnolabs/pixelforge-mcp) server (19 tools) and seven skills that teach the agent proven workflows: README hero images, Open Graph cards, icon and favicon sets, diagrams and infographics, consistent characters, editing and upscaling, image analysis, and first-run setup.
+Image generation, editing, analysis and transformation for coding agents, backed by Google's Gemini image models. The plugin bundles the [pixelforge-mcp](https://github.com/Tehnolabs/pixelforge-mcp) server (22 tools) and seven skills that teach the agent proven workflows: README hero images, Open Graph cards, icon and favicon sets, diagrams and infographics, consistent characters, editing and upscaling, image analysis, and first-run setup.
 
 The server starts with `uvx pixelforge-mcp@latest`, so each new session runs the current release from PyPI. The only prerequisite is [uv](https://docs.astral.sh/uv/getting-started/installation/) on your PATH.
 
