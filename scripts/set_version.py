@@ -3,8 +3,9 @@
 
 Usage: python scripts/set_version.py X.Y.Z
 
-The version lives in the package metadata, the server config default, the
-example config, and the plugin manifests that ship with the repository.
+The version lives in the package metadata, the `VERSION` constant in
+src/pixelforge_mcp/config.py, and the plugin manifests that ship with the
+repository.
 The unit tests fail when any of them disagree, so always bump with this
 script rather than by hand.
 """
@@ -23,10 +24,7 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-]+)?$")
 # (relative path, regex with one group around the version)
 TEXT_LOCATIONS: List[Tuple[str, str]] = [
     ("pyproject.toml", r'^(version = ")([^"]+)(")'),
-    ("src/pixelforge_mcp/config.py", r'(version: str = Field\(default=")([^"]+)(")'),
-    ("config/config.example.yaml", r'^(  version: ")([^"]+)(")'),
-    ("docs/configuration.md", r'^(  version: ")([^"]+)(")'),
-    ("tests/unit/test_config.py", r'^(        assert config.version == ")([^"]+)(")'),
+    ("src/pixelforge_mcp/config.py", r'^(VERSION = ")([^"]+)(")'),
 ]
 
 # (relative path, key path inside the JSON document)

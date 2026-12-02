@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from pixelforge_mcp.config import (
+    VERSION,
     Config,
     ImagenConfig,
     MaskedStr,
@@ -87,8 +88,24 @@ class TestServerConfig:
         """Test ServerConfig uses correct defaults."""
         config = ServerConfig()
         assert config.name == "pixelforge-mcp"
-        assert config.version == "0.11.1"
+        assert config.version == VERSION
         assert config.log_level == "INFO"
+
+    def test_version_cannot_be_overridden(self, caplog):
+        """A different version is replaced by VERSION and logged once."""
+        with caplog.at_level("WARNING", logger="pixelforge_mcp.config"):
+            config = ServerConfig(version="0.0.1")
+        assert config.version == VERSION
+        warnings = [r for r in caplog.records if "server.version" in r.getMessage()]
+        assert len(warnings) == 1
+        assert "'0.0.1'" in warnings[0].getMessage()
+
+    def test_matching_version_does_not_warn(self, caplog):
+        """Passing the running version is accepted silently."""
+        with caplog.at_level("WARNING", logger="pixelforge_mcp.config"):
+            config = ServerConfig(version=VERSION)
+        assert config.version == VERSION
+        assert not caplog.records
 
 
 class TestConfig:
@@ -137,6 +154,23 @@ class TestConfig:
         assert config.imagen.default_model == "custom-model"
         assert config.imagen.default_temperature == 0.9
         assert config.server.log_level == "DEBUG"
+
+    def test_load_ignores_version_in_file(self, tmp_path, caplog):
+        """server.version in a config file warns and changes nothing else."""
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            yaml.dump({"server": {"version": "0.0.1", "log_level": "DEBUG"}})
+        )
+
+        with caplog.at_level("WARNING", logger="pixelforge_mcp.config"):
+            config = Config.load(config_file)
+
+        assert config.server.version == VERSION
+        assert config.server.name == "pixelforge-mcp"
+        assert config.server.log_level == "DEBUG"
+        warnings = [r for r in caplog.records if "server.version" in r.getMessage()]
+        assert len(warnings) == 1
+        assert warnings[0].levelname == "WARNING"
 
     def test_load_with_env_override(self, tmp_path, monkeypatch):
         """Test environment variables override config file."""
@@ -187,6 +221,8 @@ class TestConfig:
         # API key must NOT be persisted to disk (security)
         raw = config_file.read_text()
         assert "test-key" not in raw
+        # The version comes from the package, so it is not written either
+        assert "version" not in yaml.safe_load(raw)["server"]
 
         # Load and verify non-secret settings survive round-trip
         loaded_config = Config.load(config_file)
