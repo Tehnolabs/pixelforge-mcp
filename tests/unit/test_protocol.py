@@ -1,9 +1,17 @@
-"""Protocol-level checks through an in-memory fastmcp Client."""
+"""Protocol-level checks through fastmcp Client.
 
+The checks run in memory and over a stdio subprocess.
+"""
+
+import os
+import subprocess
+import sys
 from pathlib import Path
 
+import fastmcp
 import pytest
 from fastmcp import Client
+from fastmcp.client.transports import StdioTransport
 
 from pixelforge_mcp import config as config_module
 from pixelforge_mcp.config import VERSION, Config
@@ -60,3 +68,64 @@ async def test_get_server_info_matches_server_info(
         assert result.structured_content["server"]["version"] == VERSION
         assert client.server_info is not None
         assert client.server_info.version == VERSION
+
+
+@pytest.mark.asyncio
+async def test_stdio_launch_prints_no_banner(tmp_path: Path) -> None:
+    """A stdio launch completes the handshake without the FastMCP banner.
+
+    The banner also triggers FastMCP's PyPI update check, so its absence
+    means startup makes no request to pypi.org. The update check is turned
+    off in the child as well, so a regression cannot reach the network.
+    """
+    env = _child_env()
+    stderr_log = tmp_path / "stderr.log"
+    transport = StdioTransport(
+        command=sys.executable,
+        args=["-m", "pixelforge_mcp.server"],
+        env=env,
+        cwd=str(tmp_path),
+        keep_alive=False,
+        log_file=stderr_log,
+    )
+    async with Client(transport) as client:
+        assert client.server_info is not None
+        assert client.server_info.version == VERSION
+        tools = await client.list_tools()
+        assert any(tool.name == "get_server_info" for tool in tools)
+
+    stderr = stderr_log.read_text()
+    assert f"Starting pixelforge-mcp v{VERSION}" in stderr
+    banner_title = f"FastMCP {fastmcp.__version__}"
+    for marker in (banner_title, "Update available", "pip install --upgrade fastmcp"):
+        assert marker not in stderr
+
+
+def test_stdio_launch_writes_nothing_to_stdout(tmp_path: Path) -> None:
+    """Stdout carries only protocol messages, so startup writes nothing there.
+
+    With stdin closed the server starts, sees end of input and exits before
+    any handshake, so any byte on stdout came from startup code.
+    """
+    result = subprocess.run(
+        [sys.executable, "-m", "pixelforge_mcp.server"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        env=_child_env(),
+        cwd=tmp_path,
+        timeout=60,
+        check=False,
+    )
+    assert result.stdout == b""
+    assert f"Starting pixelforge-mcp v{VERSION}".encode() in result.stderr
+
+
+def _child_env() -> dict[str, str]:
+    """Environment for a server subprocess: no credentials, no update check."""
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in CREDENTIAL_VARS and not name.startswith("FASTMCP_")
+    }
+    env["FASTMCP_CHECK_FOR_UPDATES"] = "off"
+    return env
