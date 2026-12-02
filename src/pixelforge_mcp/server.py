@@ -2098,7 +2098,10 @@ def main() -> None:
         logging.getLogger().setLevel(config.server.log_level)
         logger.info(f"Starting {config.server.name} v{VERSION}")
         logger.info(f"Output directory: {config.storage.output_dir}")
-        mcp.run()
+        # The FastMCP banner is noise on stderr, and showing it also runs a
+        # PyPI version check that contacts pypi.org and suggests
+        # "pip install --upgrade fastmcp", which is wrong for pipx and uvx.
+        mcp.run(show_banner=False)
     except Exception as e:
         logger.error(f"Server startup failed: {e}", exc_info=True)
         raise

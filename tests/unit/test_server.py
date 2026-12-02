@@ -1397,3 +1397,17 @@ class TestToolCount:
         cost = await server_module.estimate_cost(operation="evaluate")
         assert cost["success"] is True
         assert [e["model"] for e in cost["estimates"]] == ["gemini-decision-1"]
+
+
+class TestMain:
+    """The console entry point."""
+
+    def test_main_disables_fastmcp_banner(self, tmp_path):
+        """main() turns off the banner, which also skips the PyPI update check."""
+        cfg = Config(storage=StorageConfig(output_dir=tmp_path / "out"))
+        with (
+            patch.object(server_module.mcp, "run") as run,
+            patch.object(server_module, "get_config", return_value=cfg),
+        ):
+            server_module.main()
+        run.assert_called_once_with(show_banner=False)
