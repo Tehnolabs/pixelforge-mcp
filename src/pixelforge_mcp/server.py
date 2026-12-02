@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastmcp import FastMCP
+from fastmcp.tools import ToolResult
 from pydantic import ValidationError
 
 from .config import VERSION, get_config
@@ -51,6 +52,9 @@ mcp = FastMCP(
     instructions=SERVER_INSTRUCTIONS,
     website_url=WEBSITE_URL,
     icons=SERVER_ICONS,
+    # Every tool reports its own failures through _fail(); anything that
+    # still escapes a handler is a bug, and its text stays in the logs.
+    mask_error_details=True,
 )
 
 
@@ -94,17 +98,47 @@ def generate_output_path(
     return output_dir / f"{prefix}_{timestamp}{ext}"
 
 
+def _fail(message: str, **extra: Any) -> ToolResult:
+    """Return a tool failure as an MCP error result (isError=true).
+
+    The structured content and the JSON text block both carry
+    ``{"success": False, "message": ..., **extra}``, the same payload the
+    tools returned before failures were flagged at the protocol level.
+    """
+    payload: Dict[str, Any] = {"success": False, "message": message, **extra}
+    return ToolResult(structured_content=payload, is_error=True)
+
+
+def _invalid(error: ValidationError) -> ToolResult:
+    """Return a validation failure as a short "Invalid input" error result.
+
+    Each problem reads ``field: message``; errors from model validators have
+    no field and read as the bare message. Documentation URLs and pydantic's
+    "Value error, " prefix are left out.
+    """
+    parts = []
+    for err in error.errors(include_url=False):
+        msg = err["msg"].removeprefix("Value error, ")
+        loc = ".".join(str(part) for part in err["loc"])
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    return _fail("Invalid input: " + "; ".join(parts))
+
+
 def format_image_result(
     result: GenerationResult,
     output_paths: list[Path],
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Format image generation/edit result for MCP response."""
     if not result.success:
-        return {
-            "success": False,
-            "message": result.error or "Operation failed",
-        }
+        return _fail(result.error or "Operation failed")
+    return _image_payload(result, output_paths)
 
+
+def _image_payload(
+    result: GenerationResult,
+    output_paths: list[Path],
+) -> Dict[str, Any]:
+    """Success payload for an image result: saved paths, details, warnings."""
     images = []
     for p in output_paths:
         if p.exists():
@@ -152,7 +186,7 @@ async def generate_image(
     thinking_level: Optional[str] = None,
     grounding: Optional[str] = None,
     reference_video: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Generate an image from a text prompt using Google Gemini.
 
     Args:
@@ -309,13 +343,9 @@ async def generate_image(
         successful_paths = [p for p, r in zip(paths, results) if r.success]
 
         if not succeeded:
-            return {
-                "success": False,
-                "message": "All image generations failed",
-                "errors": errors,
-            }
+            return _fail("All image generations failed", errors=errors)
 
-        response = format_image_result(succeeded[0], successful_paths)
+        response = _image_payload(succeeded[0], successful_paths)
         if errors and n > 1:
             response["partial_failure"] = True
             response["errors"] = errors
@@ -339,13 +369,10 @@ async def generate_image(
 
     except ValidationError as e:
         logger.error(f"Validation error: {e}")
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Unexpected error: {e}", exc_info=True)
-        return {
-            "success": False,
-            "message": f"Error generating image: {str(e)}",
-        }
+        return _fail(f"Error generating image: {str(e)}")
 
 
 @mcp.tool(icons=SERVER_ICONS)
@@ -359,7 +386,7 @@ async def edit_image(
     thinking_level: Optional[str] = None,
     grounding: Optional[str] = None,
     reference_video: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Edit an existing image using a text prompt.
 
     Args:
@@ -444,13 +471,10 @@ async def edit_image(
 
     except ValidationError as e:
         logger.error(f"Validation error: {e}")
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Unexpected error: {e}", exc_info=True)
-        return {
-            "success": False,
-            "message": f"Error editing image: {str(e)}",
-        }
+        return _fail(f"Error editing image: {str(e)}")
 
 
 @mcp.tool(icons=SERVER_ICONS)
@@ -458,7 +482,7 @@ async def remove_background(
     image_path: str,
     output_filename: Optional[str] = None,
     output_format: str = "png",
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Remove the background from an image.
 
     Uses AI to isolate the main subject and remove the background.
@@ -515,13 +539,10 @@ async def remove_background(
         return response
 
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Unexpected error: {e}", exc_info=True)
-        return {
-            "success": False,
-            "message": f"Error removing background: {str(e)}",
-        }
+        return _fail(f"Error removing background: {str(e)}")
 
 
 @mcp.tool(icons=SERVER_ICONS)
@@ -542,7 +563,7 @@ async def transform_image(
     text: Optional[str] = None,
     position: str = "bottom-right",
     opacity: float = 0.5,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Transform an image using Pillow operations.
 
     Args:
@@ -602,33 +623,21 @@ async def transform_image(
                 or inputs.width is None
                 or inputs.height is None
             ):
-                return {
-                    "success": False,
-                    "message": "crop requires x, y, width, height",
-                }
+                return _fail("crop requires x, y, width, height")
             img = transforms.crop(img, inputs.x, inputs.y, inputs.width, inputs.height)
         elif op == "resize":
             if inputs.width is None or inputs.height is None:
-                return {
-                    "success": False,
-                    "message": "resize requires width and height",
-                }
+                return _fail("resize requires width and height")
             img = transforms.resize(
                 img, inputs.width, inputs.height, inputs.maintain_aspect
             )
         elif op == "rotate":
             if inputs.degrees is None:
-                return {
-                    "success": False,
-                    "message": "rotate requires degrees",
-                }
+                return _fail("rotate requires degrees")
             img = transforms.rotate(img, inputs.degrees)
         elif op == "flip":
             if inputs.direction is None:
-                return {
-                    "success": False,
-                    "message": "flip requires direction",
-                }
+                return _fail("flip requires direction")
             img = transforms.flip(img, inputs.direction)
         elif op == "blur":
             img = transforms.blur(img, inputs.radius)
@@ -638,10 +647,7 @@ async def transform_image(
             img = transforms.grayscale(img)
         elif op == "watermark":
             if inputs.text is None:
-                return {
-                    "success": False,
-                    "message": "watermark requires text",
-                }
+                return _fail("watermark requires text")
             img = transforms.watermark(
                 img, inputs.text, inputs.position, inputs.opacity
             )
@@ -674,10 +680,10 @@ async def transform_image(
         }
 
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Transform error: {e}", exc_info=True)
-        return {"success": False, "message": f"Transform failed: {e}"}
+        return _fail(f"Transform failed: {e}")
 
 
 # ------------------------------------------------------------------
@@ -692,7 +698,7 @@ async def upscale_image(
     model: Optional[str] = None,
     output_filename: Optional[str] = None,
     output_format: str = "png",
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Upscale an image to a higher 1K/2K/4K size tier with a Gemini image model.
 
     The source is re-rendered at a higher size tier with an instruction to
@@ -752,13 +758,13 @@ async def upscale_image(
                 "warnings": data.get("warnings", []),
             }
         else:
-            return {"success": False, "message": result.error or "Upscaling failed"}
+            return _fail(result.error or "Upscaling failed")
 
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Upscale error: {e}", exc_info=True)
-        return {"success": False, "message": str(e)}
+        return _fail(str(e))
 
 
 @mcp.tool(icons=SERVER_ICONS)
@@ -771,7 +777,7 @@ async def advanced_edit(
     output_filename: Optional[str] = None,
     output_format: str = "png",
     thinking_level: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Edit an image with a specialized mode using a Gemini image model.
 
     Each mode wraps the prompt in an instruction tuned for that edit. An
@@ -841,13 +847,13 @@ async def advanced_edit(
                 "warnings": data.get("warnings", []),
             }
         else:
-            return {"success": False, "message": result.error or "Edit failed"}
+            return _fail(result.error or "Edit failed")
 
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Advanced edit error: {e}", exc_info=True)
-        return {"success": False, "message": str(e)}
+        return _fail(str(e))
 
 
 def generate_video_output_path(
@@ -875,7 +881,7 @@ async def generate_video(
     reference_images: Optional[List[str]] = None,
     gcs_uri: Optional[str] = None,
     model: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Generate a 3-15s MP4 video with native stereo audio via gemini-omni-1.2-flash.
 
     Supports text-to-video, image-to-video (first_frame_image), two-frame
@@ -965,16 +971,13 @@ async def generate_video(
             }
             return response
         else:
-            return {
-                "success": False,
-                "message": result.error or "Video generation failed",
-            }
+            return _fail(result.error or "Video generation failed")
 
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Video generation error: {e}", exc_info=True)
-        return {"success": False, "message": f"Error generating video: {str(e)}"}
+        return _fail(f"Error generating video: {str(e)}")
 
 
 @mcp.tool(icons=SERVER_ICONS)
@@ -989,7 +992,7 @@ async def edit_video(
     reference_images: Optional[List[str]] = None,
     gcs_uri: Optional[str] = None,
     model: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Edit, extend (3-10s up to 30s), or upscale a video via gemini-omni-1.2-flash.
 
     Args:
@@ -1065,16 +1068,13 @@ async def edit_video(
                 **data,
             }
         else:
-            return {
-                "success": False,
-                "message": result.error or "Video edit failed",
-            }
+            return _fail(result.error or "Video edit failed")
 
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Video edit error: {e}", exc_info=True)
-        return {"success": False, "message": f"Error editing video: {str(e)}"}
+        return _fail(f"Error editing video: {str(e)}")
 
 
 # ------------------------------------------------------------------
@@ -1089,7 +1089,7 @@ async def analyze_image(
     model: Optional[str] = None,
     use_grounding: bool = False,
     thinking_level: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Analyze an image and get a detailed description.
 
     Args:
@@ -1147,19 +1147,13 @@ async def analyze_image(
                 response["warnings"] = result.data["warnings"]
             return response
         else:
-            return {
-                "success": False,
-                "message": result.error or "Analysis failed",
-            }
+            return _fail(result.error or "Analysis failed")
 
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Unexpected error: {e}", exc_info=True)
-        return {
-            "success": False,
-            "message": f"Error analyzing image: {str(e)}",
-        }
+        return _fail(f"Error analyzing image: {str(e)}")
 
 
 @mcp.tool(icons=SERVER_ICONS)
@@ -1168,7 +1162,7 @@ async def extract_text(
     model: Optional[str] = None,
     use_grounding: bool = False,
     thinking_level: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Extract text from an image using OCR.
 
     Uses Gemini's vision capabilities for high-quality text extraction.
@@ -1221,19 +1215,13 @@ async def extract_text(
                 response["warnings"] = result.data["warnings"]
             return response
         else:
-            return {
-                "success": False,
-                "message": result.error or "Text extraction failed",
-            }
+            return _fail(result.error or "Text extraction failed")
 
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Unexpected error: {e}", exc_info=True)
-        return {
-            "success": False,
-            "message": f"Error extracting text: {str(e)}",
-        }
+        return _fail(f"Error extracting text: {str(e)}")
 
 
 @mcp.tool(icons=SERVER_ICONS)
@@ -1243,7 +1231,7 @@ async def detect_objects(
     model: Optional[str] = None,
     use_grounding: bool = False,
     thinking_level: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Detect objects in an image with bounding boxes.
 
     Uses Gemini's zero-shot object detection. Returns bounding box
@@ -1306,19 +1294,13 @@ async def detect_objects(
                 response["warnings"] = result.data["warnings"]
             return response
         else:
-            return {
-                "success": False,
-                "message": result.error or "Detection failed",
-            }
+            return _fail(result.error or "Detection failed")
 
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Unexpected error: {e}", exc_info=True)
-        return {
-            "success": False,
-            "message": f"Error detecting objects: {str(e)}",
-        }
+        return _fail(f"Error detecting objects: {str(e)}")
 
 
 @mcp.tool(icons=SERVER_ICONS)
@@ -1328,7 +1310,7 @@ async def compare_images(
     model: Optional[str] = None,
     use_grounding: bool = False,
     thinking_level: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Compare two or more images and analyze differences.
 
     Useful for A/B testing, design review, before/after comparison,
@@ -1399,19 +1381,13 @@ async def compare_images(
                 "image_count": len(inputs.image_paths),
             }
         else:
-            return {
-                "success": False,
-                "message": result.error or "Comparison failed",
-            }
+            return _fail(result.error or "Comparison failed")
 
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Unexpected error: {e}", exc_info=True)
-        return {
-            "success": False,
-            "message": f"Error comparing images: {str(e)}",
-        }
+        return _fail(f"Error comparing images: {str(e)}")
 
 
 @mcp.tool(icons=SERVER_ICONS)
@@ -1420,7 +1396,7 @@ async def evaluate_image(
     questions: Dict[str, Dict[str, Any]],
     context: Optional[str] = None,
     model: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Evaluate structured visual QA questions on 1-10 images via gemini-decision-1.
 
     Supports calibrated 'noul' (yes/no boolean), 'choice' (A/B/N categorical),
@@ -1472,19 +1448,13 @@ async def evaluate_image(
                 "image_count": result.data.get("image_count", len(inputs.image_paths)),
             }
         else:
-            return {
-                "success": False,
-                "message": result.error or "Image evaluation failed",
-            }
+            return _fail(result.error or "Image evaluation failed")
 
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Unexpected error: {e}", exc_info=True)
-        return {
-            "success": False,
-            "message": f"Error evaluating image: {str(e)}",
-        }
+        return _fail(f"Error evaluating image: {str(e)}")
 
 
 # ------------------------------------------------------------------
@@ -1498,7 +1468,7 @@ async def optimize_prompt(
     style: Optional[str] = None,
     model: Optional[str] = None,
     thinking_level: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Enhance a basic prompt for dramatically better image results.
 
     Uses AI to add details about lighting, composition, colors,
@@ -1557,25 +1527,19 @@ async def optimize_prompt(
                 response["warnings"] = result.data["warnings"]
             return response
         else:
-            return {
-                "success": False,
-                "message": (result.error or "Prompt optimization failed"),
-            }
+            return _fail(result.error or "Prompt optimization failed")
 
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Unexpected error: {e}", exc_info=True)
-        return {
-            "success": False,
-            "message": f"Error optimizing prompt: {str(e)}",
-        }
+        return _fail(f"Error optimizing prompt: {str(e)}")
 
 
 @mcp.tool(icons=SERVER_ICONS)
 async def list_templates(
     category: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """List available prompt templates for image generation.
 
     Args:
@@ -1604,17 +1568,17 @@ async def list_templates(
             "filter": inputs.category,
         }
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Template listing failed: {e}", exc_info=True)
-        return {"success": False, "message": str(e)}
+        return _fail(str(e))
 
 
 @mcp.tool(icons=SERVER_ICONS)
 async def apply_template(
     template_name: str,
     subject: str,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Apply a prompt template with a subject to generate a ready-to-use prompt.
 
     Args:
@@ -1654,16 +1618,15 @@ async def apply_template(
             }
         else:
             available = [t["name"] for t in library.list_templates()]
-            return {
-                "success": False,
-                "message": f"Template '{inputs.template_name}' not found",
-                "available_templates": available,
-            }
+            return _fail(
+                f"Template '{inputs.template_name}' not found",
+                available_templates=available,
+            )
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
         logger.error(f"Template application failed: {e}", exc_info=True)
-        return {"success": False, "message": str(e)}
+        return _fail(str(e))
 
 
 @mcp.tool(icons=SERVER_ICONS)
@@ -1671,7 +1634,7 @@ async def estimate_cost(
     operation: str,
     model: Optional[str] = None,
     number_of_images: int = 1,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Estimate the cost of an image operation.
 
     Shows pricing per model per operation to help with budgeting.
@@ -1705,18 +1668,12 @@ async def estimate_cost(
             # Single model estimate
             costs = COST_TABLE.get(inputs.model)
             if not costs:
-                return {
-                    "success": False,
-                    "message": f"Unknown model: {inputs.model}",
-                }
+                return _fail(f"Unknown model: {inputs.model}")
             if inputs.operation not in costs:
-                return {
-                    "success": False,
-                    "message": (
-                        f"Model {inputs.model} does not support "
-                        f"operation '{inputs.operation}'"
-                    ),
-                }
+                return _fail(
+                    f"Model {inputs.model} does not support "
+                    f"operation '{inputs.operation}'"
+                )
             unit_cost = costs[inputs.operation]
             total = unit_cost * inputs.number_of_images
             return {
@@ -1751,12 +1708,9 @@ async def estimate_cost(
             }
 
     except ValidationError as e:
-        return {"success": False, "message": f"Invalid input: {e}"}
+        return _invalid(e)
     except Exception as e:
-        return {
-            "success": False,
-            "message": f"Error estimating cost: {str(e)}",
-        }
+        return _fail(f"Error estimating cost: {str(e)}")
 
 
 # ------------------------------------------------------------------
@@ -1769,7 +1723,7 @@ async def list_history(
     limit: int = 20,
     offset: int = 0,
     tool_filter: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """List recent generation history.
 
     Args:
@@ -1782,10 +1736,15 @@ async def list_history(
     """
     from pixelforge_mcp.utils.history import get_history
 
-    history = get_history()
-
-    entries = history.list_entries(limit=limit, offset=offset, tool_filter=tool_filter)
-    total = history.count(tool_filter=tool_filter)
+    try:
+        history = get_history()
+        entries = history.list_entries(
+            limit=limit, offset=offset, tool_filter=tool_filter
+        )
+        total = history.count(tool_filter=tool_filter)
+    except Exception as e:
+        logger.error(f"History listing failed: {e}", exc_info=True)
+        return _fail(f"Error reading history: {e}")
 
     return {
         "success": True,
@@ -1800,7 +1759,7 @@ async def list_history(
 @mcp.tool(icons=SERVER_ICONS)
 async def get_generation_details(
     generation_id: str,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Get details of a specific generation by ID.
 
     Args:
@@ -1811,16 +1770,16 @@ async def get_generation_details(
     """
     from pixelforge_mcp.utils.history import get_history
 
-    history = get_history()
+    try:
+        entry = get_history().get_entry(generation_id)
+    except Exception as e:
+        logger.error(f"History lookup failed: {e}", exc_info=True)
+        return _fail(f"Error reading history: {e}")
 
-    entry = history.get_entry(generation_id)
     if entry:
         return {"success": True, **entry}
     else:
-        return {
-            "success": False,
-            "message": f"Generation '{generation_id}' not found",
-        }
+        return _fail(f"Generation '{generation_id}' not found")
 
 
 @mcp.tool(icons=SERVER_ICONS)
@@ -1830,7 +1789,7 @@ async def batch_generate(
     aspect_ratio: str = "1:1",
     output_format: str = "png",
     quality: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Dict[str, Any] | ToolResult:
     """Generate multiple images in parallel from a list of prompts.
 
     Args:
@@ -1844,9 +1803,9 @@ async def batch_generate(
         Dictionary with per-prompt results
     """
     if not prompts:
-        return {"success": False, "message": "No prompts provided"}
+        return _fail("No prompts provided")
     if len(prompts) > 10:
-        return {"success": False, "message": "Maximum 10 prompts per batch"}
+        return _fail("Maximum 10 prompts per batch")
 
     logger.info(f"Batch generating {len(prompts)} images")
 
@@ -1855,15 +1814,16 @@ async def batch_generate(
     resolved_image_size = None
     if quality:
         if quality.lower() not in QUALITY_PRESETS:
-            return {
-                "success": False,
-                "message": f"Invalid quality preset: {quality}",
-            }
+            return _fail(f"Invalid quality preset: {quality}")
         preset = QUALITY_PRESETS[quality.lower()]
         resolved_model = preset["model"]
         resolved_image_size = preset["image_size"]
 
-    client = get_api_client()
+    try:
+        client = get_api_client()
+    except Exception as e:
+        logger.error(f"Batch setup failed: {e}", exc_info=True)
+        return _fail(f"Error generating batch: {e}")
 
     async def _gen_one(i: int, prompt: str) -> Dict[str, Any]:
         path = generate_output_path(
@@ -1907,15 +1867,21 @@ async def batch_generate(
             processed.append(r)
 
     succeeded = sum(1 for r in processed if r.get("success"))
-
-    return {
-        "success": succeeded > 0,
-        "message": f"{succeeded}/{len(prompts)} images generated",
+    message = f"{succeeded}/{len(prompts)} images generated"
+    summary: Dict[str, Any] = {
         "results": processed,
         "total": len(prompts),
         "succeeded": succeeded,
         "failed": len(prompts) - succeeded,
     }
+
+    # A batch with at least one image is a partial success, not an error.
+    if succeeded == 0:
+        first_error = next((r["error"] for r in processed if r.get("error")), None)
+        if first_error:
+            message = f"{message}: {first_error}"
+        return _fail(message, **summary)
+    return {"success": True, "message": message, **summary}
 
 
 # ------------------------------------------------------------------
@@ -1924,7 +1890,7 @@ async def batch_generate(
 
 
 @mcp.tool(icons=SERVER_ICONS)
-async def list_available_models() -> Dict[str, Any]:
+async def list_available_models() -> Dict[str, Any] | ToolResult:
     """List all available image generation models with capabilities.
 
     Returns model details including speed, quality, resolution
@@ -1987,20 +1953,21 @@ async def list_available_models() -> Dict[str, Any]:
 
     except Exception as e:
         logger.error(f"Error listing models: {e}", exc_info=True)
-        return {
-            "success": False,
-            "message": f"Error listing models: {str(e)}",
-        }
+        return _fail(f"Error listing models: {str(e)}")
 
 
 @mcp.tool(icons=SERVER_ICONS)
-def get_server_info() -> Dict[str, Any]:
+def get_server_info() -> Dict[str, Any] | ToolResult:
     """Get MCP server configuration, capabilities, and available tools.
 
     Returns:
         Dictionary with server info and feature overview
     """
-    config = get_config()
+    try:
+        config = get_config()
+    except Exception as e:
+        logger.error(f"Configuration load failed: {e}", exc_info=True)
+        return _fail(f"Error loading configuration: {e}")
 
     return {
         "server": {

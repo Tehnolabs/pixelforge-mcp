@@ -16,9 +16,11 @@ Run with: pytest tests/integration -q -m integration
 import asyncio
 import os
 from pathlib import Path
+from typing import Any, Dict
 
 import pytest
 import pytest_asyncio
+from fastmcp.tools import ToolResult
 from PIL import Image
 
 from pixelforge_mcp.config import BACKEND_GEMINI_API, get_config
@@ -56,6 +58,15 @@ pytestmark = [
 ]
 
 
+def _payload(result: Dict[str, Any] | ToolResult) -> Dict[str, Any]:
+    """Tool payload: failures come back as an isError ToolResult."""
+    if isinstance(result, ToolResult):
+        assert result.is_error is True
+        assert result.structured_content is not None
+        return result.structured_content
+    return result
+
+
 async def _pause() -> None:
     await asyncio.sleep(PAUSE_SECONDS)
 
@@ -82,6 +93,7 @@ async def generated_image(output_dir: Path) -> Path:
         image_size="1K",
         aspect_ratio="1:1",
     )
+    result = _payload(result)
     assert result["success"] is True, result.get("message")
     assert len(result["images"]) == 1
     path = Path(result["images"][0]["path"])
@@ -94,7 +106,7 @@ async def generated_image(output_dir: Path) -> Path:
 
 
 def test_get_server_info() -> None:
-    result = get_server_info()
+    result = _payload(get_server_info())
     assert result["backend"]["name"] in {"vertex_ai", "gemini_api"}
     assert result["server"]["name"] == "pixelforge-mcp"
     assert "upscale_image" in result["tools"]["generation"]
@@ -103,6 +115,7 @@ def test_get_server_info() -> None:
 @pytest.mark.asyncio(loop_scope="module")
 async def test_list_available_models() -> None:
     result = await list_available_models()
+    result = _payload(result)
     assert result["success"] is True
     names = {model["name"] for model in result["models"]}
     assert LITE_MODEL in names
@@ -116,6 +129,7 @@ async def test_generate_image(generated_image: Path) -> None:
 @pytest.mark.asyncio(loop_scope="module")
 async def test_analyze_image(generated_image: Path) -> None:
     result = await analyze_image(image_path=str(generated_image))
+    result = _payload(result)
     assert result["success"] is True, result.get("message")
     assert isinstance(result["analysis"], str)
     assert result["analysis"].strip()
@@ -124,6 +138,7 @@ async def test_analyze_image(generated_image: Path) -> None:
 @pytest.mark.asyncio(loop_scope="module")
 async def test_extract_text(generated_image: Path) -> None:
     result = await extract_text(image_path=str(generated_image))
+    result = _payload(result)
     assert result["success"] is True, result.get("message")
     assert isinstance(result["text"], str)
     assert isinstance(result["blocks"], list)
@@ -137,6 +152,7 @@ async def test_edit_image(generated_image: Path) -> None:
         input_image_path=str(generated_image),
         model=LITE_MODEL,
     )
+    result = _payload(result)
     assert result["success"] is True, result.get("message")
     path = Path(result["images"][0]["path"])
     assert path != generated_image
@@ -148,6 +164,7 @@ async def test_edit_image(generated_image: Path) -> None:
 async def test_upscale_image(generated_image: Path) -> None:
     await _pause()
     result = await upscale_image(image_path=str(generated_image), upscale_factor="x2")
+    result = _payload(result)
     assert result["success"] is True, result.get("message")
     assert result["method"] == "generative"
     assert result["image_size"] == "2K"
@@ -168,6 +185,7 @@ async def test_advanced_edit_background_swap(generated_image: Path) -> None:
         edit_mode="background_swap",
         model=LITE_MODEL,
     )
+    result = _payload(result)
     assert result["success"] is True, result.get("message")
     assert result["edit_mode"] == "background_swap"
     assert result["method"] == "generative"
@@ -188,6 +206,7 @@ async def test_analyze_image_gemini_4(generated_image: Path) -> None:
         model="gemini-4-neon",
         thinking_level="low",
     )
+    result = _payload(result)
     assert result["success"] is True, result.get("message")
     assert result["analysis"].strip()
 
@@ -203,6 +222,7 @@ async def test_evaluate_image_decision_1(generated_image: Path) -> None:
             }
         },
     )
+    result = _payload(result)
     if get_config().backend == BACKEND_GEMINI_API:
         assert result["success"] is True, result.get("message")
         assert "has_circle" in result["answers"]
@@ -219,6 +239,7 @@ async def test_generate_video_omni() -> None:
         resolution="360p",
         duration_seconds=3,
     )
+    result = _payload(result)
     assert result["success"] is True, result.get("message")
     path = Path(result["video_path"])
     assert path.is_file()
