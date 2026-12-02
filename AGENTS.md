@@ -384,11 +384,14 @@ Test files mirror source structure:
 - `test_validation.py` — input validation rules (110+ tests)
 - `test_api_client.py` — API client behavior with mocked google-genai SDK
 - `test_config.py` — configuration loading
-- `test_server.py` — server handler tests (format_image_result, generate_output_path, estimate_cost)
+- `test_server.py` — server handler tests (format_image_result, generate_output_path, estimate_cost, `main()`)
+- `test_protocol.py` — protocol checks through `fastmcp.Client`, in memory and over a stdio subprocess
 - `test_transforms.py` — image transform operations
 - `test_dependencies.py` — dependency floors in `pyproject.toml` match `ci/constraints-min.txt` and the installed libraries
 
 pytest turns `FastMCPDeprecationWarning` into an error (`filterwarnings` in `pyproject.toml`), and CI runs the unit tests with `FASTMCP_MCP_CAMELCASE_COMPAT=false`. Use the snake_case protocol fields (`input_schema`, `is_error`, `structured_content`).
+
+`main()` calls `mcp.run(show_banner=False)`. The FastMCP banner would also run FastMCP's PyPI update check, which contacts pypi.org and advises `pip install --upgrade fastmcp`. Keep the banner off in code, not through `FASTMCP_*` variables in the plugin launchers, and never write to stdout before the handshake. The stdio test in `test_protocol.py` checks this.
 
 ### Dependencies
 

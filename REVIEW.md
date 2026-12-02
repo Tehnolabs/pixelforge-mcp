@@ -33,6 +33,7 @@ Verify model names and wire formats against `validation.py` and `api_client.py` 
 
 - **Secret redaction:** Never log, print, return, or commit raw API keys, bearer tokens, or service-account JSON payloads. Exceptions surfaced from SDK/network calls must pass through sanitization helpers before reaching MCP clients.
 - **Filesystem safety:** Validate user-supplied input/output paths, image/video file extensions, byte size limits, dimensions, and aspect ratios in `validation.py` or `transforms.py` before reading large blobs or calling external APIs.
+- **Startup:** `main()` must keep `mcp.run(show_banner=False)`. The FastMCP banner runs a PyPI update check at launch; the server contacts only Google, and only from tool calls. Nothing may be written to stdout outside the MCP protocol.
 - **GitHub Actions workflows:** Never interpolate untrusted PR titles, descriptions, branch names, or comment bodies directly into `run:` shell scripts; pass untrusted values through `env:` variables or structured JSON (`jq`).
 
 ## 4. Plugin Bundle & Version Synchronization
