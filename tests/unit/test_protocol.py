@@ -4,7 +4,9 @@ The checks run in memory and over a stdio subprocess.
 """
 
 import json
+import logging
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -77,29 +79,91 @@ async def test_get_server_info_matches_server_info(
         assert client.server_info.version == VERSION
 
 
-@pytest.mark.asyncio
-async def test_stdio_launch_prints_no_banner(tmp_path: Path) -> None:
-    """A stdio launch completes the handshake without the FastMCP banner.
+EXPECTED_TOOLS = 22
+LATEST_PROTOCOL = "2026-07-28"
+LEGACY_PROTOCOL = "2025-11-25"
 
-    The banner also triggers FastMCP's PyPI update check, so its absence
-    means startup makes no request to pypi.org. The update check is turned
-    off in the child as well, so a regression cannot reach the network.
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "protocol"), [("auto", LATEST_PROTOCOL), ("legacy", LEGACY_PROTOCOL)]
+)
+async def test_handshake_and_tool_list(mode: str, protocol: str) -> None:
+    """Both protocol eras negotiate and advertise every tool with an object schema."""
+    async with Client(mcp, mode=mode) as client:
+        assert client.protocol_version == protocol
+        assert client.server_info is not None
+        assert client.server_info.name == "pixelforge-mcp"
+        assert client.server_info.version == VERSION
+        tools = await client.list_tools()
+    names = [tool.name for tool in tools]
+    assert len(names) == EXPECTED_TOOLS
+    assert len(set(names)) == EXPECTED_TOOLS
+    for tool in tools:
+        assert tool.input_schema["type"] == "object", tool.name
+        assert isinstance(tool.input_schema.get("properties", {}), dict), tool.name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize(
+    ("tool", "arguments", "field"),
+    [
+        ("estimate_cost", {"operation": "generate", "number_of_images": "abc"}, None),
+        ("generate_image", {}, "prompt"),
+    ],
+    ids=["wrong-type", "missing-required"],
+)
+async def test_argument_validation_is_error(
+    mode: str, tool: str, arguments: dict[str, Any], field: str | None
+) -> None:
+    """FastMCP rejects bad arguments before the handler, as a plain-text error."""
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(tool, arguments, raise_on_error=False)
+    assert result.is_error is True
+    assert result.structured_content is None
+    assert isinstance(result.content[0], TextContent)
+    assert (field or "number_of_images") in result.content[0].text
+
+
+@pytest.mark.asyncio
+async def test_stdio_smoke(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The real server starts over stdio with no credentials and answers calls.
+
+    The child runs in tmp_path, so config lookups and outputs stay out of
+    the repository. It must not print the FastMCP banner, which would also
+    run FastMCP's PyPI update check; the update check is turned off in the
+    child as well, so a regression cannot reach the network. A non-JSON line
+    on stdout is logged by the stdio client as a parse failure, so a stray
+    print at import or startup fails the test.
     """
-    env = _child_env()
     stderr_log = tmp_path / "stderr.log"
     transport = StdioTransport(
         command=sys.executable,
         args=["-m", "pixelforge_mcp.server"],
-        env=env,
+        env=_child_env(),
         cwd=str(tmp_path),
         keep_alive=False,
         log_file=stderr_log,
     )
-    async with Client(transport) as client:
-        assert client.server_info is not None
-        assert client.server_info.version == VERSION
-        tools = await client.list_tools()
-        assert any(tool.name == "get_server_info" for tool in tools)
+    with caplog.at_level(logging.WARNING, logger="mcp.client.stdio"):
+        async with Client(transport) as client:
+            assert client.protocol_version == LATEST_PROTOCOL
+            assert client.server_info is not None
+            assert client.server_info.name == "pixelforge-mcp"
+            assert client.server_info.version == VERSION
+            tools = await client.list_tools()
+            assert len(tools) == EXPECTED_TOOLS
+            result = await client.call_tool(
+                "estimate_cost", {"operation": "generate"}, raise_on_error=False
+            )
+            assert result.is_error is False
+            assert result.structured_content is not None
+            assert result.structured_content["success"] is True
+
+    assert not [r for r in caplog.records if "Failed to parse" in r.getMessage()]
+    assert _server_children() == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["stderr.log"]
 
     stderr = stderr_log.read_text()
     assert f"Starting pixelforge-mcp v{VERSION}" in stderr
@@ -136,6 +200,20 @@ def _child_env() -> dict[str, str]:
     }
     env["FASTMCP_CHECK_FOR_UPDATES"] = "off"
     return env
+
+
+def _server_children() -> list[str]:
+    """Live child processes of this test run that are PixelForge servers."""
+    pgrep = shutil.which("pgrep")
+    if pgrep is None:
+        return []
+    found = subprocess.run(
+        [pgrep, "-P", str(os.getpid()), "-f", "pixelforge_mcp.server"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return found.stdout.split()
 
 
 # ------------------------------------------------------------------
