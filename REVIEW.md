@@ -10,6 +10,7 @@ This document defines repository-specific invariants and domain conventions for 
   3. `src/pixelforge_mcp/server.py` — `@mcp.tool()` registration (with `icons=SERVER_ICONS`), input validation, output path handling, history logging, and structured response formatting.
 - **Top-level imports:** Keep imports at module top level rather than inside functions unless breaking a documented circular import.
 - **Import-time side effects:** Importing `pixelforge_mcp.server` must not create output directories or mutate the filesystem before a tool or `get_config()` is invoked.
+- **Tool failures:** Every failure path returns `_fail(...)` or `_invalid(e)` from `server.py` (a `ToolResult` with `is_error=True` and the `{"success": False, "message": ...}` payload); flag any plain `{"success": False}` dict return. Partial successes (`generate_image` `partial_failure`, `batch_generate` with at least one image) stay `isError=false`. Handlers keep the `-> Dict[str, Any] | ToolResult` annotation, and `FastMCP(..., mask_error_details=True)` must stay, so setup errors with a user-facing hint must be caught and returned with `_fail` rather than raised.
 - **Instruction budget:** `SERVER_INSTRUCTIONS` in `src/pixelforge_mcp/instructions.py` must stay under `4,096` characters.
 
 ## 2. Google GenAI SDK (`google-genai` v3.6+) & Endpoint Conventions
