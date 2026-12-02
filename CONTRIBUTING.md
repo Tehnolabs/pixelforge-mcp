@@ -35,7 +35,7 @@ mypy src/
 ## Running Tests
 
 ```bash
-# Unit tests (no credentials needed)
+# Unit tests (no credentials needed; includes the MCP protocol and stdio smoke tests)
 pytest tests/unit/ -v
 
 # A specific test file
