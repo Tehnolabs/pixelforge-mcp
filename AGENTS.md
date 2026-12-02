@@ -152,7 +152,7 @@ JSON-configured clients take the same two keys in `env`. Verify with `get_server
 | `edit_image` | Modify existing images with text prompts |
 | `remove_background` | Remove image background |
 | `transform_image` | Crop, resize, rotate, flip, blur, sharpen, grayscale, watermark |
-| `batch_generate` | Generate up to 10 images in parallel |
+| `batch_generate` | Generate up to 10 images in parallel (validated by `BatchGenerateInput` before any call; each image logged to history) |
 | `upscale_image` | Generative upscale to the next 1K/2K/4K tier (re-render with a Gemini image model) |
 | `advanced_edit` | Inpainting, outpainting, background swap, style transfer, product shots (prompt-driven, optional mask guidance) |
 | `generate_video` | Generate 3-15s MP4 video + stereo audio via `gemini-omni-1.2-flash` |
@@ -316,7 +316,7 @@ Every tool change touches 3 files in order:
 
 Then add tests in `tests/unit/` covering the new validation rules and API client behavior.
 
-**Failures are MCP error results.** Annotate handlers `-> Dict[str, Any] | ToolResult` and return every failure through `_fail(message, **extra)` (or `_invalid(e)` for a pydantic `ValidationError`), never as a plain `{"success": False, ...}` dict. Both set `isError: true` and keep the `{"success": false, "message": ...}` payload in structured content and the text block. `_invalid` writes `Invalid input: <field>: <reason>` without pydantic's documentation URL. Wrong-type and missing arguments never reach the handler: FastMCP rejects them first with a plain-text error result and no payload. Partial successes (`generate_image` with `partial_failure`, `batch_generate` with at least one image) stay ordinary results. The server runs with `mask_error_details=True`, so an exception that escapes a handler reaches the client only as `Error calling tool '<name>'`: catch setup errors such as missing credentials inside the handler and return them with `_fail` so their hint survives. Direct handler calls in tests get a `ToolResult` back on failure; protocol tests call `call_tool(..., raise_on_error=False)` and assert `is_error` and `structured_content`.
+**Failures are MCP error results.** Annotate handlers `-> Dict[str, Any] | ToolResult` and return every failure through `_fail(message, **extra)` (or `_invalid(e)` for a pydantic `ValidationError`), never as a plain `{"success": False, ...}` dict. Both set `isError: true` and keep the `{"success": false, "message": ...}` payload in structured content and the text block. `_invalid` writes `Invalid input: <field>: <reason>` without pydantic's documentation URL, and a list item as `<field>[<i>]` (for example `prompts[1]`). Wrong-type and missing arguments never reach the handler: FastMCP rejects them first with a plain-text error result and no payload. Partial successes (`generate_image` with `partial_failure`, `batch_generate` with at least one image) stay ordinary results. The server runs with `mask_error_details=True`, so an exception that escapes a handler reaches the client only as `Error calling tool '<name>'`: catch setup errors such as missing credentials inside the handler and return them with `_fail` so their hint survives. Direct handler calls in tests get a `ToolResult` back on failure; protocol tests call `call_tool(..., raise_on_error=False)` and assert `is_error` and `structured_content`.
 
 ## Version Bumping
 
