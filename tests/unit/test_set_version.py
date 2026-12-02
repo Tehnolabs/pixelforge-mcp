@@ -4,6 +4,7 @@ import importlib.util
 import json
 import shutil
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -11,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "set_version.py"
 
 
-def load_module():  # type: ignore[no-untyped-def]
+def load_module() -> ModuleType:
     spec = importlib.util.spec_from_file_location("set_version", SCRIPT)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -39,7 +40,7 @@ def test_sets_every_location(repo_copy: Path) -> None:
     config_text = (repo_copy / "src/pixelforge_mcp/config.py").read_text(
         encoding="utf-8"
     )
-    assert 'Field(default="9.8.7"' in config_text
+    assert 'VERSION = "9.8.7"' in config_text
     for rel, keys in module.JSON_LOCATIONS:
         node = json.loads((repo_copy / rel).read_text(encoding="utf-8"))
         for key in keys:

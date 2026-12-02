@@ -12,6 +12,7 @@ import pytest
 
 from pixelforge_mcp import server as server_module
 from pixelforge_mcp.config import (
+    VERSION,
     Config,
     ImagenConfig,
     MaskedStr,
@@ -959,6 +960,20 @@ class TestGetServerInfo:
         assert "upscale_image" in generation
         assert "advanced_edit" in generation
         assert "features" not in info["vertex_ai"]
+
+    @patch("pixelforge_mcp.server.get_config")
+    def test_version_ignores_config_file_value(self, mock_config, tmp_path):
+        """A version in config.yaml never reaches get_server_info."""
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            f"storage:\n  output_dir: {tmp_path}\nserver:\n  version: '0.8.0'\n"
+        )
+        mock_config.return_value = Config.load(config_file)
+
+        info = server_module.get_server_info()
+
+        assert info["server"]["version"] == VERSION
+        assert server_module.mcp.version == VERSION
 
     @patch("pixelforge_mcp.server.get_config")
     def test_backend_block_for_vertex_ai(self, mock_config, tmp_path):
