@@ -2,7 +2,7 @@
 
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, TypedDict
+from typing import Annotated, Any, Dict, Iterable, List, Optional, TypedDict
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -98,6 +98,27 @@ FORMAT_EXTENSIONS = {
 # Person generation values are accepted for compatibility but are not
 # enforced by the Gemini API, which applies its own built-in restrictions.
 PERSON_GENERATION_OPTIONS = ["allow", "adults_only", "block"]
+
+# Safety presets accepted by generate_image. The api_client maps each
+# preset name to a Gemini harm-block threshold.
+SAFETY_SETTINGS = ["preset:strict", "preset:relaxed", "preset:none"]
+
+# List and count limits shared by the input models and the tool schemas.
+MAX_IMAGES_PER_CALL = 4
+MAX_REFERENCE_IMAGES = 14
+MAX_VIDEO_REFERENCE_IMAGES = 6
+MAX_THINKING_BUDGET = 24576
+MIN_COMPARE_IMAGES = 2
+MAX_COMPARE_IMAGES = 10
+MAX_EVALUATE_IMAGES = 10
+MAX_DECISION_QUESTIONS = 100
+MAX_BATCH_PROMPTS = 10
+MAX_COST_ESTIMATE_IMAGES = 100
+MAX_HISTORY_PAGE = 100
+MAX_TEMPERATURE = 2.0
+MIN_VIDEO_SECONDS = 3
+MAX_VIDEO_SECONDS = 15
+MAX_VIDEO_EXTEND_SECONDS = 10
 
 # Prompt optimization style presets
 PROMPT_STYLES = [
@@ -585,7 +606,7 @@ class GenerateImageInput(BaseModel):
         0.7,
         description="Creativity level (0.0-2.0). Higher = more creative",
         ge=0.0,
-        le=2.0,
+        le=MAX_TEMPERATURE,
     )
     model: Optional[str] = Field(
         None, description=f"Model to use (default: {DEFAULT_MODEL})"
@@ -598,7 +619,7 @@ class GenerateImageInput(BaseModel):
     )
     safety_setting: str = Field(
         "preset:strict",
-        description="Safety filter: preset:strict, preset:relaxed",
+        description=f"Safety filter: {', '.join(SAFETY_SETTINGS)}",
     )
     image_size: Optional[str] = Field(
         None,
@@ -610,7 +631,7 @@ class GenerateImageInput(BaseModel):
         1,
         description="Number of image variations to generate (1-4)",
         ge=1,
-        le=4,
+        le=MAX_IMAGES_PER_CALL,
     )
     output_format: str = Field(
         "png",
@@ -633,7 +654,7 @@ class GenerateImageInput(BaseModel):
         description="Thinking budget for extended reasoning (0-24576 tokens). "
         "Higher values = deeper reasoning. Mutually exclusive with thinking_level.",
         ge=0,
-        le=24576,
+        le=MAX_THINKING_BUDGET,
     )
     thinking_level: Optional[str] = Field(
         None,
@@ -689,6 +710,16 @@ class GenerateImageInput(BaseModel):
     def validate_output_format(cls, v: str) -> str:
         return _validate_output_format(v)
 
+    @field_validator("safety_setting")
+    @classmethod
+    def validate_safety_setting(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in SAFETY_SETTINGS:
+            raise ValueError(
+                f"Invalid safety setting. Must be one of: {', '.join(SAFETY_SETTINGS)}"
+            )
+        return v
+
     @field_validator("person_generation")
     @classmethod
     def validate_person_generation(cls, v: Optional[str]) -> Optional[str]:
@@ -707,8 +738,8 @@ class GenerateImageInput(BaseModel):
     def validate_reference_images(cls, v: Optional[List[str]]) -> Optional[List[str]]:
         if v is None:
             return v
-        if len(v) > 14:
-            raise ValueError("Maximum 14 reference images allowed")
+        if len(v) > MAX_REFERENCE_IMAGES:
+            raise ValueError(f"Maximum {MAX_REFERENCE_IMAGES} reference images allowed")
         if len(v) == 0:
             return None
         return [_validate_image_path(p) for p in v]
@@ -776,7 +807,7 @@ class EditImageInput(BaseModel):
         None, description="Custom filename for the edited image"
     )
     temperature: float = Field(
-        0.7, description="Creativity level (0.0-2.0)", ge=0.0, le=2.0
+        0.7, description="Creativity level (0.0-2.0)", ge=0.0, le=MAX_TEMPERATURE
     )
     model: Optional[str] = Field(
         None,
@@ -1035,10 +1066,12 @@ class CompareImagesInput(BaseModel):
     @field_validator("image_paths")
     @classmethod
     def validate_image_paths(cls, v: List[str]) -> List[str]:
-        if len(v) < 2:
-            raise ValueError("At least 2 images required for comparison")
-        if len(v) > 10:
-            raise ValueError("Maximum 10 images for comparison")
+        if len(v) < MIN_COMPARE_IMAGES:
+            raise ValueError(
+                f"At least {MIN_COMPARE_IMAGES} images required for comparison"
+            )
+        if len(v) > MAX_COMPARE_IMAGES:
+            raise ValueError(f"Maximum {MAX_COMPARE_IMAGES} images for comparison")
         return [_validate_image_path(p) for p in v]
 
     @field_validator("model")
@@ -1065,8 +1098,10 @@ def _validate_decision_questions(
     """Validate structured questions for gemini-decision-1."""
     if not questions:
         raise ValueError("At least 1 decision question is required")
-    if len(questions) > 100:
-        raise ValueError("Maximum 100 decision questions allowed per call")
+    if len(questions) > MAX_DECISION_QUESTIONS:
+        raise ValueError(
+            f"Maximum {MAX_DECISION_QUESTIONS} decision questions allowed per call"
+        )
 
     normalized: Dict[str, Dict[str, Any]] = {}
     for qid, raw_spec in questions.items():
@@ -1183,8 +1218,10 @@ class EvaluateImageInput(BaseModel):
     def validate_image_paths(cls, v: List[str]) -> List[str]:
         if len(v) < 1:
             raise ValueError("At least 1 image is required for evaluate_image")
-        if len(v) > 10:
-            raise ValueError("Maximum 10 images allowed for evaluate_image")
+        if len(v) > MAX_EVALUATE_IMAGES:
+            raise ValueError(
+                f"Maximum {MAX_EVALUATE_IMAGES} images allowed for evaluate_image"
+            )
         return [_validate_image_path(p) for p in v]
 
     @field_validator("questions")
@@ -1259,6 +1296,16 @@ TRANSFORM_OPERATIONS = [
     "watermark",
 ]
 
+# Flip directions and watermark anchors for transform_image.
+FLIP_DIRECTIONS = ["horizontal", "vertical"]
+WATERMARK_POSITIONS = [
+    "top-left",
+    "top-right",
+    "bottom-left",
+    "bottom-right",
+    "center",
+]
+
 
 class TransformImageInput(BaseModel):
     """Input validation for image transformations."""
@@ -1282,17 +1329,18 @@ class TransformImageInput(BaseModel):
     maintain_aspect: bool = Field(True, description="Resize: maintain aspect ratio")
     degrees: Optional[float] = Field(None, description="Rotate: degrees")
     direction: Optional[str] = Field(
-        None, description="Flip: 'horizontal' or 'vertical'"
+        None, description=f"Flip: {' or '.join(FLIP_DIRECTIONS)}"
     )
-    radius: float = Field(2.0, description="Blur: radius")
-    factor: float = Field(2.0, description="Sharpen: factor (>1 = sharper)")
+    radius: float = Field(2.0, description="Blur: radius", ge=0.0)
+    factor: float = Field(2.0, description="Sharpen: factor (>1 = sharper)", ge=0.0)
     text: Optional[str] = Field(None, description="Watermark: text to overlay")
     position: str = Field(
         "bottom-right",
-        description="Watermark position: top-left, top-right, "
-        "bottom-left, bottom-right, center",
+        description=f"Watermark position: {', '.join(WATERMARK_POSITIONS)}",
     )
-    opacity: float = Field(0.5, description="Watermark opacity (0.0-1.0)")
+    opacity: float = Field(
+        0.5, description="Watermark opacity (0.0-1.0)", ge=0.0, le=1.0
+    )
 
     @field_validator("image_path")
     @classmethod
@@ -1317,6 +1365,36 @@ class TransformImageInput(BaseModel):
             raise ValueError(
                 f"Invalid operation. "
                 f"Must be one of: {', '.join(TRANSFORM_OPERATIONS)}"
+            )
+        return v
+
+    @field_validator("direction")
+    @classmethod
+    def normalize_direction(cls, v: Optional[str]) -> Optional[str]:
+        return v.strip().lower() if v is not None else v
+
+    @model_validator(mode="after")
+    def validate_flip_direction(self) -> "TransformImageInput":
+        # Only flip reads direction; other operations ignore a stray value.
+        if (
+            self.operation == "flip"
+            and self.direction is not None
+            and self.direction not in FLIP_DIRECTIONS
+        ):
+            raise ValueError(
+                f"Invalid flip direction '{self.direction}'. "
+                f"Must be one of: {', '.join(FLIP_DIRECTIONS)}"
+            )
+        return self
+
+    @field_validator("position")
+    @classmethod
+    def validate_position(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in WATERMARK_POSITIONS:
+            raise ValueError(
+                "Invalid watermark position. "
+                f"Must be one of: {', '.join(WATERMARK_POSITIONS)}"
             )
         return v
 
@@ -1395,7 +1473,9 @@ class EstimateCostInput(BaseModel):
         None,
         description=f"Model to estimate cost for. Default: {DEFAULT_MODEL}",
     )
-    number_of_images: int = Field(1, description="Number of images", ge=1, le=100)
+    number_of_images: int = Field(
+        1, description="Number of images", ge=1, le=MAX_COST_ESTIMATE_IMAGES
+    )
 
     @field_validator("operation")
     @classmethod
@@ -1679,8 +1759,8 @@ class GenerateVideoInput(BaseModel):
     duration_seconds: int = Field(
         5,
         description="Clip duration in seconds (3-15, default: 5)",
-        ge=3,
-        le=15,
+        ge=MIN_VIDEO_SECONDS,
+        le=MAX_VIDEO_SECONDS,
     )
     first_frame_image: Optional[str] = Field(
         None,
@@ -1749,8 +1829,11 @@ class GenerateVideoInput(BaseModel):
             return None
         if len(v) == 0:
             return None
-        if len(v) > 6:
-            raise ValueError("Maximum 6 reference images allowed for video generation")
+        if len(v) > MAX_VIDEO_REFERENCE_IMAGES:
+            raise ValueError(
+                f"Maximum {MAX_VIDEO_REFERENCE_IMAGES} reference images allowed "
+                "for video generation"
+            )
         return [_validate_image_path(p) for p in v]
 
     @field_validator("gcs_uri")
@@ -1806,8 +1889,8 @@ class EditVideoInput(BaseModel):
         None,
         description="Extension length in seconds (3-10s for task='extend', "
         "up to 30s total clip duration)",
-        ge=3,
-        le=10,
+        ge=MIN_VIDEO_SECONDS,
+        le=MAX_VIDEO_EXTEND_SECONDS,
     )
     reference_images: Optional[List[str]] = Field(
         None,
@@ -1873,8 +1956,11 @@ class EditVideoInput(BaseModel):
     def validate_reference_images(cls, v: Optional[List[str]]) -> Optional[List[str]]:
         if v is None or len(v) == 0:
             return None
-        if len(v) > 6:
-            raise ValueError("Maximum 6 reference images allowed for video editing")
+        if len(v) > MAX_VIDEO_REFERENCE_IMAGES:
+            raise ValueError(
+                f"Maximum {MAX_VIDEO_REFERENCE_IMAGES} reference images allowed "
+                "for video editing"
+            )
         return [_validate_image_path(p) for p in v]
 
     @field_validator("gcs_uri")
@@ -1895,3 +1981,112 @@ class EditVideoInput(BaseModel):
     @classmethod
     def validate_model(cls, v: Optional[str]) -> Optional[str]:
         return _validate_generative_model(v)
+
+
+# ---------------------------------------------------------------------------
+# Tool parameter types
+# ---------------------------------------------------------------------------
+#
+# The tool signatures in server.py use these types so that the advertised
+# inputSchema carries the same allowed values and limits as the input models
+# above. Every enum and bound comes from a list or constant in this module.
+#
+# Closed sets use one_of(), which publishes an enum without making FastMCP
+# reject case variants ("PNG", "1k", "X2") that the input models normalise.
+# Optional stays outside Annotated, so the enum sits on the string branch of
+# anyOf and an explicit null stays valid.
+#
+# Limits that an input model or handler already checks use limits(), which
+# only advertises them: the tool's own check keeps answering with its usual
+# "Invalid input" payload. Only the list_history page bounds, which no input
+# model covers, are real constraints that FastMCP enforces before the handler.
+
+
+def one_of(values: Iterable[str]) -> Any:
+    """Advertise an enum without rejecting case variants the validator accepts."""
+    return Field(json_schema_extra={"enum": list(values)})
+
+
+def model_examples(values: Iterable[str]) -> Any:
+    """Advertise known model IDs while keeping the parameter a free-form string."""
+    return Field(examples=list(values))
+
+
+def limits(**keywords: int | float) -> Any:
+    """Advertise JSON Schema limits that the tool's own validation enforces.
+
+    Keys are JSON Schema keywords (minimum, maximum, minItems, maxItems,
+    minProperties, maxProperties).
+    """
+    return Field(json_schema_extra=dict(keywords))
+
+
+# Closed sets
+AspectRatioParam = Annotated[str, one_of(ASPECT_RATIOS)]
+OutputFormatParam = Annotated[str, one_of(OUTPUT_FORMATS)]
+ImageSizeParam = Optional[Annotated[str, one_of(IMAGE_SIZES)]]
+QualityParam = Optional[Annotated[str, one_of(QUALITY_PRESETS)]]
+SafetySettingParam = Annotated[str, one_of(SAFETY_SETTINGS)]
+PersonGenerationParam = Optional[Annotated[str, one_of(PERSON_GENERATION_OPTIONS)]]
+ThinkingLevelParam = Optional[Annotated[str, one_of(THINKING_LEVELS)]]
+ImageGroundingParam = Optional[Annotated[str, one_of(IMAGE_GROUNDING_MODES)]]
+TransformOperationParam = Annotated[str, one_of(TRANSFORM_OPERATIONS)]
+FlipDirectionParam = Optional[Annotated[str, one_of(FLIP_DIRECTIONS)]]
+WatermarkPositionParam = Annotated[str, one_of(WATERMARK_POSITIONS)]
+UpscaleFactorParam = Annotated[str, one_of(UPSCALE_FACTORS)]
+AdvancedEditModeParam = Annotated[str, one_of(ADVANCED_EDIT_MODES)]
+PromptStyleParam = Optional[Annotated[str, one_of(PROMPT_STYLES)]]
+CostOperationParam = Annotated[str, one_of(COST_OPERATIONS)]
+VideoAspectRatioParam = Annotated[str, one_of(VIDEO_ASPECT_RATIOS)]
+OptionalVideoAspectRatioParam = Optional[VideoAspectRatioParam]
+VideoResolutionParam = Annotated[str, one_of(VIDEO_RESOLUTIONS)]
+OptionalVideoResolutionParam = Optional[VideoResolutionParam]
+VideoEditTaskParam = Annotated[str, one_of(VIDEO_EDIT_TASKS)]
+
+# Free-form model IDs: deprecated aliases and retired IDs must still reach the
+# validators, which answer them with guidance instead of a schema error.
+ImageModelParam = Optional[Annotated[str, model_examples(IMAGE_MODELS)]]
+AnalysisModelParam = Optional[Annotated[str, model_examples(ANALYSIS_MODELS)]]
+DecisionModelParam = Optional[Annotated[str, model_examples(DECISION_MODELS)]]
+VideoModelParam = Optional[Annotated[str, model_examples(VIDEO_MODELS)]]
+# estimate_cost prices every model in COST_TABLE.
+CostModelParam = Optional[Annotated[str, model_examples(COST_TABLE)]]
+
+# Numeric bounds
+TemperatureParam = Annotated[float, limits(minimum=0.0, maximum=MAX_TEMPERATURE)]
+ImageCountParam = Annotated[int, limits(minimum=1, maximum=MAX_IMAGES_PER_CALL)]
+ThinkingBudgetParam = Optional[
+    Annotated[int, limits(minimum=0, maximum=MAX_THINKING_BUDGET)]
+]
+VideoDurationParam = Annotated[
+    int, limits(minimum=MIN_VIDEO_SECONDS, maximum=MAX_VIDEO_SECONDS)
+]
+VideoExtendDurationParam = Optional[
+    Annotated[int, limits(minimum=MIN_VIDEO_SECONDS, maximum=MAX_VIDEO_EXTEND_SECONDS)]
+]
+CostImageCountParam = Annotated[
+    int, limits(minimum=1, maximum=MAX_COST_ESTIMATE_IMAGES)
+]
+OpacityParam = Annotated[float, limits(minimum=0.0, maximum=1.0)]
+NonNegativeFloatParam = Annotated[float, limits(minimum=0.0)]
+HistoryLimitParam = Annotated[int, Field(ge=1, le=MAX_HISTORY_PAGE)]
+HistoryOffsetParam = Annotated[int, Field(ge=0)]
+
+# List and object bounds
+ReferenceImagesParam = Optional[
+    Annotated[List[str], limits(maxItems=MAX_REFERENCE_IMAGES)]
+]
+VideoReferenceImagesParam = Optional[
+    Annotated[List[str], limits(maxItems=MAX_VIDEO_REFERENCE_IMAGES)]
+]
+CompareImagePathsParam = Annotated[
+    List[str], limits(minItems=MIN_COMPARE_IMAGES, maxItems=MAX_COMPARE_IMAGES)
+]
+EvaluateImagePathsParam = Annotated[
+    List[str], limits(minItems=1, maxItems=MAX_EVALUATE_IMAGES)
+]
+DecisionQuestionsParam = Annotated[
+    Dict[str, Dict[str, Any]],
+    limits(minProperties=1, maxProperties=MAX_DECISION_QUESTIONS),
+]
+BatchPromptsParam = Annotated[List[str], limits(minItems=1, maxItems=MAX_BATCH_PROMPTS)]

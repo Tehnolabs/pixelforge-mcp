@@ -16,26 +16,70 @@ from .icons import SERVER_ICONS, WEBSITE_URL
 from .instructions import SERVER_INSTRUCTIONS
 from .utils.api_client import GenerationResult, ImagenAPIClient
 from .utils.validation import (
+    ASPECT_RATIOS,
     COST_TABLE,
     FORMAT_EXTENSIONS,
+    MAX_BATCH_PROMPTS,
     QUALITY_PRESETS,
     AdvancedEditInput,
+    AdvancedEditModeParam,
+    AnalysisModelParam,
     AnalyzeImageInput,
     ApplyTemplateInput,
+    AspectRatioParam,
+    BatchPromptsParam,
+    CompareImagePathsParam,
     CompareImagesInput,
+    CostImageCountParam,
+    CostModelParam,
+    CostOperationParam,
+    DecisionModelParam,
+    DecisionQuestionsParam,
     DetectObjectsInput,
     EditImageInput,
     EditVideoInput,
     EstimateCostInput,
     EvaluateImageInput,
+    EvaluateImagePathsParam,
     ExtractTextInput,
+    FlipDirectionParam,
     GenerateImageInput,
     GenerateVideoInput,
+    HistoryLimitParam,
+    HistoryOffsetParam,
+    ImageCountParam,
+    ImageGroundingParam,
+    ImageModelParam,
+    ImageSizeParam,
     ListTemplatesInput,
+    NonNegativeFloatParam,
+    OpacityParam,
     OptimizePromptInput,
+    OptionalVideoAspectRatioParam,
+    OptionalVideoResolutionParam,
+    OutputFormatParam,
+    PersonGenerationParam,
+    PromptStyleParam,
+    QualityParam,
+    ReferenceImagesParam,
     RemoveBackgroundInput,
+    SafetySettingParam,
+    TemperatureParam,
+    ThinkingBudgetParam,
+    ThinkingLevelParam,
     TransformImageInput,
+    TransformOperationParam,
+    UpscaleFactorParam,
     UpscaleImageInput,
+    VideoAspectRatioParam,
+    VideoDurationParam,
+    VideoEditTaskParam,
+    VideoExtendDurationParam,
+    VideoModelParam,
+    VideoReferenceImagesParam,
+    VideoResolutionParam,
+    WatermarkPositionParam,
+    _validate_output_format,
 )
 
 # Configure logging
@@ -206,22 +250,26 @@ def _image_payload(
 async def generate_image(
     prompt: str,
     output_filename: Optional[str] = None,
-    aspect_ratio: str = "1:1",
-    temperature: float = 0.7,
-    model: Optional[str] = None,
-    quality: Optional[str] = None,
-    safety_setting: str = "preset:strict",
-    image_size: Optional[str] = None,
-    number_of_images: int = 1,
-    output_format: str = "png",
-    person_generation: Optional[str] = None,
-    reference_images: Optional[List[str]] = None,
-    thinking_budget: Optional[int] = None,
-    thinking_level: Optional[str] = None,
-    grounding: Optional[str] = None,
+    aspect_ratio: AspectRatioParam = "1:1",
+    temperature: TemperatureParam = 0.7,
+    model: ImageModelParam = None,
+    quality: QualityParam = None,
+    safety_setting: SafetySettingParam = "preset:strict",
+    image_size: ImageSizeParam = None,
+    number_of_images: ImageCountParam = 1,
+    output_format: OutputFormatParam = "png",
+    person_generation: PersonGenerationParam = None,
+    reference_images: ReferenceImagesParam = None,
+    thinking_budget: ThinkingBudgetParam = None,
+    thinking_level: ThinkingLevelParam = None,
+    grounding: ImageGroundingParam = None,
     reference_video: Optional[str] = None,
 ) -> Dict[str, Any] | ToolResult:
     """Generate an image from a text prompt using Google Gemini.
+
+    Only prompt is required. Use quality="fast", "balanced" or "quality"
+    instead of choosing a model; add grounding="web_and_image" with
+    thinking_level="high" for prompts about current, real-world subjects.
 
     Args:
         prompt: Text description of the image to generate
@@ -238,7 +286,8 @@ async def generate_image(
         quality: Quality preset: "fast" (gemini-3.1-flash-lite-image),
             "balanced" (gemini-nano-banana-2.1), or "quality"
             (gemini-3-pro-image, 2K). Mutually exclusive with 'model'.
-        safety_setting: Safety filter (preset:strict, preset:relaxed)
+        safety_setting: Safety filter: "preset:strict" (default),
+            "preset:relaxed", or "preset:none"
         image_size: Resolution: "0.5K" (gemini-3.1-flash-image only),
             "1K" (default), "2K", or "4K". 2K/4K are not supported by
             gemini-3.1-flash-lite-image.
@@ -418,11 +467,11 @@ async def edit_image(
     prompt: str,
     input_image_path: str,
     output_filename: Optional[str] = None,
-    temperature: float = 0.7,
-    model: Optional[str] = None,
-    output_format: str = "png",
-    thinking_level: Optional[str] = None,
-    grounding: Optional[str] = None,
+    temperature: TemperatureParam = 0.7,
+    model: ImageModelParam = None,
+    output_format: OutputFormatParam = "png",
+    thinking_level: ThinkingLevelParam = None,
+    grounding: ImageGroundingParam = None,
     reference_video: Optional[str] = None,
 ) -> Dict[str, Any] | ToolResult:
     """Edit an existing image using a text prompt.
@@ -523,7 +572,7 @@ async def edit_image(
 async def remove_background(
     image_path: str,
     output_filename: Optional[str] = None,
-    output_format: str = "png",
+    output_format: OutputFormatParam = "png",
 ) -> Dict[str, Any] | ToolResult:
     """Remove the background from an image.
 
@@ -594,21 +643,21 @@ async def remove_background(
 )
 async def transform_image(
     image_path: str,
-    operation: str,
+    operation: TransformOperationParam,
     output_filename: Optional[str] = None,
-    output_format: str = "png",
+    output_format: OutputFormatParam = "png",
     x: Optional[int] = None,
     y: Optional[int] = None,
     width: Optional[int] = None,
     height: Optional[int] = None,
     maintain_aspect: bool = True,
     degrees: Optional[float] = None,
-    direction: Optional[str] = None,
-    radius: float = 2.0,
-    factor: float = 2.0,
+    direction: FlipDirectionParam = None,
+    radius: NonNegativeFloatParam = 2.0,
+    factor: NonNegativeFloatParam = 2.0,
     text: Optional[str] = None,
-    position: str = "bottom-right",
-    opacity: float = 0.5,
+    position: WatermarkPositionParam = "bottom-right",
+    opacity: OpacityParam = 0.5,
 ) -> Dict[str, Any] | ToolResult:
     """Transform an image using Pillow operations.
 
@@ -618,15 +667,19 @@ async def transform_image(
             grayscale, watermark
         output_filename: Custom output filename (optional)
         output_format: Output format (png, jpeg, webp)
-        x, y: Crop offset coordinates
-        width, height: Dimensions for crop/resize
+        x: Crop: left edge of the crop box in pixels (required for crop)
+        y: Crop: top edge of the crop box in pixels (required for crop)
+        width: Crop/resize: width in pixels (required for crop and resize)
+        height: Crop/resize: height in pixels (required for crop and resize)
         maintain_aspect: Keep aspect ratio when resizing (default: True)
         degrees: Rotation angle in degrees
-        direction: Flip direction ('horizontal' or 'vertical')
-        radius: Blur radius (default: 2.0)
-        factor: Sharpness factor (default: 2.0, >1 = sharper)
-        text: Watermark text
-        position: Watermark position (default: 'bottom-right')
+        direction: Flip direction ('horizontal' or 'vertical'), required
+            for flip
+        radius: Blur radius, 0 or more (default: 2.0)
+        factor: Sharpness factor, 0 or more (default: 2.0, >1 = sharper)
+        text: Watermark text, required for watermark
+        position: Watermark position: top-left, top-right, bottom-left,
+            bottom-right (default) or center
         opacity: Watermark opacity 0.0-1.0 (default: 0.5)
 
     Returns:
@@ -744,10 +797,10 @@ async def transform_image(
 )
 async def upscale_image(
     image_path: str,
-    upscale_factor: str = "x2",
-    model: Optional[str] = None,
+    upscale_factor: UpscaleFactorParam = "x2",
+    model: ImageModelParam = None,
     output_filename: Optional[str] = None,
-    output_format: str = "png",
+    output_format: OutputFormatParam = "png",
 ) -> Dict[str, Any] | ToolResult:
     """Upscale an image to a higher 1K/2K/4K size tier with a Gemini image model.
 
@@ -825,12 +878,12 @@ async def upscale_image(
 async def advanced_edit(
     image_path: str,
     prompt: str,
-    edit_mode: str,
+    edit_mode: AdvancedEditModeParam,
     mask_path: Optional[str] = None,
-    model: Optional[str] = None,
+    model: ImageModelParam = None,
     output_filename: Optional[str] = None,
-    output_format: str = "png",
-    thinking_level: Optional[str] = None,
+    output_format: OutputFormatParam = "png",
+    thinking_level: ThinkingLevelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Edit an image with a specialized mode using a Gemini image model.
 
@@ -931,14 +984,14 @@ def generate_video_output_path(
 async def generate_video(
     prompt: str,
     output_filename: Optional[str] = None,
-    aspect_ratio: str = "16:9",
-    resolution: str = "720p",
-    duration_seconds: int = 5,
+    aspect_ratio: VideoAspectRatioParam = "16:9",
+    resolution: VideoResolutionParam = "720p",
+    duration_seconds: VideoDurationParam = 5,
     first_frame_image: Optional[str] = None,
     last_frame_image: Optional[str] = None,
-    reference_images: Optional[List[str]] = None,
+    reference_images: VideoReferenceImagesParam = None,
     gcs_uri: Optional[str] = None,
-    model: Optional[str] = None,
+    model: VideoModelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Generate a 3-15s MP4 video with native stereo audio via gemini-omni-1.2-flash.
 
@@ -1046,14 +1099,14 @@ async def generate_video(
 async def edit_video(
     video_path: str,
     prompt: str,
-    task: str = "edit",
+    task: VideoEditTaskParam = "edit",
     output_filename: Optional[str] = None,
-    aspect_ratio: Optional[str] = None,
-    resolution: Optional[str] = None,
-    duration_seconds: Optional[int] = None,
-    reference_images: Optional[List[str]] = None,
+    aspect_ratio: OptionalVideoAspectRatioParam = None,
+    resolution: OptionalVideoResolutionParam = None,
+    duration_seconds: VideoExtendDurationParam = None,
+    reference_images: VideoReferenceImagesParam = None,
     gcs_uri: Optional[str] = None,
-    model: Optional[str] = None,
+    model: VideoModelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Edit, extend (3-10s up to 30s), or upscale a video via gemini-omni-1.2-flash.
 
@@ -1152,9 +1205,9 @@ async def edit_video(
 async def analyze_image(
     image_path: str,
     prompt: Optional[str] = None,
-    model: Optional[str] = None,
+    model: AnalysisModelParam = None,
     use_grounding: bool = False,
-    thinking_level: Optional[str] = None,
+    thinking_level: ThinkingLevelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Analyze an image and get a detailed description.
 
@@ -1229,9 +1282,9 @@ async def analyze_image(
 )
 async def extract_text(
     image_path: str,
-    model: Optional[str] = None,
+    model: AnalysisModelParam = None,
     use_grounding: bool = False,
-    thinking_level: Optional[str] = None,
+    thinking_level: ThinkingLevelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Extract text from an image using OCR.
 
@@ -1302,9 +1355,9 @@ async def extract_text(
 async def detect_objects(
     image_path: str,
     objects: Optional[str] = None,
-    model: Optional[str] = None,
+    model: AnalysisModelParam = None,
     use_grounding: bool = False,
-    thinking_level: Optional[str] = None,
+    thinking_level: ThinkingLevelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Detect objects in an image with bounding boxes.
 
@@ -1383,11 +1436,11 @@ async def detect_objects(
     tags={"billed", "analysis"},
 )
 async def compare_images(
-    image_paths: List[str],
+    image_paths: CompareImagePathsParam,
     prompt: Optional[str] = None,
-    model: Optional[str] = None,
+    model: AnalysisModelParam = None,
     use_grounding: bool = False,
-    thinking_level: Optional[str] = None,
+    thinking_level: ThinkingLevelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Compare two or more images and analyze differences.
 
@@ -1474,10 +1527,10 @@ async def compare_images(
     tags={"billed", "analysis"},
 )
 async def evaluate_image(
-    image_paths: List[str],
-    questions: Dict[str, Dict[str, Any]],
+    image_paths: EvaluateImagePathsParam,
+    questions: DecisionQuestionsParam,
     context: Optional[str] = None,
-    model: Optional[str] = None,
+    model: DecisionModelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Evaluate structured visual QA questions on 1-10 images via gemini-decision-1.
 
@@ -1551,9 +1604,9 @@ async def evaluate_image(
 )
 async def optimize_prompt(
     prompt: str,
-    style: Optional[str] = None,
-    model: Optional[str] = None,
-    thinking_level: Optional[str] = None,
+    style: PromptStyleParam = None,
+    model: AnalysisModelParam = None,
+    thinking_level: ThinkingLevelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Enhance a basic prompt for dramatically better image results.
 
@@ -1729,20 +1782,20 @@ async def apply_template(
     tags={"utility"},
 )
 async def estimate_cost(
-    operation: str,
-    model: Optional[str] = None,
-    number_of_images: int = 1,
+    operation: CostOperationParam,
+    model: CostModelParam = None,
+    number_of_images: CostImageCountParam = 1,
 ) -> Dict[str, Any] | ToolResult:
     """Estimate the cost of an image operation.
 
     Shows pricing per model per operation to help with budgeting.
 
     Args:
-        operation: "generate", "edit", or "analyze"
+        operation: "generate", "edit", "analyze", "evaluate", or "video"
         model: Model to estimate for (default: all models that
             support the operation). Image models price generate/edit
             per image at 1K; text models price analyze per call.
-        number_of_images: Number of images (default: 1)
+        number_of_images: Number of images or calls, 1-100 (default: 1)
 
     Returns:
         Dictionary with cost estimates
@@ -1822,15 +1875,15 @@ async def estimate_cost(
     tags={"history"},
 )
 async def list_history(
-    limit: int = 20,
-    offset: int = 0,
+    limit: HistoryLimitParam = 20,
+    offset: HistoryOffsetParam = 0,
     tool_filter: Optional[str] = None,
 ) -> Dict[str, Any] | ToolResult:
     """List recent generation history.
 
     Args:
-        limit: Maximum entries to return (default: 20)
-        offset: Skip this many entries (for pagination)
+        limit: Maximum entries to return, 1-100 (default: 20)
+        offset: Skip this many entries, 0 or more (for pagination)
         tool_filter: Filter by tool name (generate_image, edit_image, etc.)
 
     Returns:
@@ -1894,11 +1947,11 @@ async def get_generation_details(
     tags={"billed", "generation"},
 )
 async def batch_generate(
-    prompts: List[str],
-    model: Optional[str] = None,
-    aspect_ratio: str = "1:1",
-    output_format: str = "png",
-    quality: Optional[str] = None,
+    prompts: BatchPromptsParam,
+    model: ImageModelParam = None,
+    aspect_ratio: AspectRatioParam = "1:1",
+    output_format: OutputFormatParam = "png",
+    quality: QualityParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Generate multiple images in parallel from a list of prompts.
 
@@ -1914,8 +1967,17 @@ async def batch_generate(
     """
     if not prompts:
         return _fail("No prompts provided")
-    if len(prompts) > 10:
-        return _fail("Maximum 10 prompts per batch")
+    if len(prompts) > MAX_BATCH_PROMPTS:
+        return _fail(f"Maximum {MAX_BATCH_PROMPTS} prompts per batch")
+    if aspect_ratio not in ASPECT_RATIOS:
+        return _fail(
+            "Invalid input: aspect_ratio: Invalid aspect ratio. "
+            f"Must be one of: {', '.join(ASPECT_RATIOS)}"
+        )
+    try:
+        output_format = _validate_output_format(output_format)
+    except ValueError as e:
+        return _fail(f"Invalid input: output_format: {e}")
 
     logger.info(f"Batch generating {len(prompts)} images")
 

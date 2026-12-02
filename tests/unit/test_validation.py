@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from pixelforge_mcp.utils.api_client import SAFETY_PRESETS
 from pixelforge_mcp.utils.validation import (
     ADVANCED_EDIT_MODES,
     ANALYSIS_MODELS,
@@ -17,6 +18,7 @@ from pixelforge_mcp.utils.validation import (
     DEPRECATED_ANALYSIS_ALIASES,
     DEPRECATED_MODEL_ALIASES,
     DEPRECATED_VIDEO_ALIASES,
+    FLIP_DIRECTIONS,
     FORMAT_EXTENSIONS,
     IMAGE_MODELS,
     IMAGE_SIZE_PIXELS,
@@ -31,9 +33,11 @@ from pixelforge_mcp.utils.validation import (
     QUALITY_PRESETS,
     RETIRED_MODELS,
     RETIRED_VIDEO_MODELS,
+    SAFETY_SETTINGS,
     SDK_IMAGE_SIZE_VALUES,
     THINKING_LEVELS,
     VIDEO_MODELS,
+    WATERMARK_POSITIONS,
     AdvancedEditInput,
     AnalyzeImageInput,
     CompareImagesInput,
@@ -47,6 +51,7 @@ from pixelforge_mcp.utils.validation import (
     GenerateVideoInput,
     OptimizePromptInput,
     RemoveBackgroundInput,
+    TransformImageInput,
     UpscaleImageInput,
     check_model_image_size,
     check_model_thinking_level,
@@ -1747,3 +1752,89 @@ class TestOmniVideoValidation:
         )
         assert "veo-3.1-generate-preview" in RETIRED_VIDEO_MODELS
         assert EstimateCostInput(operation="video").operation == "video"
+
+
+class TestSafetySetting:
+    """safety_setting accepts the three presets and rejects anything else."""
+
+    def test_presets_match_api_client(self):
+        assert SAFETY_SETTINGS == [f"preset:{name}" for name in SAFETY_PRESETS]
+
+    @pytest.mark.parametrize("value", SAFETY_SETTINGS)
+    def test_every_preset_accepted(self, value):
+        assert GenerateImageInput(prompt="x", safety_setting=value).safety_setting == (
+            value
+        )
+
+    def test_case_is_normalised(self):
+        data = GenerateImageInput(prompt="x", safety_setting=" Preset:Relaxed ")
+        assert data.safety_setting == "preset:relaxed"
+
+    @pytest.mark.parametrize("value", ["strict", "preset:off", "block_none", ""])
+    def test_unknown_rejected(self, value):
+        with pytest.raises(ValidationError, match="Invalid safety setting"):
+            GenerateImageInput(prompt="x", safety_setting=value)
+
+
+class TestTransformImageInput:
+    """Closed sets and bounds on transform_image."""
+
+    @pytest.fixture
+    def image(self, tmp_path):
+        img = tmp_path / "in.png"
+        img.touch()
+        return str(img)
+
+    def test_defaults(self, image):
+        data = TransformImageInput(image_path=image, operation="blur")
+        assert data.position == "bottom-right"
+        assert data.opacity == 0.5
+        assert data.direction is None
+
+    @pytest.mark.parametrize("direction", FLIP_DIRECTIONS)
+    def test_flip_directions(self, image, direction):
+        data = TransformImageInput(
+            image_path=image, operation="flip", direction=direction.upper()
+        )
+        assert data.direction == direction
+
+    def test_unknown_direction_rejected(self, image):
+        with pytest.raises(ValidationError, match="Invalid flip direction"):
+            TransformImageInput(image_path=image, operation="flip", direction="up")
+
+    def test_unknown_direction_rejected_for_uppercase_flip(self, image):
+        with pytest.raises(ValidationError, match="Invalid flip direction"):
+            TransformImageInput(image_path=image, operation="FLIP", direction="up")
+
+    @pytest.mark.parametrize("operation", ["blur", "grayscale", "rotate"])
+    def test_stray_direction_ignored_outside_flip(self, image, operation):
+        """Only flip reads direction, so other operations accept any value."""
+        data = TransformImageInput(
+            image_path=image, operation=operation, direction="Diagonal"
+        )
+        assert data.direction == "diagonal"
+
+    @pytest.mark.parametrize("position", WATERMARK_POSITIONS)
+    def test_watermark_positions(self, image, position):
+        data = TransformImageInput(
+            image_path=image, operation="watermark", text="x", position=position
+        )
+        assert data.position == position
+
+    def test_unknown_position_rejected(self, image):
+        with pytest.raises(ValidationError, match="Invalid watermark position"):
+            TransformImageInput(
+                image_path=image, operation="watermark", text="x", position="middle"
+            )
+
+    @pytest.mark.parametrize("opacity", [-0.1, 1.5])
+    def test_opacity_out_of_range_rejected(self, image, opacity):
+        with pytest.raises(ValidationError):
+            TransformImageInput(
+                image_path=image, operation="watermark", text="x", opacity=opacity
+            )
+
+    @pytest.mark.parametrize("field", ["radius", "factor"])
+    def test_negative_radius_and_factor_rejected(self, image, field):
+        with pytest.raises(ValidationError):
+            TransformImageInput(image_path=image, operation="blur", **{field: -1.0})
