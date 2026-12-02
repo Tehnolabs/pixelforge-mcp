@@ -264,6 +264,17 @@ Every tool publishes MCP annotations (`readOnlyHint`, `destructiveHint`, `idempo
 
 **Tags.** Every tool that calls Google carries the `billed` tag, and each tool has one group tag: `generation`, `video`, `analysis`, `utility` or `history`. Code that embeds the server can hide all billed tools with `mcp.disable(tags={"billed"})`.
 
+## Parameter schemas
+
+The `inputSchema` of every tool is built from the lists and limits in `src/pixelforge_mcp/utils/validation.py`, so the advertised values and the runtime checks cannot drift apart.
+
+- **Closed sets** advertise an `enum` on the string (on the string branch of `anyOf` for optional parameters, so `null` stays valid). The tools keep accepting the letter-case variants their validators normalise, such as `"PNG"`, `"1k"`, `"BALANCED"` or `"X2"`; an unknown value is rejected with `Invalid input: <field>: <reason>`.
+- **Numeric, list and object limits** advertise `minimum`/`maximum`, `minItems`/`maxItems` or `minProperties`/`maxProperties`. The tool's own checks enforce them, so a value outside a limit gets the usual `Invalid input` error result with the `{"success": false, "message": ...}` payload. The exception is `list_history` `limit` and `offset`, which have no input model: the MCP framework rejects them before the tool runs, as a plain-text error result.
+- **`model`** is a free-form string on every tool, with the known IDs under `examples`. Deprecated aliases and retired IDs still reach the tool, which answers with the replacement model.
+- `list_templates.category` and `list_history.tool_filter` are free-form strings.
+
+Values rejected since the schemas were added: a `list_history` `limit` outside 1-100 or a negative `offset`; a `transform_image` watermark `position` outside the five anchors (it used to fall back to bottom-right), an `opacity` outside 0-1, a negative `radius` or `factor`, or a flip `direction` other than `horizontal` or `vertical` (other operations ignore `direction`); and a `generate_image` `safety_setting` other than `preset:strict`, `preset:relaxed` or `preset:none` (an unknown value used to send no safety settings at all); and a `batch_generate` `aspect_ratio` or `output_format` outside its list.
+
 ## Troubleshooting
 
 **"Command not found: pixelforge-mcp"**

@@ -114,7 +114,8 @@ A preset fixes the tier: `balanced` is always 1K and `quality` always 2K, whatev
 - "No image returned (finish_reason=...)" means the model answered with text or a filter
   stopped it. Start the prompt with "Create an image of" and remove ambiguous phrasing.
   "Content blocked by safety filter" on a harmless prompt: reword, then retry with
-  `safety_setting="preset:relaxed"`.
+  `safety_setting="preset:relaxed"` (the presets are `preset:strict`, the default,
+  `preset:relaxed` and `preset:none`; any other value is rejected).
 - `person_generation` is accepted but not enforced; the API applies its own rules on
   identifiable people.
 - Every call is billed, including the ones you discard. Iterate at 1K, then re-render the

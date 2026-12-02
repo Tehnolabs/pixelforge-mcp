@@ -66,10 +66,10 @@ Work down the list and stop at the first match.
 | `resize` | `width`, `height` | `maintain_aspect=True` (default) fits inside the box and only shrinks; `maintain_aspect=False` enlarges or stretches to the exact size |
 | `rotate` | `degrees` | Counter-clockwise; the canvas grows to fit, corners are filled |
 | `flip` | `direction` | `"horizontal"` or `"vertical"` |
-| `blur` | none | `radius`, default 2.0 |
-| `sharpen` | none | `factor`, default 2.0; above 1 sharpens |
+| `blur` | none | `radius` 0 or more, default 2.0 |
+| `sharpen` | none | `factor` 0 or more, default 2.0; above 1 sharpens |
 | `grayscale` | none | Returns RGB |
-| `watermark` | `text` | `position` is `top-left`, `top-right`, `bottom-left`, `bottom-right` or `center`; `opacity` 0.0 to 1.0; fixed 24 px white text |
+| `watermark` | `text` | `position` is `top-left`, `top-right`, `bottom-left`, `bottom-right` or `center`; any other `position` is rejected; `opacity` 0.0 to 1.0; fixed 24 px white text |
 
 For an exact target canvas, `crop` to the ratio first, then `resize` with
 `maintain_aspect=False` and both dimensions computed from that ratio.
