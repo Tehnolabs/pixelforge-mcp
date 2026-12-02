@@ -312,6 +312,8 @@ Every tool change touches 3 files in order:
 
 Then add tests in `tests/unit/` covering the new validation rules and API client behavior.
 
+**Failures are MCP error results.** Annotate handlers `-> Dict[str, Any] | ToolResult` and return every failure through `_fail(message, **extra)` (or `_invalid(e)` for a pydantic `ValidationError`), never as a plain `{"success": False, ...}` dict. Both set `isError: true` and keep the `{"success": false, "message": ...}` payload in structured content and the text block. `_invalid` writes `Invalid input: <field>: <reason>` without pydantic's documentation URL. Wrong-type and missing arguments never reach the handler: FastMCP rejects them first with a plain-text error result and no payload. Partial successes (`generate_image` with `partial_failure`, `batch_generate` with at least one image) stay ordinary results. The server runs with `mask_error_details=True`, so an exception that escapes a handler reaches the client only as `Error calling tool '<name>'`: catch setup errors such as missing credentials inside the handler and return them with `_fail` so their hint survives. Direct handler calls in tests get a `ToolResult` back on failure; protocol tests call `call_tool(..., raise_on_error=False)` and assert `is_error` and `structured_content`.
+
 ## Version Bumping
 
 The version is recorded in the package metadata, the `VERSION` constant in `src/pixelforge_mcp/config.py` and the plugin manifests. `VERSION` is the only copy in the source: serverInfo, `get_server_info` and the startup log read it, and a `server.version` key in a config file is ignored with a warning. Set it everywhere with one command; `tests/unit/test_set_version.py` and `tests/unit/test_plugin_manifests.py` fail when any copy drifts:
@@ -385,7 +387,7 @@ Test files mirror source structure:
 - `test_api_client.py` — API client behavior with mocked google-genai SDK
 - `test_config.py` — configuration loading
 - `test_server.py` — server handler tests (format_image_result, generate_output_path, estimate_cost, `main()`)
-- `test_protocol.py` — protocol checks through `fastmcp.Client`, in memory and over a stdio subprocess
+- `test_protocol.py` — protocol checks through `fastmcp.Client`, in memory and over a stdio subprocess, including `isError` results for failures in both `auto` and `legacy` modes
 - `test_transforms.py` — image transform operations
 - `test_dependencies.py` — dependency floors in `pyproject.toml` match `ci/constraints-min.txt` and the installed libraries
 

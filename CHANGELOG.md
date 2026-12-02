@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Tool failures are MCP error results: every failure path in all 22 tools returns `isError: true`, with the unchanged `{"success": false, "message": ...}` payload in both structured content and the text block (extra fields such as `errors`, `results` and `available_templates` are kept). Partial successes stay ordinary results: `generate_image` with `partial_failure`, and `batch_generate` when at least one image succeeds. A `batch_generate` run where every image fails is now an error result whose message includes the first error
+- Tool input validation failures read `Invalid input: <field>: <reason>`, without pydantic's documentation URL or its `Value error, ` prefix. Wrong-type and missing arguments are still rejected by the MCP framework before the tool runs, as plain-text error results without the payload
+- `list_history`, `get_generation_details`, `batch_generate` and `get_server_info` now catch their own errors, so missing credentials and unreadable history or config files come back as error results with their message. The server runs with `mask_error_details=True`: an exception that still escapes a tool reaches the client as `Error calling tool '<name>'`, with details only in the stderr log
+- Tools no longer advertise the generic `{"type": "object", "additionalProperties": true}` output schema, which carried no field information
+
 - Startup no longer prints the FastMCP banner or runs FastMCP's update check: `main()` calls `mcp.run(show_banner=False)`, so a launch makes no request to pypi.org and no longer suggests `pip install --upgrade fastmcp`. The `Starting pixelforge-mcp v<version>` log line on stderr stays
 - The version is set once, as `VERSION` in `src/pixelforge_mcp/config.py`. serverInfo, `get_server_info` and the startup log all report it. A `server.version` key in a config file is ignored with a warning, `Config.save` no longer writes it, and `config/config.example.yaml` and `docs/configuration.md` no longer carry a version line. `scripts/set_version.py` rewrites the constant
 - Declare `mcp>=2.3.0,<3.0.0` as a direct dependency (`icons.py` imports `mcp.types`) and raise the pydantic floor to `pydantic>=2.12.5,<3.0.0`, the minimum that fastmcp 4.2.6, mcp 2.3.0 and google-genai 3.6.1 require

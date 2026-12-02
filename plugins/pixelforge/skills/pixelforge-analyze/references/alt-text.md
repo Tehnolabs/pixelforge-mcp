@@ -44,7 +44,7 @@ For a complex image, call `analyze_image` with `model="gemini-3.8-flash"` and as
 2. Assign a role from the table in section 1 using the code context. Decorative images get `alt=""` without a tool call.
 3. Before calling, gate the spend: `estimate_cost(operation="analyze", number_of_images=N)` and confirm with the user when N is large. `number_of_images` accepts 1 to 100; for a larger audit call `estimate_cost(operation="analyze", number_of_images=1)` and multiply `unit_cost_usd` by the image count yourself.
 4. For each remaining image, convert to PNG, JPEG or WebP if needed, then call `analyze_image` (or `extract_text` for images of text). Run the calls one after another or in small parallel groups; a burst of parallel calls on a fresh project trips rate limits.
-5. Write one CSV row per image with these columns: `path`, `used_in`, `role`, `current_alt`, `proposed_alt`, `chars`, `needs_check`, `notes`. Set `needs_check` to `yes` whenever the proposed alt contains `[CHECK]`, exceeds 125 characters, or the tool returned `success: false`.
+5. Write one CSV row per image with these columns: `path`, `used_in`, `role`, `current_alt`, `proposed_alt`, `chars`, `needs_check`, `notes`. Set `needs_check` to `yes` whenever the proposed alt contains `[CHECK]`, exceeds 125 characters, or the tool returned an error result (`success: false`).
 6. Hand the CSV to a human before committing any alt attribute; the model's description is a draft, not a decision.
 
 ## 5. Quick checks on the result
