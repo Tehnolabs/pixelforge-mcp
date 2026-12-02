@@ -38,7 +38,8 @@ from pixelforge_mcp.utils.validation import (
     IMAGE_MODELS,
 )
 
-# In FastMCP 3.x, @mcp.tool() returns the original function directly.
+# @mcp.tool() returns the decorated function unchanged, so tests can await
+# handlers directly. Protocol-level checks live in test_protocol.py.
 estimate_cost_fn = _estimate_cost_tool
 generate_image_fn = _generate_image_tool
 
