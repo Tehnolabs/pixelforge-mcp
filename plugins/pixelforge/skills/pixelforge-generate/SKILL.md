@@ -47,8 +47,9 @@ for diagrams and slide visuals `pixelforge-diagrams`; for a recurring character 
 6. **Generate.** Call `generate_image` with `prompt`, the preset or model, `aspect_ratio`
    and an `output_filename` that names the asset (`hero-dark.png`; no directories). The
    result's `images[].path` is absolute and lands under the server's output directory
-   (default `./generated_images` relative to where the server was started); move the
-   file to where the asset belongs. Read `warnings` in the result.
+   (`PIXELFORGE_OUTPUT_DIR`, else `generated_images` under where the server started);
+   move the file to where the asset belongs. A taken name fails before billing unless
+   `overwrite=true`. Read `warnings` in the result.
    Use `number_of_images` (1-4) for variations of one prompt.
 7. **Verify before showing.** Call `analyze_image` with
    `prompt="Does this image match the brief: <brief>? List every mismatch."`. If the image

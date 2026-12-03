@@ -77,6 +77,7 @@ Other clients take the same `command`, `args` and `env` block. Config locations 
 
 - `backend.name`, `backend.project_id`, `backend.location`: the active backend and, on Vertex AI, the project and location in use. `gemini_api` is also the answer when no credential is configured at all.
 - `vertex_ai.enabled` is true when `GOOGLE_CLOUD_PROJECT` is set; `vertex_ai.active` is true only when that backend is the one serving requests.
-- `storage.output_directory`: where generated files land; defaults to `./generated_images` under the server's working directory.
+- `storage.output_directory`: the absolute folder where generated files land. `PIXELFORGE_OUTPUT_DIR` sets it; otherwise it is `generated_images` under the server's working directory.
+- `storage.allowed_input_dirs`: folders input images and videos must come from, set by `PIXELFORGE_ALLOWED_INPUT_DIRS`. The output directory is always readable, so results can be edited or analyzed in a follow-up call. Empty means any readable file.
 - `server.version`: the running server version. With the `@latest` launcher it is the newest release at the last cold start.
 - The API key itself is never included.

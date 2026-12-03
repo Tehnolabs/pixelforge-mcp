@@ -8,7 +8,9 @@
       "env": {
         "GOOGLE_API_KEY": "${GOOGLE_API_KEY:-${user_config.google_api_key}}",
         "GOOGLE_CLOUD_PROJECT": "${GOOGLE_CLOUD_PROJECT:-${user_config.google_cloud_project}}",
-        "GOOGLE_APPLICATION_CREDENTIALS": "${GOOGLE_APPLICATION_CREDENTIALS:-${user_config.google_application_credentials}}"
+        "GOOGLE_APPLICATION_CREDENTIALS": "${GOOGLE_APPLICATION_CREDENTIALS:-${user_config.google_application_credentials}}",
+        "PIXELFORGE_OUTPUT_DIR": "${PIXELFORGE_OUTPUT_DIR:-${user_config.output_dir}}",
+        "PIXELFORGE_ALLOWED_INPUT_DIRS": "${PIXELFORGE_ALLOWED_INPUT_DIRS:-${user_config.allowed_input_dirs}}"
       }
     }
   }

@@ -66,7 +66,8 @@ The server retries 408, 429 and 5xx responses five times with backoff before rep
 - Never echo a key or print the service-account file. To check presence, run `test -n "$GOOGLE_API_KEY" && echo set`. Keep the key file outside the repository and gitignored, with only `roles/aiplatform.user`.
 - `GOOGLE_APPLICATION_CREDENTIALS` must be an absolute path in JSON configs and plugin forms; `~` is not expanded there. An empty or unexpanded value is dropped so other Application Default Credentials sources still work.
 - `uvx pixelforge-mcp@latest` resolves the newest release on every cold start, so a fresh session after a release downloads the package; give the first connection time before diagnosing credentials.
-- Environment variables override `config/config.yaml`, which the server looks for relative to its own working directory.
-- "Missing" images are in `storage.output_directory`, which defaults to `./generated_images` under the server's working directory, not necessarily the user's project.
+- Environment variables override `config/config.yaml`, which the server looks for relative to its own working directory; `PIXELFORGE_CONFIG` points at another file.
+- "Missing" images are in `storage.output_directory`, always an absolute path. It defaults to `generated_images` under the server's working directory, not necessarily the user's project; set `PIXELFORGE_OUTPUT_DIR` (plugin setting "Output directory") to choose it.
+- "outside PIXELFORGE_ALLOWED_INPUT_DIRS" means the optional input allowlist is set (`storage.allowed_input_dirs`); move the file into one of those folders or the output directory (always readable), or extend the list.
 - Both backends run every tool; nothing extra needs installing for Vertex AI.
 - Plugin tool names carry a plugin prefix, so permission rules or hooks written for a standalone install stop matching after switching to the plugin.

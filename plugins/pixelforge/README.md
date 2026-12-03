@@ -22,7 +22,7 @@ codex plugin marketplace add Tehnolabs/pixelforge-mcp
 codex plugin add pixelforge@pixelforge
 ```
 
-Codex forwards only the credential variables listed in the plugin, so export them in the shell before you launch Codex, then start a new session:
+Codex forwards only the variables listed in the plugin (credentials and the two file access settings), so export them in the shell before you launch Codex, then start a new session:
 
 ```bash
 export GOOGLE_API_KEY="your-key"
@@ -44,6 +44,17 @@ Any one of these works. An API key takes precedence over a service account unles
 | `GOOGLE_APPLICATION_CREDENTIALS` | Path to a service account JSON key with the Vertex AI User role |
 
 The full service-account walkthrough is in the [repository README](https://github.com/Tehnolabs/pixelforge-mcp#use-a-service-account-instead-of-an-api-key). Ask the agent for `get_server_info` to confirm which backend is active.
+
+## File access
+
+Two optional settings, passed through in every host the same way as the credentials (Claude Code plugin settings, the Cursor configuration form, or exported in the shell for Codex):
+
+| Variable | Purpose |
+|----------|---------|
+| `PIXELFORGE_OUTPUT_DIR` | Absolute folder for generated files. Default: `generated_images` under the folder the server starts in |
+| `PIXELFORGE_ALLOWED_INPUT_DIRS` | Folders input images and videos must come from (`:`-separated, `;` on Windows); the output directory is always readable. Default: any readable file |
+
+A tool given an `output_filename` that already exists fails unless the call passes `overwrite=true`. See [File access](https://github.com/Tehnolabs/pixelforge-mcp/blob/main/docs/configuration.md#file-access).
 
 ## Skills
 

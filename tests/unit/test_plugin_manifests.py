@@ -33,6 +33,9 @@ CREDENTIAL_VARS = {
     "GOOGLE_CLOUD_PROJECT",
     "GOOGLE_APPLICATION_CREDENTIALS",
 }
+# Server-side file access settings, optional in every host.
+FILE_ACCESS_VARS = {"PIXELFORGE_OUTPUT_DIR", "PIXELFORGE_ALLOWED_INPUT_DIRS"}
+PASSTHROUGH_VARS = CREDENTIAL_VARS | FILE_ACCESS_VARS
 SPEC_FRONTMATTER = {"name", "description", "license", "compatibility", "metadata"}
 ALLOWED_FRONTMATTER = SPEC_FRONTMATTER | {"allowed-tools"}
 CLAUDE_TOOL_PREFIX = "mcp__plugin_pixelforge_pixelforge__"
@@ -135,7 +138,7 @@ def test_claude_env_placeholders_are_declared(
 ) -> None:
     env = mcp_files["claude"]["mcpServers"]["pixelforge"]["env"]
     user_config = manifests["claude"]["userConfig"]
-    assert set(env) == CREDENTIAL_VARS
+    assert set(env) == PASSTHROUGH_VARS
     for name, value in env.items():
         # Shell export first, then the plugin setting, else empty. The
         # config-first nesting makes Claude Code drop the server (probed
@@ -147,6 +150,9 @@ def test_claude_env_placeholders_are_declared(
     key = user_config["google_api_key"]
     assert key["sensitive"] is True and key["required"] is False
     assert user_config["google_application_credentials"]["type"] == "file"
+    assert user_config["output_dir"]["type"] == "directory"
+    for name in ("output_dir", "allowed_input_dirs"):
+        assert user_config[name]["required"] is False, name
 
 
 def test_codex_forwards_credentials_through_env_vars(
@@ -154,7 +160,7 @@ def test_codex_forwards_credentials_through_env_vars(
 ) -> None:
     server = mcp_files["codex"]["mcpServers"]["pixelforge"]
     assert "env" not in server, "a static env block would hold committed secrets"
-    assert CREDENTIAL_VARS <= set(server["env_vars"])
+    assert PASSTHROUGH_VARS <= set(server["env_vars"])
     assert server["startup_timeout_sec"] >= 60, "a cold uvx resolve needs headroom"
 
 
@@ -165,7 +171,7 @@ def test_cursor_env_placeholders_are_declared_variables(
     assert server["type"] == "stdio"
     variables = manifests["cursor"]["variables"]
     assert variables["type"] == "object"
-    assert set(server["env"]) == CREDENTIAL_VARS
+    assert set(server["env"]) == PASSTHROUGH_VARS
     for name, value in server["env"].items():
         assert value == f"${{{name}}}", f"not a plugin variable placeholder: {value}"
         assert name in variables["properties"]
