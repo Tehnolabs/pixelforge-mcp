@@ -94,14 +94,12 @@ class TestGenerationResult:
             success=True,
             output="Image generated successfully",
             error=None,
-            images=[Mock(spec=Image.Image)],
             image_paths=["/test.png"],
             data={"model": "gemini-2.5-flash-image"},
         )
         assert result.success is True
         assert result.output == "Image generated successfully"
         assert result.error is None
-        assert len(result.images) == 1
         assert result.image_paths == ["/test.png"]
 
     def test_create_failed_result(self):
@@ -109,7 +107,6 @@ class TestGenerationResult:
         result = GenerationResult(success=False, output="", error="API key invalid")
         assert result.success is False
         assert result.error == "API key invalid"
-        assert result.images is None
         assert result.image_paths is None
 
 
@@ -167,7 +164,6 @@ class TestImagenAPIClient:
         )
 
         assert result.success is True
-        assert len(result.images) == 1
         assert result.image_paths == [str(output_path)]
         assert result.data["model"] == "gemini-2.5-flash-image"
         assert result.data["aspect_ratio"] == "16:9"
@@ -237,8 +233,6 @@ class TestImagenAPIClient:
         )
 
         assert result.success is True
-        assert result.images is not None
-        assert len(result.images) == 1
         assert result.image_paths == [str(output_path)]
         assert output_path.exists()
 
@@ -1167,7 +1161,6 @@ class TestRemoveBackground:
 
         assert result.success is True
         assert "Background removed" in result.output
-        assert result.images is not None
         assert result.image_paths == [str(output_path)]
         assert result.data["image_path"] == str(output_path)
         assert output_path.exists()
