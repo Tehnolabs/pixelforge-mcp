@@ -1,5 +1,6 @@
 """Unit tests for MCP server handlers."""
 
+import asyncio
 import os
 
 os.environ.setdefault("GOOGLE_API_KEY", "test-placeholder-key")
@@ -1508,6 +1509,82 @@ class TestBatchGenerateHandler:
         assert Path(returned).is_absolute()
         entries = history.list_entries(limit=10)
         assert [e["output_paths"] for e in entries] == [[returned]]
+
+
+class TestProgressOutsideARequest:
+    """Progress helpers do nothing when a handler is called directly."""
+
+    @pytest.mark.asyncio
+    async def test_progress_without_context_is_a_no_op(self):
+        await server_module._progress(1, 2, "half")
+
+    @pytest.mark.asyncio
+    async def test_heartbeat_stops_when_the_block_exits(self, monkeypatch):
+        monkeypatch.setattr(server_module, "PROGRESS_HEARTBEAT_SEC", 0.01)
+        sent = AsyncMock()
+        monkeypatch.setattr(server_module, "_progress", sent)
+        async with server_module._heartbeat("Rendering video"):
+            await asyncio.sleep(0.05)
+        beats = sent.await_count
+        await asyncio.sleep(0.03)
+        assert beats >= 2
+        assert sent.await_count == beats
+        values = [c.args[0] for c in sent.await_args_list]
+        assert values == sorted(set(values))
+
+    @pytest.mark.asyncio
+    async def test_heartbeat_stops_when_the_call_fails(self, monkeypatch):
+        monkeypatch.setattr(server_module, "PROGRESS_HEARTBEAT_SEC", 0.01)
+        sent = AsyncMock()
+        monkeypatch.setattr(server_module, "_progress", sent)
+        with pytest.raises(RuntimeError):
+            async with server_module._heartbeat("Rendering video"):
+                await asyncio.sleep(0.03)
+                raise RuntimeError("boom")
+        beats = sent.await_count
+        await asyncio.sleep(0.03)
+        assert sent.await_count == beats
+
+    @pytest.mark.asyncio
+    async def test_image_progress_counts_failures(self, monkeypatch):
+        sent = AsyncMock()
+        monkeypatch.setattr(server_module, "_progress", sent)
+        progress = server_module._ImageProgress(2)
+
+        async def ok() -> str:
+            return "ok"
+
+        async def boom() -> str:
+            raise RuntimeError("quota")
+
+        assert await progress.track(ok()) == "ok"
+        with pytest.raises(RuntimeError):
+            await progress.track(boom())
+        assert [c.args for c in sent.await_args_list] == [
+            (1, 2, "1/2 images generated"),
+            (2, 2, "2/2 images generated"),
+        ]
+
+    @pytest.mark.asyncio
+    @patch("pixelforge_mcp.utils.history.get_history")
+    @patch("pixelforge_mcp.server.get_api_client")
+    async def test_direct_video_call_returns(
+        self, mock_get_client, mock_history, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(server_module, "PROGRESS_HEARTBEAT_SEC", 0.01)
+        config = Mock()
+        config.storage.output_dir = tmp_path
+        monkeypatch.setattr(server_module, "get_config", lambda: config)
+
+        async def render(**kwargs: Any) -> GenerationResult:
+            await asyncio.sleep(0.04)
+            return GenerationResult(success=False, output="", error="quota")
+
+        client = Mock()
+        client.generate_video = AsyncMock(side_effect=render)
+        mock_get_client.return_value = client
+        result = await server_module.generate_video(prompt="a red bicycle")
+        assert error_payload(result)["message"] == "quota"
 
 
 class TestToolCount:

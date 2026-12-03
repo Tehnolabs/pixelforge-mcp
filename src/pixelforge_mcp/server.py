@@ -1,12 +1,15 @@
 """Main MCP server implementation for PixelForge."""
 
 import asyncio
+import contextlib
 import logging
+from collections.abc import AsyncIterator, Awaitable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, TypeVar
 
 from fastmcp import FastMCP
+from fastmcp.server.dependencies import get_context
 from fastmcp.tools import ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import ValidationError
@@ -18,6 +21,7 @@ from .utils import history as history_module
 from .utils.api_client import GenerationResult, ImagenAPIClient
 from .utils.validation import (
     COST_TABLE,
+    DEFAULT_MODEL,
     FORMAT_EXTENSIONS,
     QUALITY_PRESETS,
     AdvancedEditInput,
@@ -87,6 +91,8 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 
 # Initialize FastMCP server
@@ -240,6 +246,94 @@ def _image_payload(
         if "grounding_sources" in result.data:
             response["grounding_sources"] = result.data["grounding_sources"]
     return response
+
+
+# ------------------------------------------------------------------
+# Progress notifications
+# ------------------------------------------------------------------
+
+# Seconds between heartbeat notifications while a video request is pending.
+PROGRESS_HEARTBEAT_SEC = 10.0
+
+
+async def _progress(done: float, total: Optional[float], message: str) -> None:
+    """Report progress when the client asked for it; otherwise do nothing.
+
+    FastMCP sends ``notifications/progress`` only when the request carried a
+    progressToken. Outside a request (direct calls in tests) there is no
+    context and nothing is sent. Progress is best effort: a failed
+    notification is logged and never fails the tool.
+    """
+    try:
+        ctx = get_context()
+    except RuntimeError:
+        return
+    try:
+        await ctx.report_progress(progress=done, total=total, message=message)
+    except Exception as e:
+        logger.debug(f"Progress notification not sent: {e}")
+
+
+def _rendering_message(model: str) -> str:
+    """Start-step message for a single render with the model that will run it."""
+    return f"Rendering with {model}"
+
+
+class _ImageProgress:
+    """Counts finished images across parallel generations.
+
+    The generations run on one event loop, so the counter only grows and
+    every notification carries a larger value than the one before.
+    """
+
+    def __init__(self, total: int) -> None:
+        self.total = total
+        self.done = 0
+
+    async def track(self, call: Awaitable[_T]) -> _T:
+        """Await one generation and count it, whether it succeeds or fails.
+
+        Cancellation is not counted: CancelledError is not an Exception.
+        """
+        try:
+            result = await call
+        except Exception:
+            await self._advance()
+            raise
+        await self._advance()
+        return result
+
+    async def _advance(self) -> None:
+        self.done += 1
+        await _progress(
+            self.done, self.total, f"{self.done}/{self.total} images generated"
+        )
+
+
+@contextlib.asynccontextmanager
+async def _heartbeat(message: str) -> AsyncIterator[None]:
+    """Send increasing progress while one long API call is pending.
+
+    The value is elapsed seconds with no total. The task is cancelled and
+    awaited on every exit path, so no notification follows the result.
+    """
+    interval = PROGRESS_HEARTBEAT_SEC
+
+    async def beat() -> None:
+        elapsed = 0.0
+        while True:
+            await asyncio.sleep(interval)
+            elapsed += interval
+            await _progress(elapsed, None, f"{message} ({elapsed:g}s)")
+
+    # create_task copies the context variables, so get_context() works there.
+    task = asyncio.create_task(beat())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
 # ------------------------------------------------------------------
@@ -405,8 +499,14 @@ async def generate_image(
                 gen_kwargs["grounding"] = inputs.grounding
             if inputs.reference_video is not None:
                 gen_kwargs["reference_video"] = inputs.reference_video
-            return await client.generate(**gen_kwargs)
+            return await progress.track(client.generate(**gen_kwargs))
 
+        # One step per finished image; a single image also gets a start step.
+        progress = _ImageProgress(n)
+        if n == 1:
+            await _progress(
+                0, 1, _rendering_message(resolved_model or client.model_name)
+            )
         raw_results = await asyncio.gather(
             *[_generate_one(p) for p in paths],
             return_exceptions=True,
@@ -538,7 +638,9 @@ async def edit_image(
             edit_kwargs["grounding"] = inputs.grounding
         if inputs.reference_video is not None:
             edit_kwargs["reference_video"] = inputs.reference_video
+        await _progress(0, 1, _rendering_message(inputs.model or client.model_name))
         result = await client.edit(**edit_kwargs)
+        await _progress(1, 1, "Finished")
 
         response = format_image_result(result, [output_path])
         if result.success:
@@ -608,11 +710,13 @@ async def remove_background(
         )
 
         client = get_api_client()
+        await _progress(0, 1, "Removing background")
         result = await client.remove_background(
             image_path=Path(inputs.image_path),
             output_path=output_path,
             output_format=inputs.output_format,
         )
+        await _progress(1, 1, "Finished")
 
         response = format_image_result(result, [output_path])
 
@@ -835,6 +939,7 @@ async def upscale_image(
         )
 
         client = get_api_client()
+        await _progress(0, 1, _rendering_message(inputs.model or DEFAULT_MODEL))
         result = await client.upscale(
             image_path=Path(inputs.image_path),
             output_path=output_path,
@@ -842,6 +947,7 @@ async def upscale_image(
             output_format=inputs.output_format,
             model=inputs.model,
         )
+        await _progress(1, 1, "Finished")
 
         if result.success:
             data = result.data or {}
@@ -935,7 +1041,9 @@ async def advanced_edit(
         }
         if inputs.thinking_level is not None:
             adv_kwargs["thinking_level"] = inputs.thinking_level
+        await _progress(0, 1, _rendering_message(inputs.model or DEFAULT_MODEL))
         result = await client.advanced_edit(**adv_kwargs)
+        await _progress(1, 1, "Finished")
 
         if result.success:
             data = result.data or {}
@@ -1033,26 +1141,27 @@ async def generate_video(
         )
 
         client = get_api_client()
-        result = await client.generate_video(
-            prompt=inputs.prompt,
-            output_path=output_path,
-            aspect_ratio=inputs.aspect_ratio,
-            resolution=inputs.resolution,
-            duration_seconds=inputs.duration_seconds,
-            first_frame_image=(
-                Path(inputs.first_frame_image) if inputs.first_frame_image else None
-            ),
-            last_frame_image=(
-                Path(inputs.last_frame_image) if inputs.last_frame_image else None
-            ),
-            reference_images=(
-                [Path(p) for p in inputs.reference_images]
-                if inputs.reference_images
-                else None
-            ),
-            gcs_uri=inputs.gcs_uri,
-            model=inputs.model,
-        )
+        async with _heartbeat("Rendering video"):
+            result = await client.generate_video(
+                prompt=inputs.prompt,
+                output_path=output_path,
+                aspect_ratio=inputs.aspect_ratio,
+                resolution=inputs.resolution,
+                duration_seconds=inputs.duration_seconds,
+                first_frame_image=(
+                    Path(inputs.first_frame_image) if inputs.first_frame_image else None
+                ),
+                last_frame_image=(
+                    Path(inputs.last_frame_image) if inputs.last_frame_image else None
+                ),
+                reference_images=(
+                    [Path(p) for p in inputs.reference_images]
+                    if inputs.reference_images
+                    else None
+                ),
+                gcs_uri=inputs.gcs_uri,
+                model=inputs.model,
+            )
 
         if result.success and result.data:
             data = result.data
@@ -1142,22 +1251,23 @@ async def edit_video(
         )
 
         client = get_api_client()
-        result = await client.edit_video(
-            video_path=Path(inputs.video_path),
-            prompt=inputs.prompt,
-            output_path=output_path,
-            task=inputs.task,
-            aspect_ratio=inputs.aspect_ratio,
-            resolution=inputs.resolution,
-            duration_seconds=inputs.duration_seconds,
-            reference_images=(
-                [Path(p) for p in inputs.reference_images]
-                if inputs.reference_images
-                else None
-            ),
-            gcs_uri=inputs.gcs_uri,
-            model=inputs.model,
-        )
+        async with _heartbeat("Rendering video"):
+            result = await client.edit_video(
+                video_path=Path(inputs.video_path),
+                prompt=inputs.prompt,
+                output_path=output_path,
+                task=inputs.task,
+                aspect_ratio=inputs.aspect_ratio,
+                resolution=inputs.resolution,
+                duration_seconds=inputs.duration_seconds,
+                reference_images=(
+                    [Path(p) for p in inputs.reference_images]
+                    if inputs.reference_images
+                    else None
+                ),
+                gcs_uri=inputs.gcs_uri,
+                model=inputs.model,
+            )
 
         if result.success and result.data:
             data = result.data
@@ -1989,13 +2099,15 @@ async def batch_generate(
             prefix=f"batch_{i + 1}",
             output_format=inputs.output_format,
         )
-        result = await client.generate(
-            prompt=prompt,
-            output_path=path,
-            aspect_ratio=inputs.aspect_ratio,
-            model=resolved_model,
-            image_size=resolved_image_size,
-            output_format=inputs.output_format,
+        result = await progress.track(
+            client.generate(
+                prompt=prompt,
+                output_path=path,
+                aspect_ratio=inputs.aspect_ratio,
+                model=resolved_model,
+                image_size=resolved_image_size,
+                output_format=inputs.output_format,
+            )
         )
         if result.success:
             history_module.get_history().log(
@@ -2018,6 +2130,7 @@ async def batch_generate(
             "error": result.error if not result.success else None,
         }
 
+    progress = _ImageProgress(len(prompts))
     results = await asyncio.gather(
         *[_gen_one(i, p) for i, p in enumerate(prompts)],
         return_exceptions=True,
