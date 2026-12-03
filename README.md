@@ -218,6 +218,8 @@ Verify by asking your client for `get_server_info`: `backend.name` should be `ve
 
 `get_server_info` reports the active backend under `backend.name`.
 
+The Google client is created on the first tool call that needs it, so startup and `get_server_info` need no credentials, and it is closed when the session ends; the next session in the same process creates a new one.
+
 ### File access
 
 Generated files go to one output directory, and `get_server_info` reports it as an absolute path under `storage.output_directory`. Four optional variables control file access from the server side:
