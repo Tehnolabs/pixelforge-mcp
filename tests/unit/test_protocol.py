@@ -4,12 +4,14 @@ The checks run in memory and over a stdio subprocess.
 """
 
 import asyncio
+import io
 import json
 import logging
 import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
@@ -19,6 +21,7 @@ import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StdioTransport
 from mcp.server.session import ServerSession
+from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, TextContent
 from PIL import Image
 
@@ -28,9 +31,15 @@ from pixelforge_mcp.catalog import TOOL_CATALOG
 from pixelforge_mcp.config import VERSION, Config
 from pixelforge_mcp.icons import WEBSITE_URL
 from pixelforge_mcp.server import mcp
+from pixelforge_mcp.timeouts import (
+    RETRY_ATTEMPTS,
+    VIDEO_RETRY_ATTEMPTS,
+    worst_case_seconds,
+)
 from pixelforge_mcp.utils import history as history_module
 from pixelforge_mcp.utils import transforms as transforms_module
-from pixelforge_mcp.utils.api_client import GenerationResult
+from pixelforge_mcp.utils.api_client import GenerationResult, ImagenAPIClient
+from pixelforge_mcp.utils.history import GenerationHistory
 from pixelforge_mcp.utils.validation import (
     ADVANCED_EDIT_MODES,
     ANALYSIS_MODELS,
@@ -1662,3 +1671,189 @@ async def test_output_dir_is_readable_with_allowlist(
             raise_on_error=False,
         )
     assert not result.is_error, result.structured_content
+
+
+# ------------------------------------------------------------------
+# Execution time limits
+# ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_every_billed_tool_has_a_timeout_above_its_retry_budget() -> None:
+    """Billed tools outlast their retry sequence; local tools have no limit."""
+    settings = server_module.TIMEOUTS
+    api_worst = worst_case_seconds(settings.http_timeout_sec, RETRY_ATTEMPTS)
+    video_worst = worst_case_seconds(
+        settings.video_http_timeout_sec, VIDEO_RETRY_ATTEMPTS
+    )
+    tools = {tool.name: tool for tool in await mcp.list_tools()}
+    assert set(tools) == set(TOOL_CATALOG)
+    for name, tool in tools.items():
+        info = TOOL_CATALOG[name]
+        if not info.billed:
+            assert tool.timeout is None, name
+            continue
+        worst = video_worst if info.group == "video" else api_worst
+        assert tool.timeout is not None, name
+        assert tool.timeout > worst, name
+    assert {name for name, t in tools.items() if t.timeout} == BILLED_TOOLS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_tool_timeout_is_a_readable_error(
+    mode: str,
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call past the tool limit fails with a message that mentions billing."""
+
+    async def stalled(**kwargs: Any) -> GenerationResult:
+        await asyncio.sleep(30)
+        raise AssertionError("not cancelled")
+
+    fake_client.optimize_prompt = stalled
+    tool = await mcp.get_tool("optimize_prompt")
+    assert tool is not None
+    monkeypatch.setattr(tool, "timeout", 0.2)
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "optimize_prompt", {"prompt": "a cat"}, raise_on_error=False
+        )
+    payload = _failed(result)
+    assert "optimize_prompt timed out after 0.2 s" in payload["message"]
+    assert "billed" in payload["message"]
+
+
+@pytest.mark.asyncio
+async def test_other_tool_crashes_stay_masked_with_timeout_middleware() -> None:
+    """The timeout middleware rewrites only timeouts, not other failures."""
+    name = "raise_mcp_error_for_masking_test"
+
+    def raise_mcp_error_for_masking_test() -> None:
+        raise MCPError(code=-32000, message="upstream proxy said no")
+
+    mcp.tool(name=name)(raise_mcp_error_for_masking_test)
+    try:
+        async with Client(mcp) as client:
+            result = await client.call_tool(name, {}, raise_on_error=False)
+    finally:
+        mcp.local_provider.remove_tool(name)
+    assert result.is_error is True
+    assert isinstance(result.content[0], TextContent)
+    assert result.content[0].text == f"Error calling tool {name!r}"
+
+
+@pytest.mark.asyncio
+async def test_server_info_reports_timeouts(isolated_config: Config) -> None:
+    async with Client(mcp) as client:
+        result = await client.call_tool("get_server_info", {})
+    assert result.structured_content is not None
+    timeouts = result.structured_content["timeouts"]
+    settings = server_module.TIMEOUTS
+    assert timeouts == {
+        "http_timeout_sec": settings.http_timeout_sec,
+        "video_http_timeout_sec": settings.video_http_timeout_sec,
+        "retry_attempts": RETRY_ATTEMPTS,
+        "video_retry_attempts": VIDEO_RETRY_ATTEMPTS,
+        "tool_timeout_sec": settings.api_tool_timeout_sec,
+        "video_tool_timeout_sec": settings.video_tool_timeout_sec,
+    }
+
+
+# ------------------------------------------------------------------
+# Blocking work runs in worker threads
+# ------------------------------------------------------------------
+
+
+def _png_response() -> Mock:
+    """A generate_content response carrying one PNG."""
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 16), "teal").save(buf, format="PNG")
+    part = Mock()
+    part.inline_data = Mock(data=buf.getvalue())
+    candidate = Mock()
+    candidate.content.parts = [part]
+    response = Mock(candidates=[candidate])
+    response.prompt_feedback = None
+    return response
+
+
+@pytest.mark.asyncio
+async def test_concurrent_generations_overlap_saves_and_local_tools_answer(
+    output_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two generations save at the same time and list_templates still answers.
+
+    Each save waits until both saves and the test have reached a barrier,
+    then until the test releases it. Saves run on the event loop would never
+    reach the barrier together, and list_templates could not answer while
+    they are held.
+    """
+    api = ImagenAPIClient(api_key="test-key")
+    sdk = Mock()
+    sdk.aio.models.generate_content = AsyncMock(return_value=_png_response())
+    api._genai_client = sdk
+    history = GenerationHistory(output_config.storage.output_dir)
+    monkeypatch.setattr(server_module, "get_api_client", lambda: api)
+    monkeypatch.setattr(history_module, "get_history", lambda: history)
+
+    both_saving = threading.Barrier(3, timeout=5)
+    release = threading.Event()
+    original = ImagenAPIClient._save_image
+
+    def held_save(*args: Any, **kwargs: Any) -> None:
+        both_saving.wait()
+        assert release.wait(5)
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(ImagenAPIClient, "_save_image", staticmethod(held_save))
+
+    async with Client(mcp) as client:
+        generations = [
+            asyncio.create_task(
+                client.call_tool(
+                    "generate_image",
+                    {"prompt": f"tile {name}", "output_filename": f"{name}.png"},
+                )
+            )
+            for name in ("a", "b")
+        ]
+        await asyncio.to_thread(both_saving.wait)
+        templates = await client.call_tool("list_templates", {})
+        assert templates.structured_content["success"] is True
+        assert not any(task.done() for task in generations)
+        release.set()
+        results = await asyncio.gather(*generations)
+
+    for result in results:
+        assert result.is_error is False
+    out_dir = output_config.storage.output_dir
+    assert (out_dir / "a.png").is_file() and (out_dir / "b.png").is_file()
+    assert history.count(tool_filter="generate_image") == 2
+
+
+@pytest.mark.asyncio
+async def test_transform_runs_in_a_worker_thread(
+    output_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """transform_image decodes, transforms and encodes off the event loop."""
+    source = _png(output_config.storage.output_dir / "src.png")
+    threads: list[int] = []
+    original = transforms_module.grayscale
+
+    def spy(img: Image.Image) -> Image.Image:
+        threads.append(threading.get_ident())
+        return original(img)
+
+    monkeypatch.setattr(transforms_module, "grayscale", spy)
+    monkeypatch.setattr(history_module, "get_history", lambda: Mock())
+
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "transform_image", {"image_path": str(source), "operation": "grayscale"}
+        )
+
+    assert result.is_error is False
+    assert threads and threading.get_ident() not in threads

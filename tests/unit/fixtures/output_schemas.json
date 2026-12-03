@@ -2065,6 +2065,52 @@
         "description": "True on success; failures set isError too",
         "type": "boolean"
       },
+      "timeouts": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "http_timeout_sec": {
+                "description": "Per-attempt limit for image, analysis and prompt requests",
+                "type": "number"
+              },
+              "retry_attempts": {
+                "description": "Attempts per image or analysis call",
+                "type": "integer"
+              },
+              "tool_timeout_sec": {
+                "description": "Tool limit for image, analysis and prompt tools",
+                "type": "number"
+              },
+              "video_http_timeout_sec": {
+                "description": "Per-attempt limit for video requests",
+                "type": "number"
+              },
+              "video_retry_attempts": {
+                "description": "Attempts per video call",
+                "type": "integer"
+              },
+              "video_tool_timeout_sec": {
+                "description": "Tool limit for generate_video and edit_video",
+                "type": "number"
+              }
+            },
+            "required": [
+              "http_timeout_sec",
+              "video_http_timeout_sec",
+              "retry_attempts",
+              "video_retry_attempts",
+              "tool_timeout_sec",
+              "video_tool_timeout_sec"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
       "tools": {
         "anyOf": [
           {

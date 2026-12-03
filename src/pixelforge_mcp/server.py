@@ -8,13 +8,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TypeVar
 
+import mcp.types as mt
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_context
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
+from mcp.shared.exceptions import MCPError
 from mcp.types import ToolAnnotations
 from pydantic import ValidationError
 
-from .catalog import history_tools, tool_tags, tools_by_group
+from .catalog import TOOL_CATALOG, history_tools, tool_tags, tools_by_group
 from .config import VERSION, get_config
 from .icons import SERVER_ICONS, WEBSITE_URL
 from .instructions import SERVER_INSTRUCTIONS
@@ -44,6 +48,7 @@ from .results import (
     ok,
     result_schema,
 )
+from .timeouts import RETRY_ATTEMPTS, VIDEO_RETRY_ATTEMPTS, TimeoutSettings
 from .utils import history as history_module
 from .utils.api_client import GenerationResult, ImagenAPIClient
 from .utils.validation import (
@@ -122,6 +127,28 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
+# Per-attempt HTTP timeouts from the environment, and the tool timeouts
+# derived from them. Read once at import (no filesystem access): FastMCP
+# fixes each tool's timeout when the tool is registered.
+TIMEOUTS = TimeoutSettings.from_env()
+
+
+def tool_timeout(name: str) -> Optional[float]:
+    """FastMCP timeout for a tool, in seconds; None for local tools.
+
+    Every billed tool calls Google and gets a timeout longer than the usual
+    worst case of its retry sequence, so a stalled request normally ends with
+    the SDK's timeout message. The HTTP timeout bounds each connect, write
+    and read wait, not a whole attempt, so this limit is the hard upper bound.
+    """
+    info = TOOL_CATALOG[name]
+    if not info.billed:
+        return None
+    if info.group == "video":
+        return TIMEOUTS.video_tool_timeout_sec
+    return TIMEOUTS.api_tool_timeout_sec
+
+
 # Initialize FastMCP server
 mcp = FastMCP(
     "pixelforge-mcp",
@@ -133,6 +160,46 @@ mcp = FastMCP(
     # still escapes a handler is a bug, and its text stays in the logs.
     mask_error_details=True,
 )
+
+
+def _tool_timeout_message(name: str, seconds: Optional[float]) -> str:
+    limit = f" after {seconds:g} s" if seconds else ""
+    return (
+        f"{name} timed out{limit}, the server's limit for this tool. The "
+        "request to Google may still have been processed and billed; check "
+        "the output directory before retrying."
+    )
+
+
+class ToolTimeoutMiddleware(Middleware):
+    """Turn a FastMCP tool timeout into a readable error result.
+
+    With mask_error_details=True, FastMCP reports a tool that ran past its
+    timeout only as "Error calling tool '<name>'". This keeps the masking
+    for real crashes and returns the usual failure payload for a timeout,
+    including the warning that the request may have been billed.
+    """
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[mt.CallToolRequestParams],
+        call_next: CallNext[mt.CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        try:
+            return await call_next(context)
+        except ToolError as e:
+            cause = e.__cause__
+            if isinstance(cause, MCPError) and "timed out" in cause.message:
+                name = context.message.name
+                ctx = context.fastmcp_context
+                tool = await ctx.fastmcp.get_tool(name) if ctx else None
+                seconds = getattr(tool, "timeout", None)
+                logger.warning(f"Tool {name!r} timed out")
+                return _fail(_tool_timeout_message(name, seconds))
+            raise
+
+
+mcp.add_middleware(ToolTimeoutMiddleware())
 
 
 # Tool annotation presets. Hosts use these hints to decide when to ask for
@@ -183,6 +250,8 @@ def get_api_client() -> ImagenAPIClient:
             backend=config.backend,
             project_id=config.vertex.project_id,
             location=config.vertex.location,
+            http_timeout_sec=TIMEOUTS.http_timeout_sec,
+            video_http_timeout_sec=TIMEOUTS.video_http_timeout_sec,
         )
     return _client
 
@@ -271,6 +340,15 @@ _IMAGE_MIME_TYPES = {
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
 }
+
+
+async def _log_history(**fields: Any) -> None:
+    """Append a history entry in a worker thread.
+
+    The history log rewrites its JSON file on every entry; the write stays
+    off the event loop, and GenerationHistory serialises concurrent writers.
+    """
+    await asyncio.to_thread(history_module.get_history().log, **fields)
 
 
 def _missing_output(path: Path) -> str:
@@ -464,6 +542,7 @@ async def _heartbeat(message: str) -> AsyncIterator[None]:
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("generate_image"),
+    timeout=tool_timeout("generate_image"),
     output_schema=result_schema("generate_image"),
 )
 async def generate_image(
@@ -671,8 +750,7 @@ async def generate_image(
         response = _image_payload(succeeded[0], successful_paths, **partial)
 
         # Log to history
-        history = history_module.get_history()
-        history.log(
+        await _log_history(
             tool="generate_image",
             params={"prompt": prompt, "model": resolved_model},
             success=True,
@@ -696,6 +774,7 @@ async def generate_image(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("edit_image"),
+    timeout=tool_timeout("edit_image"),
     output_schema=result_schema("edit_image"),
 )
 async def edit_image(
@@ -784,8 +863,7 @@ async def edit_image(
             logger.info(f"Image edited: {output_path}")
 
             # Log to history
-            history = history_module.get_history()
-            history.log(
+            await _log_history(
                 tool="edit_image",
                 params={"prompt": prompt, "input_image_path": input_image_path},
                 success=True,
@@ -810,6 +888,7 @@ async def edit_image(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("remove_background"),
+    timeout=tool_timeout("remove_background"),
     output_schema=result_schema("remove_background"),
 )
 async def remove_background(
@@ -868,8 +947,7 @@ async def remove_background(
 
         if not isinstance(response, ToolResult):
             # Log to history
-            history = history_module.get_history()
-            history.log(
+            await _log_history(
                 tool="remove_background",
                 params={"image_path": image_path},
                 success=True,
@@ -885,6 +963,77 @@ async def remove_background(
     except Exception as e:
         logger.error(f"Unexpected error: {e}", exc_info=True)
         return _fail(f"Error removing background: {str(e)}")
+
+
+# Required arguments per transform operation, and the error when one is
+# missing.
+_TRANSFORM_REQUIRED: Dict[str, tuple[tuple[str, ...], str]] = {
+    "crop": (("x", "y", "width", "height"), "crop requires x, y, width, height"),
+    "resize": (("width", "height"), "resize requires width and height"),
+    "rotate": (("degrees",), "rotate requires degrees"),
+    "flip": (("direction",), "flip requires direction"),
+    "watermark": (("text",), "watermark requires text"),
+}
+
+
+def _missing_transform_args(inputs: TransformImageInput) -> Optional[str]:
+    """The error for an operation called without its required arguments."""
+    required, message = _TRANSFORM_REQUIRED.get(inputs.operation, ((), ""))
+    if any(getattr(inputs, name) is None for name in required):
+        return message
+    return None
+
+
+def _need(value: Optional[_T], name: str) -> _T:
+    """A required transform argument; checked before the worker thread starts."""
+    if value is None:
+        raise ValueError(f"{name} is required")
+    return value
+
+
+def _transform_sync(inputs: TransformImageInput, output_path: Path) -> None:
+    """Open, transform and save an image. Blocking: runs in a worker thread.
+
+    The caller has already checked the operation's required arguments with
+    ``_missing_transform_args``.
+    """
+    from PIL import Image as PILImage
+
+    from pixelforge_mcp.utils import transforms
+
+    op = inputs.operation
+    with PILImage.open(inputs.image_path) as source:
+        img: PILImage.Image = source
+        if op == "crop":
+            img = transforms.crop(
+                img,
+                _need(inputs.x, "x"),
+                _need(inputs.y, "y"),
+                _need(inputs.width, "width"),
+                _need(inputs.height, "height"),
+            )
+        elif op == "resize":
+            img = transforms.resize(
+                img,
+                _need(inputs.width, "width"),
+                _need(inputs.height, "height"),
+                inputs.maintain_aspect,
+            )
+        elif op == "rotate":
+            img = transforms.rotate(img, _need(inputs.degrees, "degrees"))
+        elif op == "flip":
+            img = transforms.flip(img, _need(inputs.direction, "direction"))
+        elif op == "blur":
+            img = transforms.blur(img, inputs.radius)
+        elif op == "sharpen":
+            img = transforms.sharpen(img, inputs.factor)
+        elif op == "grayscale":
+            img = transforms.grayscale(img)
+        elif op == "watermark":
+            img = transforms.watermark(
+                img, _need(inputs.text, "text"), inputs.position, inputs.opacity
+            )
+        ImagenAPIClient._save_image(img, output_path, inputs.output_format)
 
 
 @mcp.tool(
@@ -963,11 +1112,10 @@ async def transform_image(
             opacity=opacity,
         )
 
-        from PIL import Image as PILImage
-
-        from pixelforge_mcp.utils import transforms
-
         op = inputs.operation
+        missing = _missing_transform_args(inputs)
+        if missing:
+            return _fail(missing)
         # Claim the output before opening the source: a taken name fails
         # without any image work.
         output_path = generate_output_path(
@@ -977,54 +1125,15 @@ async def transform_image(
             overwrite=inputs.overwrite,
         )
 
-        img: PILImage.Image = PILImage.open(inputs.image_path)
-
-        # Dispatch to the correct transform function
-        if op == "crop":
-            if (
-                inputs.x is None
-                or inputs.y is None
-                or inputs.width is None
-                or inputs.height is None
-            ):
-                return _fail("crop requires x, y, width, height")
-            img = transforms.crop(img, inputs.x, inputs.y, inputs.width, inputs.height)
-        elif op == "resize":
-            if inputs.width is None or inputs.height is None:
-                return _fail("resize requires width and height")
-            img = transforms.resize(
-                img, inputs.width, inputs.height, inputs.maintain_aspect
-            )
-        elif op == "rotate":
-            if inputs.degrees is None:
-                return _fail("rotate requires degrees")
-            img = transforms.rotate(img, inputs.degrees)
-        elif op == "flip":
-            if inputs.direction is None:
-                return _fail("flip requires direction")
-            img = transforms.flip(img, inputs.direction)
-        elif op == "blur":
-            img = transforms.blur(img, inputs.radius)
-        elif op == "sharpen":
-            img = transforms.sharpen(img, inputs.factor)
-        elif op == "grayscale":
-            img = transforms.grayscale(img)
-        elif op == "watermark":
-            if inputs.text is None:
-                return _fail("watermark requires text")
-            img = transforms.watermark(
-                img, inputs.text, inputs.position, inputs.opacity
-            )
-
-        ImagenAPIClient._save_image(img, output_path, inputs.output_format)
+        # Decoding, the transform and the encode run in a worker thread.
+        await asyncio.to_thread(_transform_sync, inputs, output_path)
 
         saved = _saved_image(output_path)
         if saved is None:
             return _fail(_missing_output(output_path))
 
         # Log to history
-        history = history_module.get_history()
-        history.log(
+        await _log_history(
             tool="transform_image",
             params={"image_path": image_path, "operation": operation},
             success=True,
@@ -1059,6 +1168,7 @@ async def transform_image(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("upscale_image"),
+    timeout=tool_timeout("upscale_image"),
     output_schema=result_schema("upscale_image"),
 )
 async def upscale_image(
@@ -1150,6 +1260,7 @@ async def upscale_image(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("advanced_edit"),
+    timeout=tool_timeout("advanced_edit"),
     output_schema=result_schema("advanced_edit"),
 )
 async def advanced_edit(
@@ -1303,6 +1414,7 @@ def generate_video_output_path(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("generate_video"),
+    timeout=tool_timeout("generate_video"),
     output_schema=result_schema("generate_video"),
 )
 async def generate_video(
@@ -1394,7 +1506,7 @@ async def generate_video(
                 return response
             saved = data.get("video_path")
             out_paths = [saved] if saved and Path(saved).is_file() else []
-            history_module.get_history().log(
+            await _log_history(
                 tool="generate_video",
                 params={
                     "prompt": prompt,
@@ -1423,6 +1535,7 @@ async def generate_video(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("edit_video"),
+    timeout=tool_timeout("edit_video"),
     output_schema=result_schema("edit_video"),
 )
 async def edit_video(
@@ -1506,7 +1619,7 @@ async def edit_video(
                 return response
             saved = data.get("video_path")
             out_paths = [saved] if saved and Path(saved).is_file() else []
-            history_module.get_history().log(
+            await _log_history(
                 tool="edit_video",
                 params={"video_path": video_path, "task": inputs.task},
                 success=True,
@@ -1535,6 +1648,7 @@ async def edit_video(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("analyze_image"),
+    timeout=tool_timeout("analyze_image"),
     output_schema=result_schema("analyze_image"),
 )
 async def analyze_image(
@@ -1615,6 +1729,7 @@ async def analyze_image(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("extract_text"),
+    timeout=tool_timeout("extract_text"),
     output_schema=result_schema("extract_text"),
 )
 async def extract_text(
@@ -1693,6 +1808,7 @@ async def extract_text(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("detect_objects"),
+    timeout=tool_timeout("detect_objects"),
     output_schema=result_schema("detect_objects"),
 )
 async def detect_objects(
@@ -1782,6 +1898,7 @@ async def detect_objects(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("compare_images"),
+    timeout=tool_timeout("compare_images"),
     output_schema=result_schema("compare_images"),
 )
 async def compare_images(
@@ -1869,6 +1986,7 @@ async def compare_images(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("evaluate_image"),
+    timeout=tool_timeout("evaluate_image"),
     output_schema=result_schema("evaluate_image"),
 )
 async def evaluate_image(
@@ -1950,6 +2068,7 @@ async def evaluate_image(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("optimize_prompt"),
+    timeout=tool_timeout("optimize_prompt"),
     output_schema=result_schema("optimize_prompt"),
 )
 async def optimize_prompt(
@@ -2276,10 +2395,15 @@ async def list_history(
     """
     try:
         history = history_module.get_history()
-        entries = history.list_entries(
-            limit=limit, offset=offset, tool_filter=tool_filter
-        )
-        total = history.count(tool_filter=tool_filter)
+
+        def read_page() -> tuple[List[Dict[str, Any]], int]:
+            entries = history.list_entries(
+                limit=limit, offset=offset, tool_filter=tool_filter
+            )
+            return entries, history.count(tool_filter=tool_filter)
+
+        # The first read loads the history file from disk.
+        entries, total = await asyncio.to_thread(read_page)
         return ok(
             HistoryPageResult(
                 success=True,
@@ -2314,7 +2438,9 @@ async def get_generation_details(
         Dictionary with generation details
     """
     try:
-        entry = history_module.get_history().get_entry(generation_id)
+        entry = await asyncio.to_thread(
+            history_module.get_history().get_entry, generation_id
+        )
         if not entry:
             return _fail(f"Generation '{generation_id}' not found")
         # The entry's own "success" stays under "entry"; the other keys are
@@ -2337,6 +2463,7 @@ async def get_generation_details(
     icons=SERVER_ICONS,
     annotations=BILLED_WRITE,
     tags=tool_tags("batch_generate"),
+    timeout=tool_timeout("batch_generate"),
     output_schema=result_schema("batch_generate"),
 )
 async def batch_generate(
@@ -2404,7 +2531,7 @@ async def batch_generate(
             )
         )
         if result.success and path.is_file():
-            history_module.get_history().log(
+            await _log_history(
                 tool="batch_generate",
                 params={
                     "prompt": prompt,
@@ -2609,6 +2736,14 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
             "setup": "Set GOOGLE_CLOUD_PROJECT and GOOGLE_APPLICATION_CREDENTIALS "
             "(service account) to run every tool through Vertex AI; set "
             "GOOGLE_GENAI_USE_VERTEXAI=true to prefer it over an API key",
+        },
+        "timeouts": {
+            "http_timeout_sec": TIMEOUTS.http_timeout_sec,
+            "video_http_timeout_sec": TIMEOUTS.video_http_timeout_sec,
+            "retry_attempts": RETRY_ATTEMPTS,
+            "video_retry_attempts": VIDEO_RETRY_ATTEMPTS,
+            "tool_timeout_sec": TIMEOUTS.api_tool_timeout_sec,
+            "video_tool_timeout_sec": TIMEOUTS.video_tool_timeout_sec,
         },
         "features": {
             "resolution_control": "0.5K/1K/2K/4K via image_size",

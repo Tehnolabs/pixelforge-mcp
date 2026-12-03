@@ -164,6 +164,27 @@ def test_codex_forwards_credentials_through_env_vars(
     assert server["startup_timeout_sec"] >= 60, "a cold uvx resolve needs headroom"
 
 
+def _largest_tool_timeout() -> float:
+    tools = asyncio.run(mcp.list_tools())
+    return max(tool.timeout or 0.0 for tool in tools)
+
+
+def test_codex_tool_timeout_exceeds_every_server_tool_timeout(
+    mcp_files: Dict[str, Dict[str, Any]],
+) -> None:
+    """Codex defaults to 300 s, shorter than one video attempt."""
+    server = mcp_files["codex"]["mcpServers"]["pixelforge"]
+    assert server["tool_timeout_sec"] > _largest_tool_timeout()
+
+
+def test_claude_tool_timeout_exceeds_every_server_tool_timeout(
+    mcp_files: Dict[str, Dict[str, Any]],
+) -> None:
+    """Claude Code reads the per-server timeout in milliseconds."""
+    server = mcp_files["claude"]["mcpServers"]["pixelforge"]
+    assert server["timeout"] > _largest_tool_timeout() * 1000
+
+
 def test_cursor_env_placeholders_are_declared_variables(
     manifests: Dict[str, Dict[str, Any]], mcp_files: Dict[str, Dict[str, Any]]
 ) -> None:

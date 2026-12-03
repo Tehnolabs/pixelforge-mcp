@@ -39,7 +39,8 @@ storage:
 server:
   name: "pixelforge-mcp"
   log_level: "INFO"  # DEBUG, INFO, WARNING, ERROR
-  timeout: 120  # CLI command timeout in seconds
+  # Request time limits are not set here: use PIXELFORGE_HTTP_TIMEOUT_SEC and
+  # PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC (see docs/configuration.md#time-limits).
 
 # Vertex AI backend (optional). Every tool can run through Vertex AI instead
 # of an API key. Credentials come from Application Default Credentials

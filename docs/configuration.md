@@ -237,6 +237,8 @@ The plugin passes `PIXELFORGE_OUTPUT_DIR` and `PIXELFORGE_ALLOWED_INPUT_DIRS` th
 
 **Input files.** Every input path is resolved to an absolute path and must be a regular file. Images (`.png`, `.jpg`, `.jpeg`, `.webp`) are checked by content as well as name: the file must be a PNG, JPEG or WEBP image (a GIF or text file renamed `.png` is refused; a camera JPEG with a multi-picture segment, which Pillow reports as MPO, is accepted) and at most 70 MB, enough for the server's own 4K PNG output. Videos (`.mp4`, `.mov`, `.webm`) must be at most 70 MB: they are read whole and sent base64-encoded with the request, which adds a third, and Gemini caps a request at 100 MB. `evaluate_image`, `generate_video` and `edit_video` send their image and video files the same way and refuse inputs whose combined encoded size exceeds 100 MB. Failures come back as `Invalid input: <field>: <reason>`.
 
+Input images are sent as their original bytes, with the MIME type of the format Pillow detects rather than the file name (a JPEG named `.png` is sent as `image/jpeg`, an MPO camera JPEG as `image/jpeg`). Reading and encoding inputs, decoding and encoding images, `transform_image` operations, decoding returned videos and writing history all run in worker threads, so a large file or a 4K encode does not hold up other calls, progress notifications or cancellation. One step stays on the event loop and is outside the server's control: the google-genai SDK base64-encodes the request payload while it builds the request. Saved images and videos are written to a temporary file in the output directory and renamed into place when complete, so an interrupted or timed-out call never leaves a partial file under the output name. The saved file gets the permissions a plain write would give it: those of the file it replaces, otherwise the usual defaults under the umask.
+
 ## Optional: YAML Configuration File
 
 For advanced settings, create `config/config.yaml` (or point `PIXELFORGE_CONFIG` at another file):
@@ -293,9 +295,35 @@ Long-running tools report progress through MCP `notifications/progress`, but onl
 
 Progress is best effort: a notification that cannot be sent is logged at debug level and never fails the tool. Tool results are the same with or without progress.
 
-Cancellation: when the client cancels a call, or gives up on it after its own timeout and sends `notifications/cancelled`, the server cancels the tool and every request to Google it has in flight. A cancelled `batch_generate` writes no history entries for images that had not finished; images that finished before the cancellation stay in history. Requests that Google already received may still be billed.
+Cancellation: when the client cancels a call, or gives up on it after its own timeout and sends `notifications/cancelled`, the server cancels the tool and every request to Google it has in flight. A cancelled `batch_generate` writes no history entries for images that had not finished; images that finished before the cancellation stay in history. Requests that Google already received may still be billed. A file write already running in a worker thread when the call is cancelled or times out finishes in the background; the file appears under its output name only once it is complete.
 
-In Claude Code, progress resets the stdio idle window but not the per-server wall-clock timeout, so a very long video render can still hit that limit.
+In Claude Code, progress resets the stdio idle window but not the per-server wall-clock timeout, so a very long video render can still hit that limit. The plugin sets that timeout above the server's own limits; see [Time limits](#time-limits).
+
+## Time limits
+
+Every tool that calls Google has two limits, so a stalled request cannot hang a call:
+
+- **Per-attempt HTTP timeout.** Each wait within a request to Google (connecting, sending the request body, and each read of the response) gives up after this many seconds. It is not a limit on the total time of an attempt: a large upload or a response that arrives slowly in chunks can keep one attempt running longer. google-genai retries a timed-out attempt like a rate limit or a 5xx error, with exponential backoff (2, 4, 8, 16 seconds plus up to 1 second of jitter each, capped at 60 seconds).
+- **Tool timeout.** FastMCP stops the whole tool after this many seconds. It is derived from the HTTP timeout: attempts × HTTP timeout + the backoff between attempts + 60 seconds for local work, rounded up to a whole minute. This covers the usual worst case, so a stalled request normally ends with the SDK's timeout message; the tool timeout is the hard upper bound and fires first when an attempt runs past the HTTP timeout while data is still moving.
+
+| Tools | HTTP timeout per attempt | Attempts | Usual worst case of the retries | Tool timeout |
+|-------|--------------------------|----------|---------------------------|--------------|
+| `generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `batch_generate`, `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt` | 90 s (`PIXELFORGE_HTTP_TIMEOUT_SEC`) | 5 | 484 s | 600 s |
+| `generate_video`, `edit_video` | 300 s (`PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC`) | 2 | 603 s | 720 s |
+| Local tools (`transform_image`, templates, history, `estimate_cost`, `list_available_models`, `get_server_info`) | none | none | none | none |
+
+Video requests are tried at most twice, because each attempt can run for minutes and may be billed. `batch_generate` runs its images in parallel, so one tool timeout covers the whole batch.
+
+| Variable | Default | Range | Effect |
+|----------|---------|-------|--------|
+| `PIXELFORGE_HTTP_TIMEOUT_SEC` | `90` | 10-1800 | Per-attempt timeout for image, analysis, decision and prompt requests |
+| `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC` | `300` | 10-1800 | Per-attempt timeout for video requests |
+
+Both are read once at startup and the tool timeouts follow them. A value that is not a number, or outside the range, is ignored with a warning in the server log. Raise them when large renders (4K, `gemini-3-pro-image`, `thinking_level="xhigh"`, long or 4K videos) time out; `get_server_info` reports the values in effect under `timeouts`.
+
+A timed-out call returns an error result. When every attempt timed out, the message reads `Request to Google timed out: every attempt reached the per-attempt limit ...`; when the tool limit fires first, it reads `<tool> timed out after <n> s, the server's limit for this tool.` Both say that the request may still have been processed and billed: check the output directory before retrying. A file can still appear in the output directory after a tool timeout, because local work already running in a thread finishes on its own.
+
+**Host timeouts.** A client's own tool timeout must be longer than the server's, or the client gives up first and cancels the call. The plugin sets 960 seconds, above the largest default tool timeout (720 s): `tool_timeout_sec: 960` for Codex (whose default is 300 seconds, shorter than one video attempt) and `timeout: 960000` (milliseconds) for Claude Code. The timeout variables are not passed through the plugin, so plugin installs use the defaults. In a manual configuration that raises the timeouts, raise the client's tool timeout to match, for example `tool_timeout_sec` in `~/.codex/config.toml` or `MCP_TOOL_TIMEOUT` (milliseconds) for Claude Code.
 
 ## Parameter schemas
 
