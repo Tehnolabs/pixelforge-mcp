@@ -273,6 +273,8 @@ The server version is not configurable. It comes from the installed package, and
 
 At startup the server logs `Starting pixelforge-mcp v<version>` and the output directory to stderr. It does not print the FastMCP banner and does not check PyPI for FastMCP updates, so a launch contacts no host until a tool calls Google. Update PixelForge itself with `pipx upgrade pixelforge-mcp`; the `uvx pixelforge-mcp@latest` plugin launcher picks up new releases on its own.
 
+**Logging.** The server writes its log to stderr only; on the stdio transport stdout carries JSON-RPC. `server.log_level` (`DEBUG`, `INFO`, `WARNING` or `ERROR`, default `INFO`) sets the level. At `INFO` each tool logs what it is doing with its settings (such as model and size) and the input and output file paths it works on, never prompt text; prompts appear only at `DEBUG`, cut to 50 characters. The request lines the HTTP client writes for every Google call (on Vertex AI the URL names the project and location) are hidden unless the level is `DEBUG`. API keys travel in a request header and are never logged. Logging is set up when the server starts, not when `pixelforge_mcp.server` is imported, so code that embeds the server keeps its own logging configuration. The server sends no MCP log notifications (`notifications/message`), which the 2026-07-28 specification deprecates in favour of stderr.
+
 ## Tool annotations
 
 Every tool publishes MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) and FastMCP tags under `_meta.fastmcp.tags`. Hosts read the hints to decide when to ask before a call and which calls may run in parallel. The hints are advisory: the MCP specification tells clients to treat them as untrusted.

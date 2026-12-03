@@ -447,6 +447,8 @@ pytest turns `FastMCPDeprecationWarning` into an error (`filterwarnings` in `pyp
 
 `main()` calls `mcp.run(show_banner=False)`. The FastMCP banner would also run FastMCP's PyPI update check, which contacts pypi.org and advises `pip install --upgrade fastmcp`. Keep the banner off in code, not through `FASTMCP_*` variables in the plugin launchers, and never write to stdout before the handshake. The stdio test in `test_protocol.py` checks this.
 
+Logging is configured in `main()` (`configure_logging` in `server.py`: one stderr handler with `LOG_FORMAT` at `server.log_level`, and the `httpx`/`httpx2` request loggers at WARNING unless the level is DEBUG), never at import. Log prompt text only at DEBUG (`logger.debug("...: %s", prompt[:50])`); INFO lines carry the tool, its settings (such as model and size) and input or output file paths, never prompt text. Use %-style arguments in new log calls, and do not add `ctx.info`/`ctx.log` or `client_log_level`: MCP logging is deprecated in the 2026-07-28 specification. `TestLoggingSetup` and `TestPromptLogging` in `test_server.py` check this.
+
 ### Dependencies
 
 Declare every package the code imports directly; `mcp` is listed for `mcp.types` even though `fastmcp` also installs it. Runtime floors live in `pyproject.toml` and are pinned in `ci/constraints-min.txt`, which the `lower-bounds` CI job installs on Python 3.11. When raising a floor, update both files.
