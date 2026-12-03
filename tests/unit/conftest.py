@@ -11,6 +11,7 @@ from pixelforge_mcp.config import (
     MAX_BILLED_UNITS_PER_MINUTE_ENV,
     MAX_CONCURRENT_BILLED_CALLS_ENV,
     OUTPUT_DIR_ENV,
+    RESOURCE_LINKS_ENV,
 )
 
 
@@ -23,6 +24,7 @@ def _no_file_access_env(monkeypatch: pytest.MonkeyPatch) -> None:
         ALLOWED_INPUT_DIRS_ENV,
         MAX_CONCURRENT_BILLED_CALLS_ENV,
         MAX_BILLED_UNITS_PER_MINUTE_ENV,
+        RESOURCE_LINKS_ENV,
     ):
         monkeypatch.delenv(name, raising=False)
 
