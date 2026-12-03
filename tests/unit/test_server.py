@@ -93,7 +93,7 @@ class TestFormatImageResult:
         assert "details" not in response
 
     def test_success_with_missing_files(self, tmp_path):
-        """Test successful result when output files don't exist."""
+        """No listed file on disk is a failure that names every missing path."""
         missing1 = tmp_path / "nonexistent1.png"
         missing2 = tmp_path / "nonexistent2.png"
 
@@ -102,11 +102,13 @@ class TestFormatImageResult:
             output="Generated but files missing",
         )
 
-        response = format_image_result(result, [missing1, missing2])
+        payload = error_payload(format_image_result(result, [missing1, missing2]))
 
-        assert response["success"] is True
-        assert response["message"] == "Generated but files missing"
-        assert response["images"] == []
+        assert str(missing1) in payload["message"]
+        assert str(missing2) in payload["message"]
+        assert payload["message"].startswith(
+            "Output file missing after a successful call: "
+        )
 
     def test_success_with_mixed_existing_and_missing(self, tmp_path):
         """Test result with some files existing and some missing."""
@@ -121,6 +123,10 @@ class TestFormatImageResult:
         assert response["success"] is True
         assert len(response["images"]) == 1
         assert response["images"][0]["path"] == str(existing.absolute())
+        assert response["images"][0]["mime_type"] == "image/png"
+        assert response["warnings"] == [
+            f"Output file missing after a successful call: {missing.absolute()}"
+        ]
 
     def test_failure_result(self):
         """Test failed result returns error message."""

@@ -1,0 +1,3272 @@
+{
+  "advanced_edit": {
+    "additionalProperties": false,
+    "description": "Result of an image tool: the saved images and the settings used.",
+    "properties": {
+      "details": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Request settings reported by the API client"
+      },
+      "edit_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: the edit mode applied"
+      },
+      "errors": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: one message per failed image"
+      },
+      "grounding_sources": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Search sources when grounding was used"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Output size tier"
+      },
+      "images": {
+        "description": "Every saved image; images[0].path is the main output",
+        "items": {
+          "additionalProperties": false,
+          "description": "An image file the tool wrote.",
+          "properties": {
+            "mime_type": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "image/png, image/jpeg or image/webp"
+            },
+            "path": {
+              "description": "Absolute path of the saved file",
+              "type": "string"
+            },
+            "size_bytes": {
+              "description": "File size in bytes",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "size_bytes"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "mask_used": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: a mask guided the edit"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "method": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "How the output was made, e.g. generative"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Image model used"
+      },
+      "operation": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "transform_image: the operation applied"
+      },
+      "output_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].path (transform_image, upscale_image, advanced_edit); read images[0].path instead"
+      },
+      "output_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: output [width, height]"
+      },
+      "partial_failure": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: some images failed"
+      },
+      "size_bytes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].size_bytes (transform_image); read images[0].size_bytes instead"
+      },
+      "source_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: source [width, height]"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "upscale_factor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: x2 or x4"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "analyze_image": {
+    "additionalProperties": false,
+    "description": "Result of analyze_image.",
+    "properties": {
+      "analysis": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The model's answer"
+      },
+      "image_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Absolute path of the analyzed image"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "apply_template": {
+    "additionalProperties": false,
+    "description": "Result of apply_template.",
+    "properties": {
+      "available_templates": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Failure only: every template name"
+      },
+      "category": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Template category"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Template name"
+      },
+      "recommended_aspect_ratio": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Aspect ratio the template suits"
+      },
+      "recommended_model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Model the template suits"
+      },
+      "rendered_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Ready-to-use prompt"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "batch_generate": {
+    "additionalProperties": false,
+    "description": "Result of batch_generate.",
+    "properties": {
+      "failed": {
+        "default": 0,
+        "description": "Images that failed",
+        "type": "integer"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "results": {
+        "description": "One entry per prompt, in order",
+        "items": {
+          "additionalProperties": false,
+          "description": "One prompt of a batch.",
+          "properties": {
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Why this image failed"
+            },
+            "index": {
+              "description": "Position of the prompt in the request",
+              "type": "integer"
+            },
+            "output_path": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Absolute path of the saved image"
+            },
+            "prompt": {
+              "description": "The prompt, cut to 100 characters",
+              "type": "string"
+            },
+            "success": {
+              "description": "True when this image was saved",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "index",
+            "prompt",
+            "success"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "succeeded": {
+        "default": 0,
+        "description": "Images saved",
+        "type": "integer"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "total": {
+        "default": 0,
+        "description": "Number of prompts",
+        "type": "integer"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "compare_images": {
+    "additionalProperties": false,
+    "description": "Result of compare_images.",
+    "properties": {
+      "comparison": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The comparison"
+      },
+      "image_count": {
+        "default": 0,
+        "description": "Number of images compared",
+        "type": "integer"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "detect_objects": {
+    "additionalProperties": false,
+    "description": "Result of detect_objects.",
+    "properties": {
+      "count": {
+        "default": 0,
+        "description": "Number of detections",
+        "type": "integer"
+      },
+      "detections": {
+        "description": "Detected objects",
+        "items": {
+          "additionalProperties": true,
+          "description": "One detected object, as the model returned it.",
+          "properties": {
+            "box_2d": {
+              "default": null,
+              "description": "[y_min, x_min, y_max, x_max] normalized to 0-1000",
+              "title": "Box 2D"
+            },
+            "confidence": {
+              "default": null,
+              "description": "high, medium or low",
+              "title": "Confidence"
+            },
+            "label": {
+              "default": null,
+              "description": "Object label",
+              "title": "Label"
+            }
+          },
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "image_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Absolute path of the image"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "edit_image": {
+    "additionalProperties": false,
+    "description": "Result of an image tool: the saved images and the settings used.",
+    "properties": {
+      "details": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Request settings reported by the API client"
+      },
+      "edit_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: the edit mode applied"
+      },
+      "errors": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: one message per failed image"
+      },
+      "grounding_sources": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Search sources when grounding was used"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Output size tier"
+      },
+      "images": {
+        "description": "Every saved image; images[0].path is the main output",
+        "items": {
+          "additionalProperties": false,
+          "description": "An image file the tool wrote.",
+          "properties": {
+            "mime_type": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "image/png, image/jpeg or image/webp"
+            },
+            "path": {
+              "description": "Absolute path of the saved file",
+              "type": "string"
+            },
+            "size_bytes": {
+              "description": "File size in bytes",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "size_bytes"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "mask_used": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: a mask guided the edit"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "method": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "How the output was made, e.g. generative"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Image model used"
+      },
+      "operation": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "transform_image: the operation applied"
+      },
+      "output_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].path (transform_image, upscale_image, advanced_edit); read images[0].path instead"
+      },
+      "output_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: output [width, height]"
+      },
+      "partial_failure": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: some images failed"
+      },
+      "size_bytes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].size_bytes (transform_image); read images[0].size_bytes instead"
+      },
+      "source_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: source [width, height]"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "upscale_factor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: x2 or x4"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "edit_video": {
+    "additionalProperties": false,
+    "description": "Result of generate_video and edit_video.",
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "16:9 or 9:16"
+      },
+      "duration_seconds": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Requested clip length in seconds"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Video model used"
+      },
+      "resolution": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Output resolution"
+      },
+      "size_bytes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Size of the saved MP4 in bytes"
+      },
+      "source_video": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "edit_video: absolute path of the source"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "task": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate, edit, extend or upscale"
+      },
+      "video_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Absolute path of the saved MP4"
+      },
+      "video_uri": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "gs:// URI when the video was written to GCS"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "estimate_cost": {
+    "additionalProperties": false,
+    "description": "Result of estimate_cost.",
+    "properties": {
+      "estimates": {
+        "description": "One entry per model priced",
+        "items": {
+          "additionalProperties": false,
+          "description": "Price of one model for the requested operation.",
+          "properties": {
+            "model": {
+              "description": "Model ID",
+              "type": "string"
+            },
+            "total_cost_usd": {
+              "description": "unit_cost_usd times the count",
+              "type": "number"
+            },
+            "unit_cost_usd": {
+              "description": "Price per image, call or clip",
+              "type": "number"
+            }
+          },
+          "required": [
+            "model",
+            "unit_cost_usd",
+            "total_cost_usd"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Single-model request: the model"
+      },
+      "note": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Pricing caveat"
+      },
+      "number_of_images": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Images, calls or clips priced"
+      },
+      "operation": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Priced operation"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "total_cost_usd": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Single-model request: total price"
+      },
+      "unit_cost_usd": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Single-model request: price per unit"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "evaluate_image": {
+    "additionalProperties": false,
+    "description": "Result of evaluate_image.",
+    "properties": {
+      "answers": {
+        "additionalProperties": {
+          "additionalProperties": true,
+          "description": "One calibrated answer from the Decisions API.",
+          "properties": {
+            "choice": {
+              "default": null,
+              "description": "choice: chosen option ID",
+              "title": "Choice"
+            },
+            "confidence": {
+              "default": null,
+              "description": "Calibrated confidence",
+              "title": "Confidence"
+            },
+            "legend": {
+              "default": null,
+              "description": "Labels for the probabilities",
+              "title": "Legend"
+            },
+            "noul": {
+              "default": null,
+              "description": "noul: calibrated yes/no belief",
+              "title": "Noul"
+            },
+            "probabilities": {
+              "default": null,
+              "description": "Per-option probabilities",
+              "title": "Probabilities"
+            },
+            "score": {
+              "default": null,
+              "description": "score: chosen rubric level",
+              "title": "Score"
+            },
+            "type": {
+              "default": null,
+              "description": "noul, choice or score",
+              "title": "Type"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Answers keyed by question ID",
+        "type": "object"
+      },
+      "image_count": {
+        "default": 0,
+        "description": "Images evaluated",
+        "type": "integer"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Decision model used"
+      },
+      "question_count": {
+        "default": 0,
+        "description": "Questions answered",
+        "type": "integer"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "extract_text": {
+    "additionalProperties": false,
+    "description": "Result of extract_text.",
+    "properties": {
+      "blocks": {
+        "description": "Text blocks; empty when the reply was not parsed as JSON",
+        "items": {
+          "additionalProperties": true,
+          "description": "One OCR block, as the model returned it.",
+          "properties": {
+            "confidence": {
+              "default": null,
+              "description": "high, medium or low",
+              "title": "Confidence"
+            },
+            "text": {
+              "default": null,
+              "description": "Text of the block",
+              "title": "Text"
+            }
+          },
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "image_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Absolute path of the image"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "text": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "All extracted text"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "generate_image": {
+    "additionalProperties": false,
+    "description": "Result of an image tool: the saved images and the settings used.",
+    "properties": {
+      "details": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Request settings reported by the API client"
+      },
+      "edit_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: the edit mode applied"
+      },
+      "errors": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: one message per failed image"
+      },
+      "grounding_sources": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Search sources when grounding was used"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Output size tier"
+      },
+      "images": {
+        "description": "Every saved image; images[0].path is the main output",
+        "items": {
+          "additionalProperties": false,
+          "description": "An image file the tool wrote.",
+          "properties": {
+            "mime_type": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "image/png, image/jpeg or image/webp"
+            },
+            "path": {
+              "description": "Absolute path of the saved file",
+              "type": "string"
+            },
+            "size_bytes": {
+              "description": "File size in bytes",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "size_bytes"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "mask_used": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: a mask guided the edit"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "method": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "How the output was made, e.g. generative"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Image model used"
+      },
+      "operation": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "transform_image: the operation applied"
+      },
+      "output_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].path (transform_image, upscale_image, advanced_edit); read images[0].path instead"
+      },
+      "output_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: output [width, height]"
+      },
+      "partial_failure": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: some images failed"
+      },
+      "size_bytes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].size_bytes (transform_image); read images[0].size_bytes instead"
+      },
+      "source_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: source [width, height]"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "upscale_factor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: x2 or x4"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "generate_video": {
+    "additionalProperties": false,
+    "description": "Result of generate_video and edit_video.",
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "16:9 or 9:16"
+      },
+      "duration_seconds": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Requested clip length in seconds"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Video model used"
+      },
+      "resolution": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Output resolution"
+      },
+      "size_bytes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Size of the saved MP4 in bytes"
+      },
+      "source_video": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "edit_video: absolute path of the source"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "task": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate, edit, extend or upscale"
+      },
+      "video_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Absolute path of the saved MP4"
+      },
+      "video_uri": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "gs:// URI when the video was written to GCS"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "get_generation_details": {
+    "additionalProperties": false,
+    "description": "Result of get_generation_details.\n\nentry holds the history entry. Its keys other than success are also\ncopied to the top level for one minor release; the entry's own success\nis only under entry.",
+    "properties": {
+      "entry": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "description": "One generation history entry.",
+            "properties": {
+              "error": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Failure reason"
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Generation ID"
+              },
+              "model": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Model used"
+              },
+              "output_paths": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Files the generation wrote"
+              },
+              "params": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Main request parameters"
+              },
+              "success": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Whether the generation succeeded"
+              },
+              "timestamp": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "ISO 8601 time"
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Tool that ran"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The history entry"
+      },
+      "error": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated: entry.error"
+      },
+      "id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated: entry.id"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated: entry.model"
+      },
+      "output_paths": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated: entry.output_paths"
+      },
+      "params": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated: entry.params"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "timestamp": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated: entry.timestamp"
+      },
+      "tool": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated: entry.tool"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "get_server_info": {
+    "additionalProperties": false,
+    "description": "Result of get_server_info.",
+    "properties": {
+      "backend": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "location": {
+                "description": "Vertex AI location",
+                "type": "string"
+              },
+              "name": {
+                "description": "gemini_api or vertex_ai",
+                "type": "string"
+              },
+              "project_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Vertex AI project, if any"
+              }
+            },
+            "required": [
+              "name",
+              "project_id",
+              "location"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "features": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Feature overview"
+      },
+      "imagen": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "default_aspect_ratio": {
+                "description": "Default aspect ratio",
+                "type": "string"
+              },
+              "default_model": {
+                "description": "Default image model",
+                "type": "string"
+              },
+              "default_temperature": {
+                "description": "Default temperature",
+                "type": "number"
+              }
+            },
+            "required": [
+              "default_model",
+              "default_aspect_ratio",
+              "default_temperature"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "server": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "log_level": {
+                "description": "Log level",
+                "type": "string"
+              },
+              "name": {
+                "description": "Server name",
+                "type": "string"
+              },
+              "version": {
+                "description": "Running server version",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "version",
+              "log_level"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "storage": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "allowed_input_dirs": {
+                "description": "Input allowlist; empty means any readable path",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "output_directory": {
+                "description": "Absolute output directory",
+                "type": "string"
+              }
+            },
+            "required": [
+              "output_directory",
+              "allowed_input_dirs"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "tools": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Tool names by group"
+      },
+      "vertex_ai": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "active": {
+                "description": "Vertex AI is the active backend",
+                "type": "boolean"
+              },
+              "enabled": {
+                "description": "A Vertex AI project is configured",
+                "type": "boolean"
+              },
+              "location": {
+                "description": "Vertex AI location",
+                "type": "string"
+              },
+              "project_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Vertex AI project, if any"
+              },
+              "setup": {
+                "description": "How to enable Vertex AI",
+                "type": "string"
+              }
+            },
+            "required": [
+              "enabled",
+              "active",
+              "project_id",
+              "location",
+              "setup"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "list_available_models": {
+    "additionalProperties": false,
+    "description": "Result of list_available_models.",
+    "properties": {
+      "analysis_models": {
+        "description": "Analysis and text models",
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "decision_models": {
+        "description": "Decision models (evaluate_image)",
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "models": {
+        "description": "Image models",
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "note": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Usage note"
+      },
+      "recommendation": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Model selection guidance"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "video_models": {
+        "description": "Video models",
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "list_history": {
+    "additionalProperties": false,
+    "description": "Result of list_history.",
+    "properties": {
+      "count": {
+        "default": 0,
+        "description": "Entries in this page",
+        "type": "integer"
+      },
+      "entries": {
+        "description": "Entries, newest first",
+        "items": {
+          "additionalProperties": true,
+          "description": "One generation history entry.",
+          "properties": {
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Failure reason"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Generation ID"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Model used"
+            },
+            "output_paths": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Files the generation wrote"
+            },
+            "params": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Main request parameters"
+            },
+            "success": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Whether the generation succeeded"
+            },
+            "timestamp": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "ISO 8601 time"
+            },
+            "tool": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Tool that ran"
+            }
+          },
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "limit": {
+        "default": 0,
+        "description": "Page size requested",
+        "type": "integer"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "offset": {
+        "default": 0,
+        "description": "Entries skipped",
+        "type": "integer"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "total": {
+        "default": 0,
+        "description": "Entries matching the filter",
+        "type": "integer"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "list_templates": {
+    "additionalProperties": false,
+    "description": "Result of list_templates.",
+    "properties": {
+      "categories": {
+        "description": "Every template category",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "count": {
+        "default": 0,
+        "description": "Number of templates listed",
+        "type": "integer"
+      },
+      "filter": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Category filter used"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "templates": {
+        "description": "Templates from prompts.yaml",
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "optimize_prompt": {
+    "additionalProperties": false,
+    "description": "Result of optimize_prompt.",
+    "properties": {
+      "enhanced_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The rewritten prompt"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "original_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Input prompt"
+      },
+      "style": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Requested style"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "remove_background": {
+    "additionalProperties": false,
+    "description": "Result of an image tool: the saved images and the settings used.",
+    "properties": {
+      "details": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Request settings reported by the API client"
+      },
+      "edit_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: the edit mode applied"
+      },
+      "errors": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: one message per failed image"
+      },
+      "grounding_sources": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Search sources when grounding was used"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Output size tier"
+      },
+      "images": {
+        "description": "Every saved image; images[0].path is the main output",
+        "items": {
+          "additionalProperties": false,
+          "description": "An image file the tool wrote.",
+          "properties": {
+            "mime_type": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "image/png, image/jpeg or image/webp"
+            },
+            "path": {
+              "description": "Absolute path of the saved file",
+              "type": "string"
+            },
+            "size_bytes": {
+              "description": "File size in bytes",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "size_bytes"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "mask_used": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: a mask guided the edit"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "method": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "How the output was made, e.g. generative"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Image model used"
+      },
+      "operation": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "transform_image: the operation applied"
+      },
+      "output_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].path (transform_image, upscale_image, advanced_edit); read images[0].path instead"
+      },
+      "output_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: output [width, height]"
+      },
+      "partial_failure": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: some images failed"
+      },
+      "size_bytes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].size_bytes (transform_image); read images[0].size_bytes instead"
+      },
+      "source_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: source [width, height]"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "upscale_factor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: x2 or x4"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "transform_image": {
+    "additionalProperties": false,
+    "description": "Result of an image tool: the saved images and the settings used.",
+    "properties": {
+      "details": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Request settings reported by the API client"
+      },
+      "edit_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: the edit mode applied"
+      },
+      "errors": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: one message per failed image"
+      },
+      "grounding_sources": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Search sources when grounding was used"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Output size tier"
+      },
+      "images": {
+        "description": "Every saved image; images[0].path is the main output",
+        "items": {
+          "additionalProperties": false,
+          "description": "An image file the tool wrote.",
+          "properties": {
+            "mime_type": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "image/png, image/jpeg or image/webp"
+            },
+            "path": {
+              "description": "Absolute path of the saved file",
+              "type": "string"
+            },
+            "size_bytes": {
+              "description": "File size in bytes",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "size_bytes"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "mask_used": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: a mask guided the edit"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "method": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "How the output was made, e.g. generative"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Image model used"
+      },
+      "operation": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "transform_image: the operation applied"
+      },
+      "output_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].path (transform_image, upscale_image, advanced_edit); read images[0].path instead"
+      },
+      "output_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: output [width, height]"
+      },
+      "partial_failure": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: some images failed"
+      },
+      "size_bytes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].size_bytes (transform_image); read images[0].size_bytes instead"
+      },
+      "source_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: source [width, height]"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "upscale_factor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: x2 or x4"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "upscale_image": {
+    "additionalProperties": false,
+    "description": "Result of an image tool: the saved images and the settings used.",
+    "properties": {
+      "details": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Request settings reported by the API client"
+      },
+      "edit_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: the edit mode applied"
+      },
+      "errors": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: one message per failed image"
+      },
+      "grounding_sources": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Search sources when grounding was used"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Output size tier"
+      },
+      "images": {
+        "description": "Every saved image; images[0].path is the main output",
+        "items": {
+          "additionalProperties": false,
+          "description": "An image file the tool wrote.",
+          "properties": {
+            "mime_type": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "image/png, image/jpeg or image/webp"
+            },
+            "path": {
+              "description": "Absolute path of the saved file",
+              "type": "string"
+            },
+            "size_bytes": {
+              "description": "File size in bytes",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "size_bytes"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "mask_used": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: a mask guided the edit"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "method": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "How the output was made, e.g. generative"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Image model used"
+      },
+      "operation": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "transform_image: the operation applied"
+      },
+      "output_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].path (transform_image, upscale_image, advanced_edit); read images[0].path instead"
+      },
+      "output_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: output [width, height]"
+      },
+      "partial_failure": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: some images failed"
+      },
+      "size_bytes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].size_bytes (transform_image); read images[0].size_bytes instead"
+      },
+      "source_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: source [width, height]"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "upscale_factor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: x2 or x4"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  }
+}

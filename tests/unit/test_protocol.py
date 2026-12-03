@@ -582,6 +582,7 @@ async def test_batch_partial_success_is_not_error(
     async def generate(**kwargs: Any) -> GenerationResult:
         if kwargs["prompt"] == "fails":
             return _quota_failure()
+        _png(Path(kwargs["output_path"]))
         return GenerationResult(success=True, output="ok")
 
     fake_client.generate = AsyncMock(side_effect=generate)
@@ -1183,6 +1184,7 @@ async def test_batch_reports_one_step_per_image(
         await asyncio.sleep(0.01)
         if kwargs["prompt"] == "b":
             raise RuntimeError("quota")
+        _png(Path(kwargs["output_path"]))
         return GenerationResult(success=True, output="ok")
 
     fake_client.generate = AsyncMock(side_effect=generate)
