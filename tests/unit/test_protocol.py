@@ -25,13 +25,13 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StdioTransport
 from mcp.server.session import ServerSession
 from mcp.shared.exceptions import MCPError
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, ResourceLink, TextContent
 from PIL import Image
 
 from pixelforge_mcp import config as config_module
 from pixelforge_mcp import server as server_module
-from pixelforge_mcp.catalog import TOOL_CATALOG
-from pixelforge_mcp.config import VERSION, Config
+from pixelforge_mcp.catalog import TOOL_CATALOG, file_tools
+from pixelforge_mcp.config import RESOURCE_LINKS_ENV, VERSION, Config
 from pixelforge_mcp.icons import WEBSITE_URL
 from pixelforge_mcp.server import mcp
 from pixelforge_mcp.timeouts import (
@@ -2207,3 +2207,238 @@ async def test_server_info_reports_limits(isolated_config: Config) -> None:
     assert limits["max_concurrent_billed_calls"] == 4
     assert limits["max_billed_units_per_minute"] == 60
     assert "second of video" in limits["unit"]
+
+
+# ------------------------------------------------------------------
+# Optional resource_link blocks (PIXELFORGE_RESOURCE_LINKS)
+# ------------------------------------------------------------------
+
+FILE_TOOLS = {*OUTPUT_TOOLS, "batch_generate"}
+
+
+def test_catalog_marks_every_file_tool() -> None:
+    assert set(file_tools()) == FILE_TOOLS
+
+
+def _rendering(**data: Any) -> AsyncMock:
+    """A fake billed call that writes its output: a PNG, or bytes for video."""
+
+    async def render(**kwargs: Any) -> GenerationResult:
+        out = Path(kwargs["output_path"])
+        if out.suffix == ".png":
+            write_image(out)
+            return GenerationResult(success=True, output="ok", data={})
+        out.write_bytes(b"video bytes")
+        return GenerationResult(
+            success=True, output="ok", data={"video_path": str(out), **data}
+        )
+
+    return AsyncMock(side_effect=render)
+
+
+def _text_and_links(result: CallToolResult) -> list[ResourceLink]:
+    """Assert the JSON text block comes first and equals structuredContent."""
+    assert result.is_error is False, result.structured_content
+    first = result.content[0]
+    assert isinstance(first, TextContent)
+    assert json.loads(first.text) == result.structured_content
+    links = result.content[1:]
+    assert all(isinstance(link, ResourceLink) for link in links)
+    return [link for link in links if isinstance(link, ResourceLink)]
+
+
+def _assert_link(link: ResourceLink, mime_type: str) -> Path:
+    uri = str(link.uri)
+    assert uri.startswith("file://")
+    path = Path(uri.removeprefix("file://"))
+    assert path.is_absolute() and path.is_file()
+    assert link.name == path.name
+    assert link.mime_type == mime_type
+    assert link.size == path.stat().st_size
+    return path
+
+
+async def _generate_two(mode: str) -> CallToolResult:
+    async with Client(mcp, mode=mode) as client:
+        return await client.call_tool(
+            "generate_image", {"prompt": "a red bicycle", "number_of_images": 2}
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_resource_links_off_by_default(
+    mode: str, output_config: Config, fake_client: Mock
+) -> None:
+    """Without the flag a file tool returns only the JSON text block."""
+    fake_client.generate = _rendering()
+    result = await _generate_two(mode)
+    assert _text_and_links(result) == []
+    assert len(result.content) == 1
+    assert len(result.structured_content["images"]) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("value", ["0", "false", "", "off"])
+async def test_resource_links_stay_off_for_false_values(
+    mode: str,
+    value: str,
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, value)
+    fake_client.generate = _rendering()
+    result = await _generate_two(mode)
+    assert len(result.content) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_generate_image_links_each_saved_image(
+    mode: str,
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the flag on: [text, link, link], structuredContent unchanged."""
+    fake_client.generate = _rendering()
+    plain = (await _generate_two(mode)).structured_content
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "1")
+    result = await _generate_two(mode)
+    links = _text_and_links(result)
+    assert len(links) == 2
+    payload = result.structured_content
+    assert payload is not None
+    assert [str(_assert_link(link, "image/png")) for link in links] == [
+        image["path"] for image in payload["images"]
+    ]
+    assert plain is not None
+    without_paths = [
+        {k: v for k, v in image.items() if k != "path"} for image in payload["images"]
+    ]
+    assert without_paths == [
+        {k: v for k, v in image.items() if k != "path"} for image in plain["images"]
+    ]
+    assert {k: v for k, v in payload.items() if k != "images"} == {
+        k: v for k, v in plain.items() if k != "images"
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_resource_links_leave_the_output_schema_alone(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with Client(mcp, mode=mode) as client:
+        before = {t.name: t.output_schema for t in await client.list_tools()}
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "true")
+    async with Client(mcp, mode=mode) as client:
+        after = {t.name: t.output_schema for t in await client.list_tools()}
+    assert before == after
+    assert all(schema is not None for schema in after.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", sorted(OUTPUT_TOOLS))
+async def test_every_output_tool_links_its_file(
+    tool: str,
+    output_config: Config,
+    fake_client: Mock,
+    input_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    method, ext = OUTPUT_TOOLS[tool]
+    if method:
+        setattr(fake_client, method, _rendering())
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "yes")
+    args = _output_tool_args(tool, input_dir)
+    for mode in MODES:
+        async with Client(mcp, mode=mode) as client:
+            result = await client.call_tool(tool, args, raise_on_error=False)
+        links = _text_and_links(result)
+        assert len(links) == 1, mode
+        mime_type = "video/mp4" if ext == ".mp4" else "image/png"
+        path = _assert_link(links[0], mime_type)
+        assert path.parent == output_config.storage.output_dir.resolve()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_batch_links_only_saved_images(
+    mode: str,
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def generate(**kwargs: Any) -> GenerationResult:
+        if kwargs["prompt"] == "fails":
+            return _quota_failure()
+        _png(Path(kwargs["output_path"]))
+        return GenerationResult(success=True, output="ok")
+
+    fake_client.generate = AsyncMock(side_effect=generate)
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "1")
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "batch_generate", {"prompts": ["one", "fails", "three"]}
+        )
+    links = _text_and_links(result)
+    payload = result.structured_content
+    assert payload is not None
+    saved = [r["output_path"] for r in payload["results"] if r["success"]]
+    assert len(saved) == 2
+    assert [str(_assert_link(link, "image/png")) for link in links] == saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_failed_call_gets_no_links(
+    mode: str,
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_client.generate = AsyncMock(return_value=_quota_failure())
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "1")
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "generate_image", {"prompt": "a red bicycle"}, raise_on_error=False
+        )
+    _failed(result)
+    assert len(result.content) == 1
+
+
+@pytest.mark.asyncio
+async def test_video_in_cloud_storage_only_gets_no_link(
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A video that only went to a gs:// URI has no local file to link."""
+    fake_client.generate_video = AsyncMock(
+        return_value=GenerationResult(
+            success=True,
+            output="ok",
+            data={
+                "video_path": str(output_config.storage.output_dir / "gone.mp4"),
+                "video_uri": "gs://bucket/clip.mp4",
+            },
+        )
+    )
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "1")
+    async with Client(mcp) as client:
+        result = await client.call_tool("generate_video", {"prompt": "a red bicycle"})
+    assert _text_and_links(result) == []
+    assert result.structured_content["video_uri"] == "gs://bucket/clip.mp4"
+
+
+@pytest.mark.asyncio
+async def test_tools_without_files_get_no_links(
+    isolated_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "1")
+    async with Client(mcp) as client:
+        result = await client.call_tool("get_server_info", {})
+    assert len(result.content) == 1

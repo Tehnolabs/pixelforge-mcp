@@ -18,20 +18,40 @@ class ToolInfo(NamedTuple):
     """True when the tool calls Google and is billed per call."""
     writes_history: bool
     """True when a successful run is logged to the generation history."""
+    writes_files: bool = False
+    """True when a successful run saves image or video files."""
 
 
 TOOL_GROUPS = ("generation", "video", "analysis", "utility", "history")
 
 TOOL_CATALOG: Dict[str, ToolInfo] = {
-    "generate_image": ToolInfo("generation", billed=True, writes_history=True),
-    "edit_image": ToolInfo("generation", billed=True, writes_history=True),
-    "remove_background": ToolInfo("generation", billed=True, writes_history=True),
-    "transform_image": ToolInfo("generation", billed=False, writes_history=True),
-    "upscale_image": ToolInfo("generation", billed=True, writes_history=False),
-    "advanced_edit": ToolInfo("generation", billed=True, writes_history=False),
-    "batch_generate": ToolInfo("generation", billed=True, writes_history=True),
-    "generate_video": ToolInfo("video", billed=True, writes_history=True),
-    "edit_video": ToolInfo("video", billed=True, writes_history=True),
+    "generate_image": ToolInfo(
+        "generation", billed=True, writes_history=True, writes_files=True
+    ),
+    "edit_image": ToolInfo(
+        "generation", billed=True, writes_history=True, writes_files=True
+    ),
+    "remove_background": ToolInfo(
+        "generation", billed=True, writes_history=True, writes_files=True
+    ),
+    "transform_image": ToolInfo(
+        "generation", billed=False, writes_history=True, writes_files=True
+    ),
+    "upscale_image": ToolInfo(
+        "generation", billed=True, writes_history=False, writes_files=True
+    ),
+    "advanced_edit": ToolInfo(
+        "generation", billed=True, writes_history=False, writes_files=True
+    ),
+    "batch_generate": ToolInfo(
+        "generation", billed=True, writes_history=True, writes_files=True
+    ),
+    "generate_video": ToolInfo(
+        "video", billed=True, writes_history=True, writes_files=True
+    ),
+    "edit_video": ToolInfo(
+        "video", billed=True, writes_history=True, writes_files=True
+    ),
     "analyze_image": ToolInfo("analysis", billed=True, writes_history=False),
     "extract_text": ToolInfo("analysis", billed=True, writes_history=False),
     "detect_objects": ToolInfo("analysis", billed=True, writes_history=False),
@@ -60,6 +80,11 @@ def tools_by_group() -> Dict[str, List[str]]:
         group: [name for name, info in TOOL_CATALOG.items() if info.group == group]
         for group in TOOL_GROUPS
     }
+
+
+def file_tools() -> List[str]:
+    """Tools whose successful runs save image or video files."""
+    return [name for name, info in TOOL_CATALOG.items() if info.writes_files]
 
 
 def history_tools() -> List[str]:

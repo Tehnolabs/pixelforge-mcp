@@ -16,11 +16,17 @@ from fastmcp.server.dependencies import get_context
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 from mcp.shared.exceptions import MCPError
-from mcp.types import ToolAnnotations
+from mcp.types import ResourceLink, ToolAnnotations
 from pydantic import ValidationError
 
-from .catalog import TOOL_CATALOG, history_tools, tool_tags, tools_by_group
-from .config import VERSION, LimitsConfig, get_config
+from .catalog import (
+    TOOL_CATALOG,
+    file_tools,
+    history_tools,
+    tool_tags,
+    tools_by_group,
+)
+from .config import VERSION, LimitsConfig, get_config, resource_links_enabled
 from .guard import (
     BILLED_TOOLS,
     SLOT_WAIT_SEC,
@@ -65,6 +71,7 @@ from .utils.validation import (
     DEFAULT_MODEL,
     FORMAT_EXTENSIONS,
     QUALITY_PRESETS,
+    VIDEO_MIME_TYPES,
     AdvancedEditInput,
     AdvancedEditModeParam,
     AnalysisModelParam,
@@ -295,6 +302,89 @@ class BilledCallGuard(Middleware):
 
 BILLED_CALL_GUARD = BilledCallGuard()
 mcp.add_middleware(BILLED_CALL_GUARD)
+
+
+# Tools whose successful results list saved files; only these get links.
+FILE_TOOLS = frozenset(file_tools())
+
+
+def _saved_file_paths(payload: Dict[str, Any]) -> List[str]:
+    """Local files a successful result lists, in result order.
+
+    Image tools list ``images[].path``, batch_generate the ``output_path``
+    of each item that succeeded, and the video tools ``video_path`` (absent
+    when the video only went to ``video_uri``, which gets no link).
+    """
+    paths: List[str] = []
+    for image in payload.get("images") or []:
+        if isinstance(image, dict) and image.get("path"):
+            paths.append(str(image["path"]))
+    for item in payload.get("results") or []:
+        if isinstance(item, dict) and item.get("success") and item.get("output_path"):
+            paths.append(str(item["output_path"]))
+    if payload.get("video_path"):
+        paths.append(str(payload["video_path"]))
+    return paths
+
+
+def _file_links(paths: List[str]) -> List[ResourceLink]:
+    """One file:// resource_link per listed file that is on disk."""
+    links: List[ResourceLink] = []
+    seen: set[str] = set()
+    for raw in paths:
+        path = Path(raw).absolute()
+        if not path.is_file():
+            continue
+        uri = path.as_uri()
+        if uri in seen:
+            continue
+        seen.add(uri)
+        suffix = path.suffix.lower()
+        links.append(
+            ResourceLink(
+                type="resource_link",
+                uri=uri,
+                name=path.name,
+                mime_type=_IMAGE_MIME_TYPES.get(suffix) or VIDEO_MIME_TYPES.get(suffix),
+                size=path.stat().st_size,
+            )
+        )
+    return links
+
+
+class ResourceLinkMiddleware(Middleware):
+    """Add a resource_link block per saved file when PIXELFORGE_RESOURCE_LINKS is on.
+
+    The JSON text block stays first and structuredContent is unchanged, so
+    the outputSchema each tool advertises still holds. Failures, refusals
+    and tools that write no files pass through untouched. The flag is read
+    on every call and is off by default: the links point at local files
+    that hosts must open themselves, since the server lists no resources.
+    """
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[mt.CallToolRequestParams],
+        call_next: CallNext[mt.CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        result = await call_next(context)
+        if context.message.name not in FILE_TOOLS or not resource_links_enabled():
+            return result
+        payload = result.structured_content
+        if result.is_error or not payload or payload.get("success") is not True:
+            return result
+        links = _file_links(_saved_file_paths(payload))
+        if not links:
+            return result
+        return ToolResult(
+            content=[*result.content, *links],
+            structured_content=payload,
+            meta=result.meta,
+            is_error=result.is_error,
+        )
+
+
+mcp.add_middleware(ResourceLinkMiddleware())
 
 
 # Tool annotation presets. Hosts use these hints to decide when to ask for
