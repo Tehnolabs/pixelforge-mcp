@@ -292,6 +292,10 @@ Generations, upscales, batches and video renders can take minutes. When the clie
 
 Nothing is sent when the call carries no `progressToken`, and no notification follows the result. Tool results do not change. Cancelling a call (for example a client timeout) cancels its requests to Google, and a cancelled `batch_generate` logs only the images that finished before the cancellation to history. See [Progress notifications](docs/configuration.md#progress-notifications).
 
+### Time limits
+
+Every tool that calls Google is bounded. Each request to Google times out when a connect, send or read wait exceeds 90 seconds (300 seconds for video), and is tried up to 5 times (twice for video, since every video attempt may be billed). The tool itself stops after 600 seconds (720 seconds for `generate_video` and `edit_video`), a hard upper bound set above the usual worst case of those attempts. Raise the per-attempt limits with `PIXELFORGE_HTTP_TIMEOUT_SEC` and `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC` (10-1800 seconds); the tool timeouts follow, and `get_server_info` reports them under `timeouts`. The plugin sets the Codex and Claude Code tool timeouts to 960 seconds so the host does not give up first. See [Time limits](docs/configuration.md#time-limits).
+
 ### Parameter schemas
 
 Each tool's `inputSchema` lists the allowed values and limits, so a model can pick a valid value without guessing. Closed sets carry an `enum`: aspect ratios, `output_format`, `image_size`, `quality`, `thinking_level`, `grounding`, `safety_setting`, transform `operation`, flip `direction` and watermark `position`, `upscale_factor`, `edit_mode`, prompt `style`, cost `operation`, and the video `aspect_ratio`, `resolution` and `task`. Numbers and lists carry `minimum`/`maximum`, `minItems`/`maxItems` or `minProperties`/`maxProperties`, for example `number_of_images` 1-4, `temperature` 0-2, `duration_seconds` 3-15, `compare_images` 2-10 paths and `batch_generate` 1-10 prompts. Every parameter has a description. `model` stays a free-form string that lists the known IDs under `examples`, so a retired or deprecated ID still gets a message naming its replacement. The tools still accept the letter-case variants they always normalised (`"PNG"`, `"1k"`, `"X2"`); a value outside a closed set or a limit comes back as an `Invalid input: <field>: <reason>` error result from the tool, except the `list_history` `limit` and `offset` bounds, which the MCP framework enforces before the tool runs.
@@ -403,6 +407,10 @@ With a regional location in the message, the request went to a regional Vertex A
 ### "Rate limit exceeded" or "Permission denied"
 
 The message carries Google's own text. A quota `limit: 0`, or "has not been used in project ... or it is disabled", is a project setup limit rather than a model problem: enable the Vertex AI API (or the Generative Language API for an API key), grant `roles/aiplatform.user`, or request a quota increase.
+
+### "timed out"
+
+The request to Google or the tool ran past its time limit. The message says so and warns that the request may still have been processed and billed: check the output directory before retrying. If large renders (4K, `gemini-3-pro-image`, long videos) keep timing out, raise `PIXELFORGE_HTTP_TIMEOUT_SEC` or `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC` and your client's tool timeout with it. See [Time limits](docs/configuration.md#time-limits).
 
 ### "No credentials found"
 

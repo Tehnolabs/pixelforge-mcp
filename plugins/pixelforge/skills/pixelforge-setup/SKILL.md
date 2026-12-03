@@ -43,7 +43,7 @@ The plugin starts the server with `uvx pixelforge-mcp@latest`, so `uv` must be o
 
 ## 4. Decode the error
 
-The server retries 408, 429 and 5xx responses five times with backoff before reporting, so a message that reaches the user is final. Match on the prefix the server emits.
+The server tries 408, 429, 5xx and timed-out requests up to five times (twice for video) with backoff before reporting, so a message that reaches the user is final. Match on the prefix the server emits.
 
 | Message contains | Cause | Fix |
 |---|---|---|
@@ -69,5 +69,6 @@ The server retries 408, 429 and 5xx responses five times with backoff before rep
 - Environment variables override `config/config.yaml`, which the server looks for relative to its own working directory; `PIXELFORGE_CONFIG` points at another file.
 - "Missing" images are in `storage.output_directory`, always an absolute path. It defaults to `generated_images` under the server's working directory, not necessarily the user's project; set `PIXELFORGE_OUTPUT_DIR` (plugin setting "Output directory") to choose it.
 - "outside PIXELFORGE_ALLOWED_INPUT_DIRS" means the optional input allowlist is set (`storage.allowed_input_dirs`); move the file into one of those folders or the output directory (always readable), or extend the list.
+- "timed out" means a request to Google (90 s per attempt, 300 s for video) or the tool (600 s, 720 s for video) hit its limit. It may still have been billed: look in the output directory before retrying. For large renders, raise `PIXELFORGE_HTTP_TIMEOUT_SEC` or `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC` in a manual config, along with the client's tool timeout.
 - Both backends run every tool; nothing extra needs installing for Vertex AI.
 - Plugin tool names carry a plugin prefix, so permission rules or hooks written for a standalone install stop matching after switching to the plugin.
