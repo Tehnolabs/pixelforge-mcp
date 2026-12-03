@@ -202,6 +202,52 @@ class VertexConfig(BaseModel):
     )
 
 
+# Limits on billed tool calls. 0 turns a limit off.
+MAX_CONCURRENT_BILLED_CALLS_ENV = "PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS"
+MAX_BILLED_UNITS_PER_MINUTE_ENV = "PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE"
+DEFAULT_MAX_CONCURRENT_BILLED_CALLS = 4
+DEFAULT_MAX_BILLED_UNITS_PER_MINUTE = 60
+
+
+class LimitsConfig(BaseModel):
+    """Limits on tools that call Google and are billed.
+
+    A billed unit is one image, one analysis, evaluation or prompt call, or
+    one second of video. 0 turns a limit off.
+    """
+
+    max_concurrent_billed_calls: int = Field(
+        default=DEFAULT_MAX_CONCURRENT_BILLED_CALLS,
+        ge=0,
+        description="Billed tool calls that may run at once (0: no limit)",
+    )
+    max_billed_units_per_minute: int = Field(
+        default=DEFAULT_MAX_BILLED_UNITS_PER_MINUTE,
+        ge=0,
+        description="Billed units admitted in any 60-second window (0: no limit)",
+    )
+
+
+def _limit_from_env(name: str) -> Optional[int]:
+    """A non-negative integer limit from the environment, else None.
+
+    A value that is not a whole number, or is negative, is ignored with a
+    warning so a typo cannot stop the server from starting.
+    """
+    raw = env_value(name)
+    if raw is None:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("Ignoring %s=%r: not a whole number", name, raw)
+        return None
+    if value < 0:
+        logger.warning("Ignoring %s=%r: must be 0 or more", name, raw)
+        return None
+    return value
+
+
 class Config(BaseModel):
     """Main configuration."""
 
@@ -209,6 +255,7 @@ class Config(BaseModel):
     storage: StorageConfig = Field(default_factory=lambda: StorageConfig())
     server: ServerConfig = Field(default_factory=lambda: ServerConfig())
     vertex: VertexConfig = Field(default_factory=lambda: VertexConfig())
+    limits: LimitsConfig = Field(default_factory=lambda: LimitsConfig())
 
     @property
     def backend(self) -> str:
@@ -271,6 +318,18 @@ class Config(BaseModel):
             config_data.setdefault("storage", {})["allowed_input_dirs"] = [
                 part.strip() for part in allowed.split(os.pathsep) if part.strip()
             ]
+
+        # Billed-call limits.
+        for env_name, key in (
+            (MAX_CONCURRENT_BILLED_CALLS_ENV, "max_concurrent_billed_calls"),
+            (MAX_BILLED_UNITS_PER_MINUTE_ENV, "max_billed_units_per_minute"),
+        ):
+            limit = _limit_from_env(env_name)
+            if limit is not None:
+                limits = config_data.get("limits")
+                if not isinstance(limits, dict):
+                    limits = config_data["limits"] = {}
+                limits[key] = limit
 
         return cls(**config_data)
 

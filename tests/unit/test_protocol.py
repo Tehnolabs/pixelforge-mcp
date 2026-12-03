@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import fastmcp
+import jsonschema
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StdioTransport
@@ -1857,3 +1858,208 @@ async def test_transform_runs_in_a_worker_thread(
 
     assert result.is_error is False
     assert threads and threading.get_ident() not in threads
+
+
+# ------------------------------------------------------------------
+# Billed-call limits
+# ------------------------------------------------------------------
+
+
+def _saving_generate(
+    delay: float = 0.0, active: list[str] | None = None, peak: list[int] | None = None
+) -> AsyncMock:
+    """A fake generate that writes its PNG; records which prompts overlap."""
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        prompt = kwargs["prompt"]
+        if active is not None and peak is not None:
+            active.append(prompt)
+            peak.append(len(set(active)))
+        try:
+            await asyncio.sleep(delay)
+            _png(Path(kwargs["output_path"]))
+            return GenerationResult(success=True, output="ok")
+        finally:
+            if active is not None:
+                active.remove(prompt)
+
+    return AsyncMock(side_effect=generate)
+
+
+def _limit_hit(result: CallToolResult) -> dict[str, Any]:
+    payload = _failed(result)
+    assert isinstance(payload["retry_after_seconds"], int)
+    assert payload["retry_after_seconds"] > 0
+    return payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_unit_limit_returns_an_error_result(
+    mode: str, output_config: Config, fake_client: Mock
+) -> None:
+    """Over the unit budget: isError with retry_after_seconds, not JSON-RPC."""
+    output_config.limits.max_billed_units_per_minute = 2
+    fake_client.generate = _saving_generate(delay=0.01)
+    async with Client(mcp, mode=mode) as client:
+        first = await client.call_tool(
+            "generate_image", {"prompt": "one"}, raise_on_error=False
+        )
+        assert first.is_error is False
+        second = await client.call_tool(
+            "generate_image",
+            {"prompt": "two", "number_of_images": 2},
+            raise_on_error=False,
+        )
+        payload = _limit_hit(second)
+        assert payload["message"].startswith("Billed-unit limit reached")
+        # Local tools and listing are untouched by the limit.
+        cost = await client.call_tool("estimate_cost", {"operation": "generate"})
+        assert cost.is_error is False
+        assert len(await client.list_tools()) == EXPECTED_TOOLS
+    assert fake_client.generate.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_every_billed_tool_passes_through_the_guard_and_no_local_tool(
+    isolated_config: Config,
+) -> None:
+    """With the budget spent, every billed tool is refused and no local tool.
+
+    Each refusal also conforms to the tool's advertised outputSchema. The
+    Python client skips that check on error results, but the specification
+    asks it of every structured result, so other clients may not.
+    """
+    isolated_config.limits.max_billed_units_per_minute = 1
+    limiter = server_module.BILLED_CALL_GUARD.limiter
+    assert not isinstance(limiter.charge("seed", 1, 1), server_module.Refusal)
+    async with Client(mcp) as client:
+        schemas = {tool.name: tool.output_schema for tool in await client.list_tools()}
+        for name in TOOL_CATALOG:
+            result = await client.call_tool(name, {}, raise_on_error=False)
+            payload = result.structured_content
+            refused = payload is not None and "limit reached" in str(
+                payload.get("message")
+            )
+            assert refused == (name in BILLED_TOOLS), name
+            if refused:
+                assert payload is not None
+                assert result.is_error is True, name
+                assert "retry_after_seconds" in payload, name
+                jsonschema.validate(payload, schemas[name])
+    assert limiter.units_in_window() == 1
+
+
+@pytest.mark.asyncio
+async def test_call_over_the_whole_budget_carries_null_retry_after(
+    isolated_config: Config, fake_client: Mock
+) -> None:
+    """Waiting cannot help: the key is still present, set to null."""
+    isolated_config.limits.max_billed_units_per_minute = 2
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "generate_image",
+            {"prompt": "too many", "number_of_images": 3},
+            raise_on_error=False,
+        )
+        payload = _failed(result)
+        assert payload["retry_after_seconds"] is None
+        assert payload["message"].startswith("Billed-unit limit reached")
+        schema = {t.name: t.output_schema for t in await client.list_tools()}[
+            "generate_image"
+        ]
+        jsonschema.validate(payload, schema)
+    fake_client.generate.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_concurrency_limit_counts_tool_calls(
+    limit: int, output_config: Config, fake_client: Mock
+) -> None:
+    """With one slot, two generate_image calls run one after the other.
+
+    Each call renders two images in parallel, so the fake API sees overlap
+    inside one call either way; the check counts distinct calls (prompts).
+    """
+    output_config.limits.max_concurrent_billed_calls = limit
+    active: list[str] = []
+    peak: list[int] = []
+    fake_client.generate = _saving_generate(delay=0.1, active=active, peak=peak)
+    async with Client(mcp) as client:
+        results = await asyncio.gather(
+            *(
+                client.call_tool(
+                    "generate_image", {"prompt": prompt, "number_of_images": 2}
+                )
+                for prompt in ("first", "second")
+            )
+        )
+    assert all(result.is_error is False for result in results)
+    assert max(peak) == limit
+    assert fake_client.generate.await_count == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_no_free_slot_is_an_error_and_refunds_units(
+    mode: str,
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that waits past SLOT_WAIT_SEC fails and its units are returned."""
+    output_config.limits.max_concurrent_billed_calls = 1
+    monkeypatch.setattr(server_module, "SLOT_WAIT_SEC", 0.1)
+    release = asyncio.Event()
+
+    async def held(**kwargs: Any) -> GenerationResult:
+        await release.wait()
+        _png(Path(kwargs["output_path"]))
+        return GenerationResult(success=True, output="ok")
+
+    fake_client.generate = AsyncMock(side_effect=held)
+    limiter = server_module.BILLED_CALL_GUARD.limiter
+    async with Client(mcp, mode=mode) as client:
+        running = asyncio.create_task(
+            client.call_tool("generate_image", {"prompt": "slow"})
+        )
+        while limiter.active_calls == 0:
+            await asyncio.sleep(0.01)
+        refused = await client.call_tool(
+            "batch_generate", {"prompts": ["a", "b", "c"]}, raise_on_error=False
+        )
+        payload = _limit_hit(refused)
+        assert payload["message"].startswith("Concurrent billed-call limit reached")
+        assert limiter.units_in_window() == 1
+        templates = await client.call_tool("list_templates", {})
+        assert templates.is_error is False
+        release.set()
+        assert (await running).is_error is False
+    assert limiter.active_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_zero_turns_both_limits_off(
+    output_config: Config, fake_client: Mock
+) -> None:
+    output_config.limits.max_concurrent_billed_calls = 0
+    output_config.limits.max_billed_units_per_minute = 0
+    fake_client.generate = _saving_generate()
+    async with Client(mcp) as client:
+        for index in range(20):
+            result = await client.call_tool(
+                "generate_image", {"prompt": f"p{index}", "number_of_images": 4}
+            )
+            assert result.is_error is False
+
+
+@pytest.mark.asyncio
+async def test_server_info_reports_limits(isolated_config: Config) -> None:
+    async with Client(mcp) as client:
+        result = await client.call_tool("get_server_info", {})
+    assert result.structured_content is not None
+    limits = result.structured_content["limits"]
+    assert limits["max_concurrent_billed_calls"] == 4
+    assert limits["max_billed_units_per_minute"] == 60
+    assert "second of video" in limits["unit"]
