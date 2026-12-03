@@ -153,6 +153,15 @@ JSON-configured clients take the same two keys in `env`. Verify with `get_server
 
 An `output_filename` that already exists fails before any API call unless the call passes `overwrite=true`. Input images must be PNG, JPEG or WEBP by content (a camera JPEG that Pillow reports as MPO counts as JPEG) and at most 70 MB; videos at most 70 MB, which base64-encodes to about 93 MB inside Google's 100 MB request limit. `evaluate_image`, `generate_video` and `edit_video` send their files inline and also refuse a combined encoded size over 100 MB. The plugin passes the first two variables through in every host. Details: [docs/configuration.md](docs/configuration.md#file-access).
 
+## Billed-call limits
+
+| Variable | Notes |
+|----------|-------|
+| `PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS` | Billed tool calls that run at once (default 4; a call waits up to 30 s for a slot). `0` turns the limit off |
+| `PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE` | Billed units per 60 seconds (default 60): one image, one analysis/evaluation/prompt call, or one second of video. `0` turns the limit off |
+
+The 14 billed tools pass through both limits; local tools never do. A refused call makes no request to Google and returns `isError: true` with `{"success": false, "message": ..., "retry_after_seconds": n}`. YAML: `limits.max_concurrent_billed_calls`, `limits.max_billed_units_per_minute`. `get_server_info` reports them under `limits`. Details: [docs/configuration.md](docs/configuration.md#billed-call-limits).
+
 ## Available Tools (22)
 
 ### Generation
@@ -243,6 +252,8 @@ export PATH="$HOME/.local/bin:$PATH"
 
 **"timed out"** — A request to Google or the tool ran past its time limit; the request may still have been billed, so check the output directory before retrying. Per-attempt limits: `PIXELFORGE_HTTP_TIMEOUT_SEC` (default 90) and `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC` (default 300); tool timeouts (600 s, video 720 s) follow them. See [docs/configuration.md](docs/configuration.md#time-limits).
 
+**"Billed-unit limit reached" / "Concurrent billed-call limit reached"** — The server's own limit on billed tools refused the call before any request to Google. Wait `retry_after_seconds`, or raise `PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE` / `PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS` (`0` turns a limit off). See [docs/configuration.md](docs/configuration.md#billed-call-limits).
+
 **"No credentials found"** — Set an API key, or `GOOGLE_CLOUD_PROJECT` with Application Default Credentials.
 
 **"already exists in ... Pass overwrite=true"** — The `output_filename` is taken in the output directory. Pass `overwrite=true` or choose another name.
@@ -271,7 +282,8 @@ export PATH="$HOME/.local/bin:$PATH"
 src/pixelforge_mcp/
 ├── __init__.py          # Package init
 ├── catalog.py           # TOOL_CATALOG — each tool's group, billing and history flag
-├── config.py            # Pydantic config, YAML loading, VERSION, VertexConfig
+├── config.py            # Pydantic config, YAML loading, VERSION, VertexConfig, LimitsConfig
+├── guard.py             # Billed-call limits: unit weights, concurrency slots, per-minute budget
 ├── results.py           # Pydantic result models: each tool's outputSchema and payload
 ├── server.py            # FastMCP server — 22 async tool definitions + helpers
 ├── timeouts.py          # Retry policy, per-attempt HTTP timeouts, derived tool timeouts
@@ -347,15 +359,17 @@ Then add tests in `tests/unit/` covering the new validation rules and API client
 
 **Billed tools are time-bounded.** Every registration of a tool marked `billed` in `TOOL_CATALOG` passes `timeout=tool_timeout("<name>")`; local tools pass none. The values come from `src/pixelforge_mcp/timeouts.py`: the per-attempt HTTP timeout (`PIXELFORGE_HTTP_TIMEOUT_SEC`, default 90 s; `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC`, default 300 s) is set on the google-genai client through `HttpOptions.timeout` (milliseconds), and the tool timeout is derived as attempts × HTTP timeout + backoff + 60 s, rounded up to a minute, so in the usual case the SDK's timeout reaches `_classify_error` before FastMCP's fires. The HTTP timeout limits each connect, write and read wait, not the total time of an attempt, so a slow upload or a response that trickles in can outlast it; FastMCP's tool timeout is the hard upper bound. Video requests use a separate client (`_get_video_client`) with `VIDEO_RETRY_ATTEMPTS = 2`, because `interactions.create` has no per-call retry setting. `ToolTimeoutMiddleware` in `server.py` turns a FastMCP tool timeout, which `mask_error_details=True` would hide, into a `_fail` payload; both timeout messages say the request may have been billed. The plugin's host timeouts (`tool_timeout_sec` in `mcp/codex.json`, `timeout` in milliseconds in `mcp/claude.json`) must exceed the largest tool timeout; `test_plugin_manifests.py` checks this.
 
+**Billed tools are rate-limited.** `BilledCallGuard` in `server.py` is an `on_call_tool` middleware; the state and the unit weights live in `src/pixelforge_mcp/guard.py`. It applies to every tool marked `billed` in `TOOL_CATALOG` (`BILLED_TOOLS` is derived from it, so a new billed tool is covered by its catalogue entry) and never to local tools or other requests such as `tools/list`. Two limits come from `config.limits` (YAML `limits:`, or `PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS` and `PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE`; `0` turns a limit off; a non-integer or negative environment value is ignored with a warning) and are read on every call, so a config reload applies at once. Units are charged at admission in a sliding 60-second window: `generate_image` counts `number_of_images`, `batch_generate` its prompts, `generate_video` `duration_seconds` (default 5), `edit_video` `duration_seconds` or a flat 10, every other billed tool 1; `billed_units` clamps malformed arguments instead of raising, and the tool's own validation still rejects them. The concurrency limit counts tool calls, not requests to Google; a call waits up to `SLOT_WAIT_SEC` (30 s) for a slot and gets its units back when it never runs. A refusal is a `_fail` result with `retry_after_seconds` (null when the call alone exceeds the budget; the key is declared on `ToolResultBase`, so every tool's outputSchema allows it), never a raised error. A tool whose units depend on a new argument needs a case in `billed_units`. Tests reset the shared limiter through an autouse fixture in `tests/unit/conftest.py`.
+
 ## Version Bumping
 
-The version is recorded in the package metadata, the `VERSION` constant in `src/pixelforge_mcp/config.py` and the plugin manifests. `VERSION` is the only copy in the source: serverInfo, `get_server_info` and the startup log read it, and a `server.version` key in a config file is ignored with a warning. Set it everywhere with one command; `tests/unit/test_set_version.py` and `tests/unit/test_plugin_manifests.py` fail when any copy drifts:
+The version is recorded in the package metadata, the `VERSION` constant in `src/pixelforge_mcp/config.py`, the plugin manifests and `server.json` (the MCP Registry entry). `VERSION` is the only copy in the source: serverInfo, `get_server_info` and the startup log read it, and a `server.version` key in a config file is ignored with a warning. Set it everywhere with one command; `tests/unit/test_set_version.py`, `tests/unit/test_plugin_manifests.py` and `tests/unit/test_server_json.py` fail when any copy drifts:
 
 ```bash
 python scripts/set_version.py X.Y.Z
 ```
 
-Locations it touches: `pyproject.toml`, `src/pixelforge_mcp/config.py` (`VERSION`), `plugins/pixelforge/.claude-plugin/plugin.json`, `plugins/pixelforge/.codex-plugin/plugin.json`, `plugins/pixelforge/.cursor-plugin/plugin.json`, `.claude-plugin/marketplace.json`.
+Locations it touches: `pyproject.toml`, `src/pixelforge_mcp/config.py` (`VERSION`), `plugins/pixelforge/.claude-plugin/plugin.json`, `plugins/pixelforge/.codex-plugin/plugin.json`, `plugins/pixelforge/.cursor-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `server.json` (`version` and `packages[0].version`).
 
 **When to bump:** Ask the user before bumping. After bumping, add a CHANGELOG entry under the new version.
 
@@ -377,6 +391,8 @@ Design record: `docs/adr/004-agent-plugins-and-skills.md`.
 ## Releasing
 
 Releases are done manually from the command line. The `python-publish.yml` workflow handles PyPI upload automatically when a GitHub Release is created. It authenticates with PyPI through Trusted Publishing (OIDC, GitHub environment `pypi`), so no PyPI token is stored in the repository secrets, and every upload carries provenance attestations. `gh workflow run python-publish.yml` re-runs the upload for the current version; files already on PyPI are skipped.
+
+After the PyPI upload, the `mcp-registry` job lists the release in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.Tehnolabs/pixelforge-mcp`. It downloads `mcp-publisher` at the pinned `MCP_PUBLISHER_VERSION`, verifies its Sigstore bundle with cosign, logs in with GitHub OIDC (the `io.github.Tehnolabs/*` namespace; publishing needs the org Owner role) and publishes `server.json`, retrying for up to about two and a half minutes while the new version appears in the PyPI JSON API. The registry accepts the package only when the PyPI description of that exact version contains the `<!-- mcp-name: io.github.Tehnolabs/pixelforge-mcp -->` line from `README.md`, so keep the marker and the `server.json` `name` identical, capital `T` included. The job fails when the release tag differs from the `server.json` version. A version the registry already lists is skipped, so a `workflow_dispatch` re-run succeeds. A failed registry job does not undo the PyPI upload; fix the cause and re-run the workflow. The CI `registry` job runs `mcp-publisher validate` on every pull request; bump `MCP_PUBLISHER_VERSION` in both workflows together.
 
 ```bash
 # 1. Make sure you're on main with the version already bumped
@@ -425,6 +441,8 @@ Test files mirror source structure:
 - `test_transforms.py` — image transform operations
 - `test_offload.py` — blocking work off the event loop: one encode per saved image with PNG text or JPEG/WEBP EXIF metadata and JPEG quality 95, input parts with the detected MIME type, video decode and atomic write in a worker thread, concurrent history writes (the protocol test that two `generate_image` calls save at the same time while `list_templates` answers is in `test_protocol.py`)
 - `test_timeouts.py` — retry backoff budget, derived tool timeouts and the timeout environment variables
+- `test_guard.py` — billed-call limits: unit weights (malformed arguments included), the sliding unit window and its `retry_after_seconds`, refunds and concurrency slots; the protocol tests for the guard (both eras, every billed tool refused and no local tool, calls serialised at one slot) are in `test_protocol.py`
+- `test_server_json.py` — the MCP Registry entry: README `mcp-name` marker equal to the `server.json` name in the `io.github.Tehnolabs/` namespace, versions equal to the package version, PyPI package fields, schema length limits, HTTPS icons that exist in the repository, and environment variables the server reads
 - `test_dependencies.py` — dependency floors in `pyproject.toml` match `ci/constraints-min.txt` and the installed libraries
 
 pytest turns `FastMCPDeprecationWarning` into an error (`filterwarnings` in `pyproject.toml`), and CI runs the unit tests with `FASTMCP_MCP_CAMELCASE_COMPAT=false`. Use the snake_case protocol fields (`input_schema`, `is_error`, `structured_content`).

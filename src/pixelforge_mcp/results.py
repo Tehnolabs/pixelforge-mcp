@@ -11,8 +11,9 @@ Only the keys a handler passes are emitted (``exclude_unset``), so optional
 fields stay absent rather than ``null`` unless the handler sets them. Every
 field other than ``success`` and ``message`` is optional, so the
 ``{"success": false, "message": ...}`` failure payload of ``_fail`` also
-conforms, although failures go out as ``isError`` results that clients do
-not validate.
+conforms, as does a billed-call refusal, whose ``retry_after_seconds`` is
+declared here on every result. Failures go out as ``isError`` results; some
+clients skip validating those, but the specification does not exempt them.
 
 Lists and maps whose items come from model-generated JSON (OCR blocks,
 detections, decision answers) or from local files (history entries,
@@ -46,6 +47,14 @@ class ToolResultBase(_Strict):
     warnings: List[str] = Field(
         default_factory=list,
         description="Non-fatal notes, such as a substituted model or ratio",
+    )
+    retry_after_seconds: Optional[int] = Field(
+        default=None,
+        description=(
+            "Set on a call refused by the billed-call limits: seconds to "
+            "wait before retrying, or null when the call alone exceeds the "
+            "per-minute budget and waiting cannot help"
+        ),
     )
 
 
@@ -468,6 +477,16 @@ class TimeoutsSection(_Strict):
     )
 
 
+class LimitsSection(_Strict):
+    max_concurrent_billed_calls: int = Field(
+        description="Billed tool calls that may run at once; 0 means no limit"
+    )
+    max_billed_units_per_minute: int = Field(
+        description="Billed units admitted per 60 seconds; 0 means no limit"
+    )
+    unit: str = Field(description="What one billed unit is")
+
+
 class VertexSection(_Strict):
     enabled: bool = Field(description="A Vertex AI project is configured")
     active: bool = Field(description="Vertex AI is the active backend")
@@ -488,6 +507,7 @@ class ServerInfoResult(ToolResultBase):
     )
     vertex_ai: Optional[VertexSection] = None
     timeouts: Optional[TimeoutsSection] = None
+    limits: Optional[LimitsSection] = None
     features: Optional[Dict[str, str]] = Field(
         default=None, description="Feature overview"
     )

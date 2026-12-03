@@ -42,6 +42,16 @@ server:
   # Request time limits are not set here: use PIXELFORGE_HTTP_TIMEOUT_SEC and
   # PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC (see docs/configuration.md#time-limits).
 
+# Limits on tools that call Google and are billed. 0 turns a limit off.
+# A billed unit is one image, one analysis/evaluation/prompt call, or one
+# second of video. PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS and
+# PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE override these.
+limits:
+  # Billed tool calls that run at once; a call waits up to 30 s for a slot.
+  max_concurrent_billed_calls: 4
+  # Billed units admitted in any 60 seconds.
+  max_billed_units_per_minute: 60
+
 # Vertex AI backend (optional). Every tool can run through Vertex AI instead
 # of an API key. Credentials come from Application Default Credentials
 # (GOOGLE_APPLICATION_CREDENTIALS or `gcloud auth application-default login`).

@@ -19,7 +19,15 @@ from mcp.types import ToolAnnotations
 from pydantic import ValidationError
 
 from .catalog import TOOL_CATALOG, history_tools, tool_tags, tools_by_group
-from .config import VERSION, get_config
+from .config import VERSION, LimitsConfig, get_config
+from .guard import (
+    BILLED_TOOLS,
+    SLOT_WAIT_SEC,
+    UNIT_DESCRIPTION,
+    BilledCallLimiter,
+    Refusal,
+    billed_units,
+)
 from .icons import SERVER_ICONS, WEBSITE_URL
 from .instructions import SERVER_INSTRUCTIONS
 from .results import (
@@ -200,6 +208,80 @@ class ToolTimeoutMiddleware(Middleware):
 
 
 mcp.add_middleware(ToolTimeoutMiddleware())
+
+
+def _billed_limits() -> LimitsConfig:
+    """The billed-call limits in effect; the defaults if config fails to load.
+
+    A config that cannot load makes the tool itself fail with its hint, so
+    the guard only needs limits that keep it working.
+    """
+    try:
+        return get_config().limits
+    except Exception as e:
+        logger.warning(f"Using default billed-call limits: {e}")
+        return LimitsConfig()
+
+
+def _refused(refusal: Refusal) -> ToolResult:
+    """A refusal as a failure result whose payload always has the same keys.
+
+    ``retry_after_seconds`` is present on every refusal: the seconds to
+    wait, or null when the call alone exceeds the per-minute budget.
+    """
+    return _fail(refusal.message, retry_after_seconds=refusal.retry_after_seconds)
+
+
+class BilledCallGuard(Middleware):
+    """Apply the concurrency and unit-per-minute limits to billed tools.
+
+    Tools marked billed in TOOL_CATALOG pass through; every other request,
+    tools/list included, is untouched. A refused call returns the usual
+    failure payload with isError=true and a ``retry_after_seconds`` hint
+    (null when waiting cannot help), never a JSON-RPC error.
+    """
+
+    def __init__(self) -> None:
+        self.limiter = BilledCallLimiter()
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[mt.CallToolRequestParams],
+        call_next: CallNext[mt.CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        name = context.message.name
+        if name not in BILLED_TOOLS:
+            return await call_next(context)
+        limits = _billed_limits()
+        units = billed_units(name, context.message.arguments)
+        charge = self.limiter.charge(name, units, limits.max_billed_units_per_minute)
+        if isinstance(charge, Refusal):
+            logger.warning(f"Refused {name}: {charge.message}")
+            return _refused(charge)
+        acquired = False
+        try:
+            acquired = await self.limiter.acquire_slot(
+                limits.max_concurrent_billed_calls, SLOT_WAIT_SEC
+            )
+        finally:
+            # A call that never ran (no slot in time, or cancelled while
+            # waiting) gets its units back.
+            if not acquired:
+                self.limiter.refund(charge)
+        if not acquired:
+            refusal = self.limiter.slot_refusal(
+                name, limits.max_concurrent_billed_calls, SLOT_WAIT_SEC
+            )
+            logger.warning(f"Refused {name}: {refusal.message}")
+            return _refused(refusal)
+        try:
+            return await call_next(context)
+        finally:
+            self.limiter.release_slot()
+
+
+BILLED_CALL_GUARD = BilledCallGuard()
+mcp.add_middleware(BILLED_CALL_GUARD)
 
 
 # Tool annotation presets. Hosts use these hints to decide when to ask for
@@ -2744,6 +2826,11 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
             "video_retry_attempts": VIDEO_RETRY_ATTEMPTS,
             "tool_timeout_sec": TIMEOUTS.api_tool_timeout_sec,
             "video_tool_timeout_sec": TIMEOUTS.video_tool_timeout_sec,
+        },
+        "limits": {
+            "max_concurrent_billed_calls": config.limits.max_concurrent_billed_calls,
+            "max_billed_units_per_minute": config.limits.max_billed_units_per_minute,
+            "unit": UNIT_DESCRIPTION,
         },
         "features": {
             "resolution_control": "0.5K/1K/2K/4K via image_size",

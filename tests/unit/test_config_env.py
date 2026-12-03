@@ -166,3 +166,67 @@ def test_allowed_input_dirs_split_on_pathsep(
 def test_allowlist_is_off_by_default(tmp_path: Path) -> None:
     config = Config.load(tmp_path / "missing.yaml")
     assert config.storage.allowed_input_dirs == []
+
+
+# ------------------------------------------------------------------
+# Billed-call limits
+# ------------------------------------------------------------------
+
+
+def test_limits_default_when_unset(tmp_path: Path) -> None:
+    config = Config.load(tmp_path / "missing.yaml")
+    assert config.limits.max_concurrent_billed_calls == 4
+    assert config.limits.max_billed_units_per_minute == 60
+
+
+def test_limit_env_vars_override_yaml(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "limits:\n  max_concurrent_billed_calls: 2\n"
+        "  max_billed_units_per_minute: 30\n"
+    )
+    assert Config.load(path).limits.max_concurrent_billed_calls == 2
+    assert Config.load(path).limits.max_billed_units_per_minute == 30
+    monkeypatch.setenv("PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS", "8")
+    monkeypatch.setenv("PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE", " 0 ")
+    config = Config.load(path)
+    assert config.limits.max_concurrent_billed_calls == 8
+    assert config.limits.max_billed_units_per_minute == 0
+
+
+@pytest.mark.parametrize("raw", ["abc", "2.5", "-1", "${user_config.limit}", ""])
+def test_unusable_limit_env_values_are_ignored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raw: str
+) -> None:
+    monkeypatch.setenv("PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS", raw)
+    monkeypatch.setenv("PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE", raw)
+    config = Config.load(tmp_path / "missing.yaml")
+    assert config.limits.max_concurrent_billed_calls == 4
+    assert config.limits.max_billed_units_per_minute == 60
+
+
+def test_negative_yaml_limit_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("limits:\n  max_billed_units_per_minute: -5\n")
+    with pytest.raises(ValueError):
+        Config.load(path)
+
+
+def test_get_server_info_reports_limits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS", "0")
+    monkeypatch.setenv("PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE", "120")
+    monkeypatch.setattr(
+        config_module, "_config", Config.load(tmp_path / "missing.yaml")
+    )
+    info = server_module.get_server_info()
+    assert isinstance(info, dict)
+    assert info["limits"] == {
+        "max_concurrent_billed_calls": 0,
+        "max_billed_units_per_minute": 120,
+        "unit": "one image, one analysis/evaluation/prompt call, "
+        "or one second of video",
+    }

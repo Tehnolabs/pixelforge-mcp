@@ -4,8 +4,9 @@
 Usage: python scripts/set_version.py X.Y.Z
 
 The version lives in the package metadata, the `VERSION` constant in
-src/pixelforge_mcp/config.py, and the plugin manifests that ship with the
-repository.
+src/pixelforge_mcp/config.py, the plugin manifests that ship with the
+repository, and server.json (the MCP Registry entry: the server version and
+the PyPI package version).
 The unit tests fail when any of them disagree, so always bump with this
 script rather than by hand.
 """
@@ -16,7 +17,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple, Union
 
 ROOT = Path(__file__).resolve().parents[1]
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-]+)?$")
@@ -27,12 +28,17 @@ TEXT_LOCATIONS: List[Tuple[str, str]] = [
     ("src/pixelforge_mcp/config.py", r'^(VERSION = ")([^"]+)(")'),
 ]
 
+# A key path inside a JSON document: object keys and list indexes.
+JsonPath = Tuple[Union[str, int], ...]
+
 # (relative path, key path inside the JSON document)
-JSON_LOCATIONS: List[Tuple[str, Tuple[str, ...]]] = [
+JSON_LOCATIONS: List[Tuple[str, JsonPath]] = [
     ("plugins/pixelforge/.claude-plugin/plugin.json", ("version",)),
     ("plugins/pixelforge/.codex-plugin/plugin.json", ("version",)),
     ("plugins/pixelforge/.cursor-plugin/plugin.json", ("version",)),
     (".claude-plugin/marketplace.json", ("metadata", "version")),
+    ("server.json", ("version",)),
+    ("server.json", ("packages", 0, "version")),
 ]
 
 
@@ -49,14 +55,19 @@ def set_text_version(path: Path, pattern: str, version: str) -> bool:
     return False
 
 
-def set_json_version(path: Path, keys: Tuple[str, ...], version: str) -> bool:
+def set_json_version(path: Path, keys: JsonPath, version: str) -> bool:
     data = json.loads(path.read_text(encoding="utf-8"))
-    node = data
+    node: Any = data
     for key in keys[:-1]:
         node = node[key]
-    if node.get(keys[-1]) == version:
+    last = keys[-1]
+    if isinstance(node, dict):
+        current = node.get(last)
+    else:
+        current = node[last]
+    if current == version:
         return False
-    node[keys[-1]] = version
+    node[last] = version
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return True
 
@@ -68,7 +79,8 @@ def set_version(root: Path, version: str) -> Dict[str, bool]:
     for rel, pattern in TEXT_LOCATIONS:
         changed[rel] = set_text_version(root / rel, pattern, version)
     for rel, keys in JSON_LOCATIONS:
-        changed[rel] = set_json_version(root / rel, keys, version)
+        updated = set_json_version(root / rel, keys, version)
+        changed[rel] = changed.get(rel, False) or updated
     return changed
 
 

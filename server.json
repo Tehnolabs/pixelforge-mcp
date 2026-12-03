@@ -1,0 +1,79 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Tehnolabs/pixelforge-mcp",
+  "title": "PixelForge (Gemini image and video)",
+  "description": "Gemini image and video generation, editing, analysis and transforms over stdio",
+  "repository": {
+    "url": "https://github.com/Tehnolabs/pixelforge-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/Tehnolabs/pixelforge-mcp",
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/Tehnolabs/pixelforge-mcp/main/src/pixelforge_mcp/assets/icon-64.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "64x64"
+      ]
+    }
+  ],
+  "version": "0.11.1",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "pixelforge-mcp",
+      "version": "0.11.1",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "GOOGLE_API_KEY",
+          "description": "Gemini API key (GEMINI_API_KEY and GOOGLE_GENERATIVE_AI_API_KEY also work)",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "GOOGLE_CLOUD_PROJECT",
+          "description": "Project ID; selects Vertex AI when no API key is set",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "GOOGLE_APPLICATION_CREDENTIALS",
+          "description": "Service account key file for Vertex AI",
+          "isRequired": false,
+          "format": "filepath"
+        },
+        {
+          "name": "GOOGLE_CLOUD_LOCATION",
+          "description": "Vertex AI location",
+          "isRequired": false,
+          "default": "global",
+          "format": "string"
+        },
+        {
+          "name": "GOOGLE_GENAI_USE_VERTEXAI",
+          "description": "true to prefer Vertex AI when an API key is also set",
+          "isRequired": false,
+          "format": "boolean"
+        },
+        {
+          "name": "PIXELFORGE_OUTPUT_DIR",
+          "description": "Folder where generated files are saved",
+          "isRequired": false,
+          "format": "filepath"
+        },
+        {
+          "name": "PIXELFORGE_ALLOWED_INPUT_DIRS",
+          "description": "Folders input files may be read from, separated by the OS path separator; unset allows any path",
+          "isRequired": false,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

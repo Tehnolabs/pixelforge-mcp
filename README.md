@@ -4,6 +4,8 @@
 
 # PixelForge MCP
 
+<!-- mcp-name: io.github.Tehnolabs/pixelforge-mcp -->
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/Tehnolabs/pixelforge-mcp/main/docs/assets/hero.png" alt="PixelForge MCP" width="600">
 </p>
@@ -296,6 +298,17 @@ Nothing is sent when the call carries no `progressToken`, and no notification fo
 
 Every tool that calls Google is bounded. Each request to Google times out when a connect, send or read wait exceeds 90 seconds (300 seconds for video), and is tried up to 5 times (twice for video, since every video attempt may be billed). The tool itself stops after 600 seconds (720 seconds for `generate_video` and `edit_video`), a hard upper bound set above the usual worst case of those attempts. Raise the per-attempt limits with `PIXELFORGE_HTTP_TIMEOUT_SEC` and `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC` (10-1800 seconds); the tool timeouts follow, and `get_server_info` reports them under `timeouts`. The plugin sets the Codex and Claude Code tool timeouts to 960 seconds so the host does not give up first. See [Time limits](docs/configuration.md#time-limits).
 
+### Billed-call limits
+
+A runaway agent loop cannot run up an unbounded bill. The 14 tools that call Google share two limits; local tools (`transform_image`, templates, history, `estimate_cost`, `list_available_models`, `get_server_info`) are never limited:
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS` | `4` | Billed tool calls that run at once. A call that finds every slot taken waits up to 30 seconds, then fails. `0` turns the limit off |
+| `PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE` | `60` | Billed units admitted in any 60 seconds. A unit is one image (`generate_image` counts `number_of_images`, `batch_generate` its prompts), one analysis, evaluation or prompt call, or one second of video (`generate_video` `duration_seconds`; `edit_video` `duration_seconds`, or 10 when not given). `0` turns the limit off |
+
+A call over either limit returns an error result (`isError: true`) with `{"success": false, "message": "...", "retry_after_seconds": <n>}` and makes no request to Google; a single call larger than the whole per-minute budget gets `retry_after_seconds: null`, since waiting cannot help. Units are charged when a call is admitted, so a call that later fails still counts. YAML takes the same settings under `limits:`; `get_server_info` reports them under `limits`. See [Billed-call limits](docs/configuration.md#billed-call-limits).
+
 ### Parameter schemas
 
 Each tool's `inputSchema` lists the allowed values and limits, so a model can pick a valid value without guessing. Closed sets carry an `enum`: aspect ratios, `output_format`, `image_size`, `quality`, `thinking_level`, `grounding`, `safety_setting`, transform `operation`, flip `direction` and watermark `position`, `upscale_factor`, `edit_mode`, prompt `style`, cost `operation`, and the video `aspect_ratio`, `resolution` and `task`. Numbers and lists carry `minimum`/`maximum`, `minItems`/`maxItems` or `minProperties`/`maxProperties`, for example `number_of_images` 1-4, `temperature` 0-2, `duration_seconds` 3-15, `compare_images` 2-10 paths and `batch_generate` 1-10 prompts. Every parameter has a description. `model` stays a free-form string that lists the known IDs under `examples`, so a retired or deprecated ID still gets a message naming its replacement. The tools still accept the letter-case variants they always normalised (`"PNG"`, `"1k"`, `"X2"`); a value outside a closed set or a limit comes back as an `Invalid input: <field>: <reason>` error result from the tool, except the `list_history` `limit` and `offset` bounds, which the MCP framework enforces before the tool runs.
@@ -412,6 +425,10 @@ The message carries Google's own text. A quota `limit: 0`, or "has not been used
 
 The request to Google or the tool ran past its time limit. The message says so and warns that the request may still have been processed and billed: check the output directory before retrying. If large renders (4K, `gemini-3-pro-image`, long videos) keep timing out, raise `PIXELFORGE_HTTP_TIMEOUT_SEC` or `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC` and your client's tool timeout with it. See [Time limits](docs/configuration.md#time-limits).
 
+### "Billed-unit limit reached" or "Concurrent billed-call limit reached"
+
+PixelForge's own guard refused the call before any request to Google. Wait `retry_after_seconds` and retry, or raise `PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE` or `PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS` (`0` turns a limit off). See [Billed-call limits](docs/configuration.md#billed-call-limits).
+
 ### "No credentials found"
 
 Set an API key, or `GOOGLE_CLOUD_PROJECT` with Application Default Credentials. See [Authentication](#authentication).
@@ -421,6 +438,7 @@ Set an API key, or `GOOGLE_CLOUD_PROJECT` with Application Default Credentials. 
 - [Plugin for Claude Code, Codex and Cursor](plugins/pixelforge/README.md) and [ADR-004](docs/adr/004-agent-plugins-and-skills.md) on how the bundle is laid out
 
 - [Configuration Guide](docs/configuration.md) — detailed setup and environment options
+- [`server.json`](server.json) — the entry for the official [MCP Registry](https://registry.modelcontextprotocol.io) (`io.github.Tehnolabs/pixelforge-mcp`), published with each release
 - [Changelog](CHANGELOG.md) — version history
 
 ## Contributing

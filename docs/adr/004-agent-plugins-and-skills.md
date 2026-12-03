@@ -81,11 +81,21 @@ Seven skills ship: `pixelforge-setup`, `pixelforge-generate`, `pixelforge-edit`,
 
 ### 6. One version, one bump command, drift caught by tests
 
-The plugin manifests carry the package version. `scripts/set_version.py` sets it in `pyproject.toml`, the `VERSION` constant in `config.py` and the four manifests; `test_set_version.py` and `test_plugin_manifests.py` fail on any mismatch. The launcher is unpinned, so plugin and package versions are a bookkeeping convention, not a compatibility lock.
+The plugin manifests carry the package version. `scripts/set_version.py` sets it in `pyproject.toml`, the `VERSION` constant in `config.py`, the four manifests and both version fields of `server.json` (see item 8); `test_set_version.py`, `test_plugin_manifests.py` and `test_server_json.py` fail on any mismatch. The launcher is unpinned, so plugin and package versions are a bookkeeping convention, not a compatibility lock.
 
 ### 7. Validation in CI
 
 The `plugin` job runs `claude plugin validate --strict ./plugins/pixelforge` and `claude plugin validate .` with the official CLI, validates the Cursor manifest and marketplace against Cursor's published JSON schemas (pinned commit), and builds an sdist to prove that `plugins/` and the marketplace files never reach PyPI. Codex has no validator; its manifest shape is covered by the unit tests. Pytest additionally checks frontmatter, line counts, reference links, model IDs and that no secret-looking strings appear in the skills.
+
+### 8. Official MCP Registry entry
+
+Added after the first plugin release; it was deferred at first (see Consequences). `server.json` at the repository root (schema `2025-12-11`) describes the PyPI package for the official MCP Registry: name `io.github.Tehnolabs/pixelforge-mcp`, `runtimeHint: uvx`, stdio transport, and the credential and file-access environment variables, none required, only the API key marked secret.
+
+- **Namespace.** The registry's GitHub OIDC login grants `io.github.<repository_owner>/*` exactly as GitHub spells the owner and compares names case-sensitively, so the name uses `Tehnolabs`, not the lowercase form in the project URLs. An unrelated npm server with the same slug is listed under another namespace; the title and description say Gemini image and video to tell the two apart.
+- **Ownership proof.** The registry reads the PyPI description of the exact version being published and looks for `mcp-name: <name>`. The README is the package description, so it carries an invisible `<!-- mcp-name: io.github.Tehnolabs/pixelforge-mcp -->` line. The first version the registry can accept is the first release whose README carries the marker.
+- **Versions.** `server.json` `version` and `packages[0].version` follow the package version through `scripts/set_version.py`. The icon URL stays on `main`, so it adds no third version field.
+- **Publishing.** The `mcp-registry` job in `python-publish.yml` runs after the PyPI upload: it downloads `mcp-publisher` at a pinned tag, verifies the archive's Sigstore bundle with cosign against the registry's release workflow identity, logs in with `github-oidc` and publishes, retrying while the new version reaches the PyPI JSON API. PyPI skips files it already has but the registry rejects a known version, so the job first asks the registry for this name and version and skips the publish when it is listed; a `workflow_dispatch` re-run therefore succeeds. It also fails when the release tag and the `server.json` version differ. The publisher has no dry run; the CI `registry` job runs the same pinned, verified binary's `validate` on every pull request instead.
+- **Risks.** The registry is in preview, so its schema or data can be reset. Publishing to an organisation namespace needs the org Owner role. A failed registry publish never affects the PyPI upload, which has already finished.
 
 ## Consequences
 
@@ -93,7 +103,7 @@ The `plugin` job runs `claude plugin validate --strict ./plugins/pixelforge` and
 - Existing Claude Code users who installed with `claude mcp add pixelforge` get a second server (38 tools) unless they remove the manual entry; the plugin README says so.
 - Every model or pricing change already touches `validation.py`, `api_client.py`, the docstrings and the docs; the skills add one more place only for structural facts, which the tests cross-check against the validation tables.
 - Official listings differ by vendor: Claude Code's self-hosted marketplace needs no submission; Codex's public directory is limited to remote servers or approved partners for local ones, so the Codex path is the Git marketplace; Cursor's official marketplace is blocked by the AGPL license.
-- Publishing to the MCP Registry (`server.json`, README `mcp-name` marker) and adding MCP prompts were considered and deferred; both are independent of this layout.
+- Adding MCP prompts was considered and deferred; it is independent of this layout. Publishing to the MCP Registry (`server.json`, README `mcp-name` marker) was deferred at first and added later (item 8).
 
 ## Alternatives considered
 
@@ -104,6 +114,8 @@ The `plugin` job runs `claude plugin validate --strict ./plugins/pixelforge` and
 - **Bare `pixelforge-mcp`**: dedupes with existing manual installs, but requires a prior `pipx install`, which defeats the one-command install.
 
 ## References
+
+- Official MCP Registry documentation (modelcontextprotocol.io/registry: about, package types, GitHub Actions, authentication), the `server.json` schema `2025-12-11`, and the `modelcontextprotocol/registry` sources for the OIDC namespace grant, the case-sensitive permission check and the PyPI `mcp-name` check
 
 - Claude Code plugin, marketplace and skills references (code.claude.com/docs/en/plugins, plugins-reference, plugin-marketplaces, skills)
 - OpenAI Codex plugin documentation (developers.openai.com/plugins/build/plugins, codex/mcp) and the `openai/codex` sources for manifest discovery order, marketplace file order and the stdio environment allowlist
