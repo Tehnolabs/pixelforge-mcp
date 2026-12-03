@@ -19,7 +19,9 @@ defaults:
 jobs:
   review:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # A review of a large PR reads many files; 40 turns and 10 minutes were
+    # not enough for a 60-file diff.
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -130,7 +132,7 @@ jobs:
           settings: |-
             {
               "model": {
-                "maxSessionTurns": 40
+                "maxSessionTurns": 150
               },
               "mcpServers": {
                 "github": {

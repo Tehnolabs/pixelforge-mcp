@@ -76,6 +76,11 @@ def test_gemini_review_workflow_uses_modern_model_and_read_only_tools() -> None:
     assert set(gh_mcp["includeTools"]) == ALLOWED_GITHUB_MCP_TOOLS
     assert any("github-mcp-server:v2." in arg for arg in gh_mcp["args"])
 
+    # A large PR needs many tool turns; 40 ended a 60-file review before
+    # it posted anything (FatalTurnLimitedError).
+    assert settings["model"]["maxSessionTurns"] >= 100
+    assert workflow["jobs"]["review"]["timeout-minutes"] >= 30
+
     prompt = with_cfg["prompt"]
     assert "<review_guidelines>" in prompt
     assert "<pr_context>" in prompt
