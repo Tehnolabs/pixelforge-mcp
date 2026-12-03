@@ -3,6 +3,7 @@
 The checks run in memory and over a stdio subprocess.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ import fastmcp
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StdioTransport
+from mcp.server.session import ServerSession
 from mcp.types import CallToolResult, TextContent
 from PIL import Image
 
@@ -34,6 +36,7 @@ from pixelforge_mcp.utils.validation import (
     COST_OPERATIONS,
     COST_TABLE,
     DECISION_MODELS,
+    DEFAULT_MODEL,
     FLIP_DIRECTIONS,
     IMAGE_GROUNDING_MODES,
     IMAGE_MODELS,
@@ -1094,3 +1097,299 @@ async def test_case_variants_and_null_still_reach_the_handler(
     kwargs = fake_client.generate.await_args.kwargs
     assert kwargs["output_format"] == "png"
     assert kwargs["model"] == QUALITY_PRESETS["balanced"]["model"]
+
+
+# ------------------------------------------------------------------
+# Progress notifications
+# ------------------------------------------------------------------
+
+ProgressEvent = tuple[float, float | None, str | None]
+
+
+class _ProgressLog:
+    """Progress handler that records every notification."""
+
+    def __init__(self) -> None:
+        self.events: list[ProgressEvent] = []
+
+    async def __call__(
+        self, progress: float, total: float | None, message: str | None
+    ) -> None:
+        self.events.append((progress, total, message))
+
+    @property
+    def values(self) -> list[float]:
+        return [event[0] for event in self.events]
+
+
+def _png(path: Path) -> Path:
+    Image.new("RGB", (64, 64), "red").save(path)
+    return path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_batch_reports_one_step_per_image(
+    mode: str, output_config: Config, fake_client: Mock
+) -> None:
+    """Every finished image is a step, failed ones included, up to the total."""
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        await asyncio.sleep(0.01)
+        if kwargs["prompt"] == "b":
+            raise RuntimeError("quota")
+        return GenerationResult(success=True, output="ok")
+
+    fake_client.generate = AsyncMock(side_effect=generate)
+    log = _ProgressLog()
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "batch_generate",
+            {"prompts": ["a", "b", "c"]},
+            progress_handler=log,
+            raise_on_error=False,
+        )
+    assert result.is_error is False
+    assert log.values == [1, 2, 3]
+    assert {event[1] for event in log.events} == {3}
+    assert log.events[-1][2] == "3/3 images generated"
+
+
+@pytest.mark.asyncio
+async def test_generate_image_reports_progress(
+    output_config: Config, fake_client: Mock
+) -> None:
+    """Several images report one step each; one image reports start and end."""
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        Path(kwargs["output_path"]).write_bytes(b"png")
+        return GenerationResult(success=True, output="ok")
+
+    fake_client.generate = AsyncMock(side_effect=generate)
+    fake_client.model_name = "configured-default-model"
+    several = _ProgressLog()
+    single = _ProgressLog()
+    default = _ProgressLog()
+    async with Client(mcp) as client:
+        await client.call_tool(
+            "generate_image",
+            {"prompt": "a red bicycle", "number_of_images": 3},
+            progress_handler=several,
+        )
+        await client.call_tool(
+            "generate_image",
+            {"prompt": "a red bicycle", "model": "gemini-3-pro-image"},
+            progress_handler=single,
+        )
+        await client.call_tool(
+            "generate_image", {"prompt": "a red bicycle"}, progress_handler=default
+        )
+    assert several.values == [1, 2, 3]
+    assert {event[1] for event in several.events} == {3}
+    assert single.events == [
+        (0, 1, "Rendering with gemini-3-pro-image"),
+        (1, 1, "1/1 images generated"),
+    ]
+    assert default.events[0] == (0, 1, "Rendering with configured-default-model")
+
+
+@pytest.mark.asyncio
+async def test_single_renders_report_start_and_end(
+    output_config: Config, fake_client: Mock, tmp_path: Path
+) -> None:
+    """edit_image, remove_background, upscale_image and advanced_edit: 0/1, 1/1.
+
+    Without a model argument the start step names the model that will run.
+    """
+    image = _png(tmp_path / "in.png")
+    fake_client.model_name = "configured-default-model"
+    for method in ("edit", "remove_background", "upscale", "advanced_edit"):
+        setattr(fake_client, method, AsyncMock(return_value=_quota_failure()))
+    start = {
+        "edit_image": "Rendering with configured-default-model",
+        "remove_background": "Removing background",
+        "upscale_image": f"Rendering with {DEFAULT_MODEL}",
+        "advanced_edit": f"Rendering with {DEFAULT_MODEL}",
+    }
+
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("edit_image", {"input_image_path": str(image), "prompt": "make it blue"}),
+        ("remove_background", {"image_path": str(image)}),
+        ("upscale_image", {"image_path": str(image)}),
+        (
+            "advanced_edit",
+            {
+                "image_path": str(image),
+                "prompt": "watercolor",
+                "edit_mode": "style_transfer",
+            },
+        ),
+    ]
+    async with Client(mcp) as client:
+        for name, args in calls:
+            log = _ProgressLog()
+            await client.call_tool(
+                name, args, progress_handler=log, raise_on_error=False
+            )
+            assert log.events == [(0, 1, start[name]), (1, 1, "Finished")], name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["generate_video", "edit_video"])
+async def test_video_heartbeat_increases_and_stops(
+    tool: str,
+    output_config: Config,
+    fake_client: Mock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Video calls send growing elapsed seconds and nothing after the result."""
+    monkeypatch.setattr(server_module, "PROGRESS_HEARTBEAT_SEC", 0.02)
+
+    async def render(**kwargs: Any) -> GenerationResult:
+        await asyncio.sleep(0.15)
+        return _quota_failure()
+
+    fake_client.generate_video = AsyncMock(side_effect=render)
+    fake_client.edit_video = AsyncMock(side_effect=render)
+    video = tmp_path / "in.mp4"
+    video.touch()
+    args: dict[str, Any] = {"prompt": "a red bicycle"}
+    if tool == "edit_video":
+        args["video_path"] = str(video)
+
+    log = _ProgressLog()
+    async with Client(mcp) as client:
+        await client.call_tool(tool, args, progress_handler=log, raise_on_error=False)
+        received = len(log.events)
+        await asyncio.sleep(0.1)
+    assert received >= 3
+    assert len(log.events) == received
+    assert all(b > a for a, b in zip(log.values, log.values[1:]))
+    assert all(event[1] is None for event in log.events)
+    assert all(
+        event[2] and event[2].startswith("Rendering video") for event in log.events
+    )
+
+
+@pytest.mark.asyncio
+async def test_no_progress_without_a_progress_token(
+    output_config: Config, fake_client: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request without a progressToken gets no progress notifications."""
+    sent = AsyncMock()
+    monkeypatch.setattr(ServerSession, "send_progress_notification", sent)
+    fake_client.generate = AsyncMock(return_value=_quota_failure())
+    async with Client(mcp) as client:
+        # The low-level session sends no progressToken without a callback.
+        await client.session.call_tool("batch_generate", {"prompts": ["a", "b"]})
+        sent.assert_not_awaited()
+        await client.call_tool(
+            "batch_generate",
+            {"prompts": ["a", "b"]},
+            progress_handler=_ProgressLog(),
+            raise_on_error=False,
+        )
+    assert sent.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_progress_failure_does_not_fail_the_tool(
+    output_config: Config, fake_client: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A notification that cannot be sent is logged; the tool still returns."""
+    monkeypatch.setattr(
+        ServerSession,
+        "send_progress_notification",
+        AsyncMock(side_effect=RuntimeError("stream closed")),
+    )
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        Path(kwargs["output_path"]).write_bytes(b"png")
+        return GenerationResult(success=True, output="ok")
+
+    fake_client.generate = AsyncMock(side_effect=generate)
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "generate_image", {"prompt": "x"}, progress_handler=_ProgressLog()
+        )
+    assert result.structured_content is not None
+    assert result.structured_content["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_client_timeout_cancels_every_batch_task(
+    output_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancelled batch cancels its API calls and logs nothing to history."""
+    cancelled = 0
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        nonlocal cancelled
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled += 1
+            raise
+        return GenerationResult(success=True, output="ok")
+
+    api = Mock()
+    api.generate = AsyncMock(side_effect=generate)
+    history = Mock()
+    monkeypatch.setattr(server_module, "get_api_client", lambda: api)
+    monkeypatch.setattr(history_module, "get_history", lambda: history)
+
+    log = _ProgressLog()
+    async with Client(mcp) as client:
+        with pytest.raises(Exception, match="timed out"):
+            await client.call_tool(
+                "batch_generate",
+                {"prompts": ["a", "b", "c"]},
+                timeout=0.3,
+                progress_handler=log,
+            )
+        for _ in range(100):
+            if cancelled == 3:
+                break
+            await asyncio.sleep(0.02)
+    assert cancelled == 3
+    assert log.events == []
+    history.log.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_batch_keeps_history_of_finished_images(
+    output_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Images that finished before the cancellation stay in history."""
+    cancelled = 0
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        nonlocal cancelled
+        if kwargs["prompt"] == "a":
+            Path(kwargs["output_path"]).write_bytes(b"png")
+            return GenerationResult(success=True, output="ok")
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled += 1
+            raise
+        return GenerationResult(success=True, output="ok")
+
+    api = Mock()
+    api.generate = AsyncMock(side_effect=generate)
+    history = Mock()
+    monkeypatch.setattr(server_module, "get_api_client", lambda: api)
+    monkeypatch.setattr(history_module, "get_history", lambda: history)
+
+    async with Client(mcp) as client:
+        with pytest.raises(Exception, match="timed out"):
+            await client.call_tool(
+                "batch_generate", {"prompts": ["a", "b", "c"]}, timeout=0.3
+            )
+        for _ in range(100):
+            if cancelled == 2:
+                break
+            await asyncio.sleep(0.02)
+    assert cancelled == 2
+    assert history.log.call_count == 1
