@@ -1,10 +1,13 @@
 """Environment values that plugin hosts may leave empty or unexpanded."""
 
+import os
 from pathlib import Path
 
 import pytest
 
-from pixelforge_mcp.config import Config, env_value
+from pixelforge_mcp import config as config_module
+from pixelforge_mcp import server as server_module
+from pixelforge_mcp.config import Config, default_config_path, env_value
 
 
 @pytest.mark.parametrize(
@@ -42,8 +45,6 @@ def test_placeholder_api_key_does_not_shadow_service_account(
     assert config.backend == "vertex_ai"
     # The unexpanded credentials path was removed so google-auth falls back
     # to the other Application Default Credentials sources.
-    import os
-
     assert "GOOGLE_APPLICATION_CREDENTIALS" not in os.environ
 
 
@@ -55,3 +56,113 @@ def test_empty_project_keeps_gemini_backend(monkeypatch: pytest.MonkeyPatch) -> 
     config = Config.load()
     assert config.vertex.enabled is False
     assert config.backend == "gemini_api"
+
+
+# ---------------------------------------------------------------------------
+# Server-side file access: PIXELFORGE_CONFIG, _OUTPUT_DIR, _ALLOWED_INPUT_DIRS
+# ---------------------------------------------------------------------------
+
+
+def test_relative_output_dir_env_is_made_absolute(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PIXELFORGE_OUTPUT_DIR", "renders")
+    config = Config.load(tmp_path / "missing.yaml")
+    assert config.storage.output_dir == (tmp_path / "renders").resolve()
+    assert config.storage.output_dir.is_dir()
+
+
+def test_output_dir_env_overrides_the_config_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(f"storage:\n  output_dir: {tmp_path / 'from_file'}\n")
+    monkeypatch.setenv("PIXELFORGE_OUTPUT_DIR", str(tmp_path / "from_env"))
+    config = Config.load(config_file)
+    assert config.storage.output_dir == (tmp_path / "from_env").resolve()
+
+
+def test_get_server_info_reports_an_absolute_output_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("PIXELFORGE_OUTPUT_DIR", "out")
+    monkeypatch.setattr(config_module, "_config", None)
+    info = server_module.get_server_info()
+    assert isinstance(info, dict)
+    reported = Path(info["storage"]["output_directory"])
+    assert reported.is_absolute()
+    assert reported == (work / "out").resolve()
+    # Changing directory later does not move the output directory.
+    monkeypatch.chdir(tmp_path)
+    info = server_module.get_server_info()
+    assert isinstance(info, dict)
+    assert Path(info["storage"]["output_directory"]) == reported
+    assert info["storage"]["allowed_input_dirs"] == []
+
+
+def test_default_output_dir_is_absolute(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    config = Config.load(tmp_path / "missing.yaml")
+    assert config.storage.output_dir == (tmp_path / "generated_images").resolve()
+
+
+def test_config_env_selects_the_yaml_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config_file = tmp_path / "elsewhere" / "pixelforge.yaml"
+    config_file.parent.mkdir()
+    config_file.write_text(
+        "server:\n  log_level: DEBUG\n"
+        f"storage:\n  output_dir: {tmp_path / 'yaml_out'}\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PIXELFORGE_CONFIG", str(config_file))
+    assert default_config_path() == config_file
+    config = Config.load()
+    assert config.server.log_level == "DEBUG"
+    assert config.storage.output_dir == (tmp_path / "yaml_out").resolve()
+
+
+def test_config_env_expands_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PIXELFORGE_CONFIG", "~/pf.yaml")
+    assert default_config_path() == tmp_path / "pf.yaml"
+
+
+@pytest.mark.parametrize("raw", ["", "${user_config.output_dir}", "${OUT}"])
+def test_empty_or_placeholder_file_access_vars_are_ignored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raw: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in ("PIXELFORGE_OUTPUT_DIR", "PIXELFORGE_ALLOWED_INPUT_DIRS"):
+        monkeypatch.setenv(name, raw)
+    monkeypatch.setenv("PIXELFORGE_CONFIG", raw)
+    assert default_config_path() == Path("config/config.yaml")
+    config = Config.load()
+    assert config.storage.output_dir == (tmp_path / "generated_images").resolve()
+    assert config.storage.allowed_input_dirs == []
+
+
+def test_allowed_input_dirs_split_on_pathsep(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    first, second = tmp_path / "a", tmp_path / "b"
+    monkeypatch.setenv(
+        "PIXELFORGE_ALLOWED_INPUT_DIRS",
+        os.pathsep.join([str(first), "", f" {second} "]),
+    )
+    config = Config.load(tmp_path / "missing.yaml")
+    assert config.storage.allowed_input_dirs == [first.resolve(), second.resolve()]
+
+
+def test_allowlist_is_off_by_default(tmp_path: Path) -> None:
+    config = Config.load(tmp_path / "missing.yaml")
+    assert config.storage.allowed_input_dirs == []

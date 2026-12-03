@@ -216,6 +216,18 @@ Verify by asking your client for `get_server_info`: `backend.name` should be `ve
 
 `get_server_info` reports the active backend under `backend.name`.
 
+### File access
+
+Generated files go to one output directory, and `get_server_info` reports it as an absolute path under `storage.output_directory`. Three optional variables control file access from the server side:
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `PIXELFORGE_OUTPUT_DIR` | `generated_images` under the server's working directory | Where every tool writes |
+| `PIXELFORGE_ALLOWED_INPUT_DIRS` | Off | Folders input images and videos must come from (`:`-separated, `;` on Windows); the output directory is always readable |
+| `PIXELFORGE_CONFIG` | `config/config.yaml` | YAML configuration file (standalone installs) |
+
+A tool given an `output_filename` that already exists fails before calling Google unless you pass `overwrite=true`. Input images must be real PNG, JPEG or WEBP files up to 70 MB; videos up to 70 MB, since a video is sent base64-encoded inside Google's 100 MB request limit. Details: [File access](docs/configuration.md#file-access).
+
 ## Available Tools
 
 ### Generation
@@ -226,7 +238,7 @@ Verify by asking your client for `get_server_info`: `backend.name` should be `ve
 | `edit_image` | Modify existing images with text prompts |
 | `remove_background` | Remove image background (transparent or white) |
 | `transform_image` | Crop, resize, rotate, flip, blur, sharpen, grayscale, or watermark |
-| `batch_generate` | Generate up to 10 images in parallel from multiple prompts |
+| `batch_generate` | Generate up to 10 images in parallel from multiple prompts (all inputs checked before any call; each image logged to history) |
 | `upscale_image` | Generative upscale to the next 1K/2K/4K tier (re-render with a Gemini image model) |
 | `advanced_edit` | Inpainting, outpainting, background swap, style transfer, product shots (prompt-driven, optional mask guidance) |
 | `generate_video` | Generate 3-15s MP4 video + stereo audio via `gemini-omni-1.2-flash` (`360p`/`720p`/`1080p`/`4K`, frame interpolation, up to 6 reference images) |
@@ -264,7 +276,35 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 
 ### Errors
 
-A call that fails inside a tool comes back as an MCP error result (`isError: true`). Its structured content and text block carry the same payload every tool has always used: `{"success": false, "message": "..."}`, plus tool-specific fields such as `errors` (`generate_image`), `results` (`batch_generate`) or `available_templates` (`apply_template`). Arguments that pass the type checks but fail a tool's validation rules read `Invalid input: <field>: <reason>` with that payload. Arguments of the wrong type and missing required arguments are rejected by the MCP framework before the tool runs: they come back as `isError: true` with plain text from the framework, no structured content and no `success` field. Partial successes are not errors: `generate_image` with `partial_failure` and a `batch_generate` run with at least one image keep `isError: false` and `success: true`. An unexpected server bug is reported as `Error calling tool '<name>'`; the details stay in the server log on stderr.
+A call that fails inside a tool comes back as an MCP error result (`isError: true`). Its structured content and text block carry the same payload every tool has always used: `{"success": false, "message": "..."}`, plus tool-specific fields such as `errors` (`generate_image`), `results` (`batch_generate`) or `available_templates` (`apply_template`). Arguments that pass the type checks but fail a tool's validation rules read `Invalid input: <field>: <reason>` with that payload; a list item names its position, as in `Invalid input: prompts[1]: Prompt cannot be empty`. Arguments of the wrong type and missing required arguments are rejected by the MCP framework before the tool runs: they come back as `isError: true` with plain text from the framework, no structured content and no `success` field. Partial successes are not errors: `generate_image` with `partial_failure` and a `batch_generate` run with at least one image keep `isError: false` and `success: true`. An unexpected server bug is reported as `Error calling tool '<name>'`; the details stay in the server log on stderr.
+
+### Progress
+
+Generations, upscales, batches and video renders can take minutes. When the client sends a `progressToken` with the call, these tools send `notifications/progress` while they run:
+
+- `batch_generate` and `generate_image` with more than one image: one step per finished image, failed ones included, out of the total (`2/3 images generated`)
+- `generate_image` with one image, `edit_image`, `remove_background`, `upscale_image` and `advanced_edit`: a start step (0 of 1) and an end step (1 of 1)
+- `generate_video` and `edit_video`: elapsed seconds every 10 seconds while the request is pending, with no total, because the API gives no intermediate signal
+
+Nothing is sent when the call carries no `progressToken`, and no notification follows the result. Tool results do not change. Cancelling a call (for example a client timeout) cancels its requests to Google, and a cancelled `batch_generate` logs only the images that finished before the cancellation to history. See [Progress notifications](docs/configuration.md#progress-notifications).
+
+### Parameter schemas
+
+Each tool's `inputSchema` lists the allowed values and limits, so a model can pick a valid value without guessing. Closed sets carry an `enum`: aspect ratios, `output_format`, `image_size`, `quality`, `thinking_level`, `grounding`, `safety_setting`, transform `operation`, flip `direction` and watermark `position`, `upscale_factor`, `edit_mode`, prompt `style`, cost `operation`, and the video `aspect_ratio`, `resolution` and `task`. Numbers and lists carry `minimum`/`maximum`, `minItems`/`maxItems` or `minProperties`/`maxProperties`, for example `number_of_images` 1-4, `temperature` 0-2, `duration_seconds` 3-15, `compare_images` 2-10 paths and `batch_generate` 1-10 prompts. Every parameter has a description. `model` stays a free-form string that lists the known IDs under `examples`, so a retired or deprecated ID still gets a message naming its replacement. The tools still accept the letter-case variants they always normalised (`"PNG"`, `"1k"`, `"X2"`); a value outside a closed set or a limit comes back as an `Invalid input: <field>: <reason>` error result from the tool, except the `list_history` `limit` and `offset` bounds, which the MCP framework enforces before the tool runs.
+
+### Tool annotations
+
+Every tool declares MCP annotations so hosts can decide when to ask for confirmation and which calls may run in parallel:
+
+| Hints | Tools |
+|-------|-------|
+| Read-only, local | `estimate_cost`, `list_templates`, `apply_template`, `list_history`, `get_generation_details`, `list_available_models`, `get_server_info` |
+| Read-only, sends data to Google | `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt` |
+| Writes new files, calls Google | `batch_generate` |
+| Can replace a file named by `output_filename` when `overwrite=true`, calls Google | `generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `generate_video`, `edit_video` |
+| Can replace a file named by `output_filename` when `overwrite=true`, local | `transform_image` |
+
+Tools that call Google carry the `billed` tag, and every tool has one group tag (`generation`, `video`, `analysis`, `utility` or `history`). Read-only analysis tools may run without a confirmation prompt in some hosts even though they upload the image and are billed: see [Tool annotations](docs/configuration.md#tool-annotations).
 
 ## Model Selection
 

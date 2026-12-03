@@ -2,9 +2,18 @@
 
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, TypedDict
+from typing import Annotated, Any, Dict, Iterable, List, Optional, TypedDict
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from PIL import Image as PILImage
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+from pixelforge_mcp.config import ALLOWED_INPUT_DIRS_ENV, get_config
 
 # Supported aspect ratios
 ASPECT_RATIOS = [
@@ -98,6 +107,27 @@ FORMAT_EXTENSIONS = {
 # Person generation values are accepted for compatibility but are not
 # enforced by the Gemini API, which applies its own built-in restrictions.
 PERSON_GENERATION_OPTIONS = ["allow", "adults_only", "block"]
+
+# Safety presets accepted by generate_image. The api_client maps each
+# preset name to a Gemini harm-block threshold.
+SAFETY_SETTINGS = ["preset:strict", "preset:relaxed", "preset:none"]
+
+# List and count limits shared by the input models and the tool schemas.
+MAX_IMAGES_PER_CALL = 4
+MAX_REFERENCE_IMAGES = 14
+MAX_VIDEO_REFERENCE_IMAGES = 6
+MAX_THINKING_BUDGET = 24576
+MIN_COMPARE_IMAGES = 2
+MAX_COMPARE_IMAGES = 10
+MAX_EVALUATE_IMAGES = 10
+MAX_DECISION_QUESTIONS = 100
+MAX_BATCH_PROMPTS = 10
+MAX_COST_ESTIMATE_IMAGES = 100
+MAX_HISTORY_PAGE = 100
+MAX_TEMPERATURE = 2.0
+MIN_VIDEO_SECONDS = 3
+MAX_VIDEO_SECONDS = 15
+MAX_VIDEO_EXTEND_SECONDS = 10
 
 # Prompt optimization style presets
 PROMPT_STYLES = [
@@ -350,17 +380,112 @@ QUALITY_PRESETS: Dict[str, QualityPreset] = {
 # Valid image file extensions
 VALID_IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp"]
 
+# Image formats accepted by content, as Pillow names them. Pillow opens
+# many more (GIF, BMP, TIFF, ...), so the list is checked explicitly.
+# Pillow reports a JPEG carrying an MPF (multi-picture) segment, common in
+# camera and phone photos, as "MPO"; its first frame is an ordinary JPEG.
+ALLOWED_IMAGE_FORMATS = ("PNG", "JPEG", "WEBP", "MPO")
 
-def _validate_image_path(v: str) -> str:
-    """Validate an image path exists and has a valid format."""
-    path = Path(v)
-    if not path.exists():
-        raise ValueError(f"Image not found: {v}")
+# Gemini caps an inline request at 100 MB. Files sent inline are base64
+# encoded, which adds a third, so the raw bytes of one request must stay
+# under about 75 MB.
+MAX_INLINE_REQUEST_BYTES = 100 * 1024 * 1024
+
+# Input size caps. Most image tools decode the file and send a re-encoded
+# image, so the image cap only has to admit the server's own 4K PNG output
+# (about 50 MB for a photographic 4096 x 4096 RGB image). Videos are always
+# sent inline; 70 MB encodes to about 93 MB, leaving room for the prompt.
+MAX_INPUT_IMAGE_BYTES = 70 * 1024 * 1024
+MAX_INPUT_VIDEO_BYTES = 70 * 1024 * 1024
+
+
+def _megabytes(n: int) -> str:
+    return f"{n // (1024 * 1024)} MB"
+
+
+def _base64_size(n: int) -> int:
+    return 4 * ((n + 2) // 3)
+
+
+def check_inline_request_size(paths: Iterable[Optional[str]]) -> None:
+    """Refuse files whose combined base64 encoding exceeds the request cap.
+
+    For tools that send the raw file bytes inline (evaluate_image and the
+    video tools), so an oversized request fails before any billed call.
+    """
+    total = 0
+    for p in paths:
+        if p is None:
+            continue
+        try:
+            total += _base64_size(Path(p).stat().st_size)
+        except OSError as e:
+            raise ValueError(f"Cannot read input file: {p}") from e
+    if total > MAX_INLINE_REQUEST_BYTES:
+        raise ValueError(
+            "Input files are too large to send together: encoded they come to "
+            f"{total / (1024 * 1024):.0f} MB, over the "
+            f"{_megabytes(MAX_INLINE_REQUEST_BYTES)} Gemini request limit"
+        )
+
+
+def _input_roots() -> List[Path]:
+    """Directories inputs may come from; empty when no allowlist is set.
+
+    The output directory is always included when the allowlist is set, so
+    the server can read back files it wrote (generate, then edit).
+    """
+    storage = get_config().storage
+    if not storage.allowed_input_dirs:
+        return []
+    return [*storage.allowed_input_dirs, storage.output_dir]
+
+
+def _resolve_input(v: str, kind: str) -> Path:
+    """Resolve an input path and check it against the server's allowlist.
+
+    The path is made absolute with symlinks followed, so a link inside an
+    allowed directory that points outside it is rejected. Every failure is
+    a ValueError, which pydantic reports as a validation error.
+    """
+    try:
+        path = Path(v).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError) as e:  # missing file, symlink loop
+        raise ValueError(f"{kind} not found: {v}") from e
     if not path.is_file():
         raise ValueError(f"Path is not a file: {v}")
+    allowed = _input_roots()
+    if allowed and not any(path.is_relative_to(d) for d in allowed):
+        raise ValueError(f"{v} is outside {ALLOWED_INPUT_DIRS_ENV}")
+    return path
+
+
+def _validate_image_path(v: str) -> str:
+    """Validate an input image by location, suffix, size and content.
+
+    Returns the absolute, symlink-resolved path.
+    """
+    path = _resolve_input(v, "Image")
     if path.suffix.lower() not in VALID_IMAGE_EXTENSIONS:
         raise ValueError(f"Invalid image format: {path.suffix}")
-    return str(path.absolute())
+    try:
+        size = path.stat().st_size
+    except OSError as e:
+        raise ValueError(f"Cannot read image: {v}") from e
+    if size > MAX_INPUT_IMAGE_BYTES:
+        raise ValueError(
+            f"Image is larger than {_megabytes(MAX_INPUT_IMAGE_BYTES)}: {v}"
+        )
+    try:
+        # Reads the header only; the pixels are not decoded here.
+        with PILImage.open(path) as img:
+            detected = img.format
+    except (OSError, PILImage.DecompressionBombError) as e:
+        # UnidentifiedImageError is an OSError.
+        raise ValueError(f"Not a readable PNG, JPEG or WEBP image: {v}") from e
+    if detected not in ALLOWED_IMAGE_FORMATS:
+        raise ValueError(f"{v} is a {detected} image, not PNG, JPEG or WEBP")
+    return str(path)
 
 
 def _validate_prompt_text(v: str) -> str:
@@ -380,6 +505,12 @@ def _validate_optional_prompt(v: Optional[str]) -> Optional[str]:
     return _validate_prompt_text(v)
 
 
+OVERWRITE_DESCRIPTION = (
+    "Replace an existing file named output_filename in the output directory. "
+    "Default false: the call fails before any work if the file exists."
+)
+
+
 def _validate_output_filename(v: Optional[str]) -> Optional[str]:
     """Validate an output filename (no path traversal, safe characters only)."""
     if v is None:
@@ -392,6 +523,27 @@ def _validate_output_filename(v: Optional[str]) -> Optional[str]:
         )
     if not v.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
         v = v + ".png"
+    return v
+
+
+def _validate_aspect_ratio(v: str) -> str:
+    """Validate an image aspect ratio against ASPECT_RATIOS."""
+    if v not in ASPECT_RATIOS:
+        raise ValueError(
+            f"Invalid aspect ratio. Must be one of: {', '.join(ASPECT_RATIOS)}"
+        )
+    return v
+
+
+def _validate_quality(v: Optional[str]) -> Optional[str]:
+    """Validate an optional quality preset name (any letter case)."""
+    if v is None:
+        return v
+    v = v.lower()
+    if v not in QUALITY_PRESETS:
+        raise ValueError(
+            f"Invalid quality preset. Must be one of: {', '.join(QUALITY_PRESETS)}"
+        )
     return v
 
 
@@ -512,21 +664,28 @@ def is_youtube_url(value: str) -> bool:
 
 
 def _validate_video_file_path(v: str) -> str:
-    """Validate an existing local video path (.mp4, .mov, .webm)."""
+    """Validate a local video by location, suffix (.mp4, .mov, .webm) and size.
+
+    Returns the absolute, symlink-resolved path.
+    """
     v = v.strip()
     if not v:
         raise ValueError("Video path cannot be empty")
-    path = Path(v)
-    if not path.exists():
-        raise ValueError(f"Video file not found: {v}")
-    if not path.is_file():
-        raise ValueError(f"Path is not a file: {v}")
+    path = _resolve_input(v, "Video file")
     if path.suffix.lower() not in VALID_VIDEO_EXTENSIONS:
         raise ValueError(
             f"Invalid video format '{path.suffix}'. "
             f"Must be one of: {', '.join(VALID_VIDEO_EXTENSIONS)}"
         )
-    return v
+    try:
+        size = path.stat().st_size
+    except OSError as e:
+        raise ValueError(f"Cannot read video: {v}") from e
+    if size > MAX_INPUT_VIDEO_BYTES:
+        raise ValueError(
+            f"Video is larger than {_megabytes(MAX_INPUT_VIDEO_BYTES)}: {v}"
+        )
+    return str(path)
 
 
 def _validate_video_reference(v: Optional[str]) -> Optional[str]:
@@ -577,6 +736,10 @@ class GenerateImageInput(BaseModel):
     output_filename: Optional[str] = Field(
         None, description="Custom filename for the generated image"
     )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
+    )
     aspect_ratio: str = Field(
         "1:1",
         description=(f"Image aspect ratio. Options: {', '.join(ASPECT_RATIOS)}"),
@@ -585,7 +748,7 @@ class GenerateImageInput(BaseModel):
         0.7,
         description="Creativity level (0.0-2.0). Higher = more creative",
         ge=0.0,
-        le=2.0,
+        le=MAX_TEMPERATURE,
     )
     model: Optional[str] = Field(
         None, description=f"Model to use (default: {DEFAULT_MODEL})"
@@ -598,7 +761,7 @@ class GenerateImageInput(BaseModel):
     )
     safety_setting: str = Field(
         "preset:strict",
-        description="Safety filter: preset:strict, preset:relaxed",
+        description=f"Safety filter: {', '.join(SAFETY_SETTINGS)}",
     )
     image_size: Optional[str] = Field(
         None,
@@ -610,7 +773,7 @@ class GenerateImageInput(BaseModel):
         1,
         description="Number of image variations to generate (1-4)",
         ge=1,
-        le=4,
+        le=MAX_IMAGES_PER_CALL,
     )
     output_format: str = Field(
         "png",
@@ -633,7 +796,7 @@ class GenerateImageInput(BaseModel):
         description="Thinking budget for extended reasoning (0-24576 tokens). "
         "Higher values = deeper reasoning. Mutually exclusive with thinking_level.",
         ge=0,
-        le=24576,
+        le=MAX_THINKING_BUDGET,
     )
     thinking_level: Optional[str] = Field(
         None,
@@ -661,11 +824,7 @@ class GenerateImageInput(BaseModel):
     @field_validator("aspect_ratio")
     @classmethod
     def validate_aspect_ratio(cls, v: str) -> str:
-        if v not in ASPECT_RATIOS:
-            raise ValueError(
-                f"Invalid aspect ratio. " f"Must be one of: {', '.join(ASPECT_RATIOS)}"
-            )
-        return v
+        return _validate_aspect_ratio(v)
 
     @field_validator("output_filename")
     @classmethod
@@ -689,6 +848,16 @@ class GenerateImageInput(BaseModel):
     def validate_output_format(cls, v: str) -> str:
         return _validate_output_format(v)
 
+    @field_validator("safety_setting")
+    @classmethod
+    def validate_safety_setting(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in SAFETY_SETTINGS:
+            raise ValueError(
+                f"Invalid safety setting. Must be one of: {', '.join(SAFETY_SETTINGS)}"
+            )
+        return v
+
     @field_validator("person_generation")
     @classmethod
     def validate_person_generation(cls, v: Optional[str]) -> Optional[str]:
@@ -707,8 +876,8 @@ class GenerateImageInput(BaseModel):
     def validate_reference_images(cls, v: Optional[List[str]]) -> Optional[List[str]]:
         if v is None:
             return v
-        if len(v) > 14:
-            raise ValueError("Maximum 14 reference images allowed")
+        if len(v) > MAX_REFERENCE_IMAGES:
+            raise ValueError(f"Maximum {MAX_REFERENCE_IMAGES} reference images allowed")
         if len(v) == 0:
             return None
         return [_validate_image_path(p) for p in v]
@@ -716,15 +885,7 @@ class GenerateImageInput(BaseModel):
     @field_validator("quality")
     @classmethod
     def validate_quality(cls, v: Optional[str]) -> Optional[str]:
-        if v is None:
-            return v
-        v = v.lower()
-        if v not in QUALITY_PRESETS:
-            raise ValueError(
-                f"Invalid quality preset. "
-                f"Must be one of: {', '.join(QUALITY_PRESETS)}"
-            )
-        return v
+        return _validate_quality(v)
 
     @field_validator("thinking_level")
     @classmethod
@@ -767,6 +928,74 @@ class GenerateImageInput(BaseModel):
         return self
 
 
+class BatchGenerateInput(BaseModel):
+    """Input validation for batch_generate (1-10 prompts, shared settings).
+
+    Every prompt follows the generate_image prompt rules, and the shared
+    settings follow the generate_image rules for the same fields, so an
+    invalid batch is rejected before any billed call.
+    """
+
+    prompts: List[Annotated[str, AfterValidator(_validate_prompt_text)]] = Field(
+        ..., description=f"Text prompts, 1-{MAX_BATCH_PROMPTS}"
+    )
+    model: Optional[str] = Field(
+        None, description=f"Model for every image (default: {DEFAULT_MODEL})"
+    )
+    aspect_ratio: str = Field("1:1", description="Aspect ratio for every image")
+    output_format: str = Field("png", description="Output format: png, jpeg, webp")
+    quality: Optional[str] = Field(
+        None,
+        description="Quality preset: fast, balanced or quality. "
+        "Mutually exclusive with 'model'.",
+    )
+
+    @field_validator("prompts", mode="before")
+    @classmethod
+    def validate_prompt_count(cls, v: Any) -> Any:
+        # Checked before the items so an oversized batch of blank prompts
+        # reports its size, and with the messages the tool has always used.
+        if isinstance(v, list):
+            if not v:
+                raise ValueError("No prompts provided")
+            if len(v) > MAX_BATCH_PROMPTS:
+                raise ValueError(f"Maximum {MAX_BATCH_PROMPTS} prompts per batch")
+        return v
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_generative_model(v)
+
+    @field_validator("aspect_ratio")
+    @classmethod
+    def validate_aspect_ratio(cls, v: str) -> str:
+        return _validate_aspect_ratio(v)
+
+    @field_validator("output_format")
+    @classmethod
+    def validate_output_format(cls, v: str) -> str:
+        return _validate_output_format(v)
+
+    @field_validator("quality")
+    @classmethod
+    def validate_quality(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_quality(v)
+
+    @model_validator(mode="after")
+    def check_quality_model_exclusive(self) -> "BatchGenerateInput":
+        if self.quality and self.model:
+            raise ValueError(
+                "'quality' and 'model' are mutually exclusive. Use one or the other."
+            )
+        # Panoramic ratios stay accepted on every model, as in
+        # GenerateImageInput: models without them render a standard shape.
+        if self.quality:
+            preset = QUALITY_PRESETS[self.quality]
+            check_model_image_size(preset["model"], preset["image_size"])
+        return self
+
+
 class EditImageInput(BaseModel):
     """Input validation for image editing."""
 
@@ -775,8 +1004,12 @@ class EditImageInput(BaseModel):
     output_filename: Optional[str] = Field(
         None, description="Custom filename for the edited image"
     )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
+    )
     temperature: float = Field(
-        0.7, description="Creativity level (0.0-2.0)", ge=0.0, le=2.0
+        0.7, description="Creativity level (0.0-2.0)", ge=0.0, le=MAX_TEMPERATURE
     )
     model: Optional[str] = Field(
         None,
@@ -1035,10 +1268,12 @@ class CompareImagesInput(BaseModel):
     @field_validator("image_paths")
     @classmethod
     def validate_image_paths(cls, v: List[str]) -> List[str]:
-        if len(v) < 2:
-            raise ValueError("At least 2 images required for comparison")
-        if len(v) > 10:
-            raise ValueError("Maximum 10 images for comparison")
+        if len(v) < MIN_COMPARE_IMAGES:
+            raise ValueError(
+                f"At least {MIN_COMPARE_IMAGES} images required for comparison"
+            )
+        if len(v) > MAX_COMPARE_IMAGES:
+            raise ValueError(f"Maximum {MAX_COMPARE_IMAGES} images for comparison")
         return [_validate_image_path(p) for p in v]
 
     @field_validator("model")
@@ -1065,8 +1300,10 @@ def _validate_decision_questions(
     """Validate structured questions for gemini-decision-1."""
     if not questions:
         raise ValueError("At least 1 decision question is required")
-    if len(questions) > 100:
-        raise ValueError("Maximum 100 decision questions allowed per call")
+    if len(questions) > MAX_DECISION_QUESTIONS:
+        raise ValueError(
+            f"Maximum {MAX_DECISION_QUESTIONS} decision questions allowed per call"
+        )
 
     normalized: Dict[str, Dict[str, Any]] = {}
     for qid, raw_spec in questions.items():
@@ -1183,8 +1420,10 @@ class EvaluateImageInput(BaseModel):
     def validate_image_paths(cls, v: List[str]) -> List[str]:
         if len(v) < 1:
             raise ValueError("At least 1 image is required for evaluate_image")
-        if len(v) > 10:
-            raise ValueError("Maximum 10 images allowed for evaluate_image")
+        if len(v) > MAX_EVALUATE_IMAGES:
+            raise ValueError(
+                f"Maximum {MAX_EVALUATE_IMAGES} images allowed for evaluate_image"
+            )
         return [_validate_image_path(p) for p in v]
 
     @field_validator("questions")
@@ -1215,6 +1454,11 @@ class EvaluateImageInput(BaseModel):
             )
         return stripped
 
+    @model_validator(mode="after")
+    def check_request_size(self) -> "EvaluateImageInput":
+        check_inline_request_size(self.image_paths)
+        return self
+
 
 class RemoveBackgroundInput(BaseModel):
     """Input validation for background removal."""
@@ -1224,6 +1468,10 @@ class RemoveBackgroundInput(BaseModel):
     )
     output_filename: Optional[str] = Field(
         None, description="Custom filename for the result"
+    )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
     )
     output_format: str = Field(
         "png",
@@ -1259,6 +1507,16 @@ TRANSFORM_OPERATIONS = [
     "watermark",
 ]
 
+# Flip directions and watermark anchors for transform_image.
+FLIP_DIRECTIONS = ["horizontal", "vertical"]
+WATERMARK_POSITIONS = [
+    "top-left",
+    "top-right",
+    "bottom-left",
+    "bottom-right",
+    "center",
+]
+
 
 class TransformImageInput(BaseModel):
     """Input validation for image transformations."""
@@ -1272,6 +1530,10 @@ class TransformImageInput(BaseModel):
     output_filename: Optional[str] = Field(
         None, description="Custom filename for the result"
     )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
+    )
     output_format: str = Field("png", description="Output format: png, jpeg, or webp")
 
     # Operation-specific parameters
@@ -1282,17 +1544,18 @@ class TransformImageInput(BaseModel):
     maintain_aspect: bool = Field(True, description="Resize: maintain aspect ratio")
     degrees: Optional[float] = Field(None, description="Rotate: degrees")
     direction: Optional[str] = Field(
-        None, description="Flip: 'horizontal' or 'vertical'"
+        None, description=f"Flip: {' or '.join(FLIP_DIRECTIONS)}"
     )
-    radius: float = Field(2.0, description="Blur: radius")
-    factor: float = Field(2.0, description="Sharpen: factor (>1 = sharper)")
+    radius: float = Field(2.0, description="Blur: radius", ge=0.0)
+    factor: float = Field(2.0, description="Sharpen: factor (>1 = sharper)", ge=0.0)
     text: Optional[str] = Field(None, description="Watermark: text to overlay")
     position: str = Field(
         "bottom-right",
-        description="Watermark position: top-left, top-right, "
-        "bottom-left, bottom-right, center",
+        description=f"Watermark position: {', '.join(WATERMARK_POSITIONS)}",
     )
-    opacity: float = Field(0.5, description="Watermark opacity (0.0-1.0)")
+    opacity: float = Field(
+        0.5, description="Watermark opacity (0.0-1.0)", ge=0.0, le=1.0
+    )
 
     @field_validator("image_path")
     @classmethod
@@ -1317,6 +1580,36 @@ class TransformImageInput(BaseModel):
             raise ValueError(
                 f"Invalid operation. "
                 f"Must be one of: {', '.join(TRANSFORM_OPERATIONS)}"
+            )
+        return v
+
+    @field_validator("direction")
+    @classmethod
+    def normalize_direction(cls, v: Optional[str]) -> Optional[str]:
+        return v.strip().lower() if v is not None else v
+
+    @model_validator(mode="after")
+    def validate_flip_direction(self) -> "TransformImageInput":
+        # Only flip reads direction; other operations ignore a stray value.
+        if (
+            self.operation == "flip"
+            and self.direction is not None
+            and self.direction not in FLIP_DIRECTIONS
+        ):
+            raise ValueError(
+                f"Invalid flip direction '{self.direction}'. "
+                f"Must be one of: {', '.join(FLIP_DIRECTIONS)}"
+            )
+        return self
+
+    @field_validator("position")
+    @classmethod
+    def validate_position(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in WATERMARK_POSITIONS:
+            raise ValueError(
+                "Invalid watermark position. "
+                f"Must be one of: {', '.join(WATERMARK_POSITIONS)}"
             )
         return v
 
@@ -1395,7 +1688,9 @@ class EstimateCostInput(BaseModel):
         None,
         description=f"Model to estimate cost for. Default: {DEFAULT_MODEL}",
     )
-    number_of_images: int = Field(1, description="Number of images", ge=1, le=100)
+    number_of_images: int = Field(
+        1, description="Number of images", ge=1, le=MAX_COST_ESTIMATE_IMAGES
+    )
 
     @field_validator("operation")
     @classmethod
@@ -1478,6 +1773,10 @@ class UpscaleImageInput(BaseModel):
         "Must support 2K/4K output.",
     )
     output_filename: Optional[str] = Field(None, description="Custom output filename")
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
+    )
     output_format: str = Field("png", description="Output format")
 
     @field_validator("image_path")
@@ -1547,6 +1846,10 @@ class AdvancedEditInput(BaseModel):
         None, description=f"Image model to use (default: {DEFAULT_MODEL})"
     )
     output_filename: Optional[str] = Field(None, description="Custom output filename")
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
+    )
     output_format: str = Field("png", description="Output format")
     thinking_level: Optional[str] = Field(
         None,
@@ -1668,6 +1971,10 @@ class GenerateVideoInput(BaseModel):
     output_filename: Optional[str] = Field(
         None, description="Custom .mp4 filename in the output directory"
     )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
+    )
     aspect_ratio: str = Field(
         "16:9",
         description=f"Video aspect ratio: {', '.join(VIDEO_ASPECT_RATIOS)}",
@@ -1679,8 +1986,8 @@ class GenerateVideoInput(BaseModel):
     duration_seconds: int = Field(
         5,
         description="Clip duration in seconds (3-15, default: 5)",
-        ge=3,
-        le=15,
+        ge=MIN_VIDEO_SECONDS,
+        le=MAX_VIDEO_SECONDS,
     )
     first_frame_image: Optional[str] = Field(
         None,
@@ -1749,8 +2056,11 @@ class GenerateVideoInput(BaseModel):
             return None
         if len(v) == 0:
             return None
-        if len(v) > 6:
-            raise ValueError("Maximum 6 reference images allowed for video generation")
+        if len(v) > MAX_VIDEO_REFERENCE_IMAGES:
+            raise ValueError(
+                f"Maximum {MAX_VIDEO_REFERENCE_IMAGES} reference images allowed "
+                "for video generation"
+            )
         return [_validate_image_path(p) for p in v]
 
     @field_validator("gcs_uri")
@@ -1775,6 +2085,13 @@ class GenerateVideoInput(BaseModel):
                 "'reference_images' cannot be combined with "
                 "'first_frame_image' or 'last_frame_image'"
             )
+        check_inline_request_size(
+            [
+                self.first_frame_image,
+                self.last_frame_image,
+                *(self.reference_images or []),
+            ]
+        )
         return self
 
 
@@ -1794,6 +2111,10 @@ class EditVideoInput(BaseModel):
     output_filename: Optional[str] = Field(
         None, description="Custom .mp4 filename in the output directory"
     )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
+    )
     aspect_ratio: Optional[str] = Field(
         None,
         description=f"Optional target aspect ratio: {', '.join(VIDEO_ASPECT_RATIOS)}",
@@ -1806,8 +2127,8 @@ class EditVideoInput(BaseModel):
         None,
         description="Extension length in seconds (3-10s for task='extend', "
         "up to 30s total clip duration)",
-        ge=3,
-        le=10,
+        ge=MIN_VIDEO_SECONDS,
+        le=MAX_VIDEO_EXTEND_SECONDS,
     )
     reference_images: Optional[List[str]] = Field(
         None,
@@ -1873,8 +2194,11 @@ class EditVideoInput(BaseModel):
     def validate_reference_images(cls, v: Optional[List[str]]) -> Optional[List[str]]:
         if v is None or len(v) == 0:
             return None
-        if len(v) > 6:
-            raise ValueError("Maximum 6 reference images allowed for video editing")
+        if len(v) > MAX_VIDEO_REFERENCE_IMAGES:
+            raise ValueError(
+                f"Maximum {MAX_VIDEO_REFERENCE_IMAGES} reference images allowed "
+                "for video editing"
+            )
         return [_validate_image_path(p) for p in v]
 
     @field_validator("gcs_uri")
@@ -1889,9 +2213,119 @@ class EditVideoInput(BaseModel):
                 "duration_seconds can only be set when task='extend' "
                 "(edit and upscale preserve input clip duration)"
             )
+        check_inline_request_size([self.video_path, *(self.reference_images or [])])
         return self
 
     @field_validator("model")
     @classmethod
     def validate_model(cls, v: Optional[str]) -> Optional[str]:
         return _validate_generative_model(v)
+
+
+# ---------------------------------------------------------------------------
+# Tool parameter types
+# ---------------------------------------------------------------------------
+#
+# The tool signatures in server.py use these types so that the advertised
+# inputSchema carries the same allowed values and limits as the input models
+# above. Every enum and bound comes from a list or constant in this module.
+#
+# Closed sets use one_of(), which publishes an enum without making FastMCP
+# reject case variants ("PNG", "1k", "X2") that the input models normalise.
+# Optional stays outside Annotated, so the enum sits on the string branch of
+# anyOf and an explicit null stays valid.
+#
+# Limits that an input model or handler already checks use limits(), which
+# only advertises them: the tool's own check keeps answering with its usual
+# "Invalid input" payload. Only the list_history page bounds, which no input
+# model covers, are real constraints that FastMCP enforces before the handler.
+
+
+def one_of(values: Iterable[str]) -> Any:
+    """Advertise an enum without rejecting case variants the validator accepts."""
+    return Field(json_schema_extra={"enum": list(values)})
+
+
+def model_examples(values: Iterable[str]) -> Any:
+    """Advertise known model IDs while keeping the parameter a free-form string."""
+    return Field(examples=list(values))
+
+
+def limits(**keywords: int | float) -> Any:
+    """Advertise JSON Schema limits that the tool's own validation enforces.
+
+    Keys are JSON Schema keywords (minimum, maximum, minItems, maxItems,
+    minProperties, maxProperties).
+    """
+    return Field(json_schema_extra=dict(keywords))
+
+
+# Closed sets
+AspectRatioParam = Annotated[str, one_of(ASPECT_RATIOS)]
+OutputFormatParam = Annotated[str, one_of(OUTPUT_FORMATS)]
+ImageSizeParam = Optional[Annotated[str, one_of(IMAGE_SIZES)]]
+QualityParam = Optional[Annotated[str, one_of(QUALITY_PRESETS)]]
+SafetySettingParam = Annotated[str, one_of(SAFETY_SETTINGS)]
+PersonGenerationParam = Optional[Annotated[str, one_of(PERSON_GENERATION_OPTIONS)]]
+ThinkingLevelParam = Optional[Annotated[str, one_of(THINKING_LEVELS)]]
+ImageGroundingParam = Optional[Annotated[str, one_of(IMAGE_GROUNDING_MODES)]]
+TransformOperationParam = Annotated[str, one_of(TRANSFORM_OPERATIONS)]
+FlipDirectionParam = Optional[Annotated[str, one_of(FLIP_DIRECTIONS)]]
+WatermarkPositionParam = Annotated[str, one_of(WATERMARK_POSITIONS)]
+UpscaleFactorParam = Annotated[str, one_of(UPSCALE_FACTORS)]
+AdvancedEditModeParam = Annotated[str, one_of(ADVANCED_EDIT_MODES)]
+PromptStyleParam = Optional[Annotated[str, one_of(PROMPT_STYLES)]]
+CostOperationParam = Annotated[str, one_of(COST_OPERATIONS)]
+VideoAspectRatioParam = Annotated[str, one_of(VIDEO_ASPECT_RATIOS)]
+OptionalVideoAspectRatioParam = Optional[VideoAspectRatioParam]
+VideoResolutionParam = Annotated[str, one_of(VIDEO_RESOLUTIONS)]
+OptionalVideoResolutionParam = Optional[VideoResolutionParam]
+VideoEditTaskParam = Annotated[str, one_of(VIDEO_EDIT_TASKS)]
+
+# Free-form model IDs: deprecated aliases and retired IDs must still reach the
+# validators, which answer them with guidance instead of a schema error.
+ImageModelParam = Optional[Annotated[str, model_examples(IMAGE_MODELS)]]
+AnalysisModelParam = Optional[Annotated[str, model_examples(ANALYSIS_MODELS)]]
+DecisionModelParam = Optional[Annotated[str, model_examples(DECISION_MODELS)]]
+VideoModelParam = Optional[Annotated[str, model_examples(VIDEO_MODELS)]]
+# estimate_cost prices every model in COST_TABLE.
+CostModelParam = Optional[Annotated[str, model_examples(COST_TABLE)]]
+
+# Numeric bounds
+TemperatureParam = Annotated[float, limits(minimum=0.0, maximum=MAX_TEMPERATURE)]
+ImageCountParam = Annotated[int, limits(minimum=1, maximum=MAX_IMAGES_PER_CALL)]
+ThinkingBudgetParam = Optional[
+    Annotated[int, limits(minimum=0, maximum=MAX_THINKING_BUDGET)]
+]
+VideoDurationParam = Annotated[
+    int, limits(minimum=MIN_VIDEO_SECONDS, maximum=MAX_VIDEO_SECONDS)
+]
+VideoExtendDurationParam = Optional[
+    Annotated[int, limits(minimum=MIN_VIDEO_SECONDS, maximum=MAX_VIDEO_EXTEND_SECONDS)]
+]
+CostImageCountParam = Annotated[
+    int, limits(minimum=1, maximum=MAX_COST_ESTIMATE_IMAGES)
+]
+OpacityParam = Annotated[float, limits(minimum=0.0, maximum=1.0)]
+NonNegativeFloatParam = Annotated[float, limits(minimum=0.0)]
+HistoryLimitParam = Annotated[int, Field(ge=1, le=MAX_HISTORY_PAGE)]
+HistoryOffsetParam = Annotated[int, Field(ge=0)]
+
+# List and object bounds
+ReferenceImagesParam = Optional[
+    Annotated[List[str], limits(maxItems=MAX_REFERENCE_IMAGES)]
+]
+VideoReferenceImagesParam = Optional[
+    Annotated[List[str], limits(maxItems=MAX_VIDEO_REFERENCE_IMAGES)]
+]
+CompareImagePathsParam = Annotated[
+    List[str], limits(minItems=MIN_COMPARE_IMAGES, maxItems=MAX_COMPARE_IMAGES)
+]
+EvaluateImagePathsParam = Annotated[
+    List[str], limits(minItems=1, maxItems=MAX_EVALUATE_IMAGES)
+]
+DecisionQuestionsParam = Annotated[
+    Dict[str, Dict[str, Any]],
+    limits(minProperties=1, maxProperties=MAX_DECISION_QUESTIONS),
+]
+BatchPromptsParam = Annotated[List[str], limits(minItems=1, maxItems=MAX_BATCH_PROMPTS)]

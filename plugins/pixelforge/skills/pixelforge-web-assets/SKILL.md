@@ -14,10 +14,11 @@ model. Read `references/dimensions.md` when the target is anything other than a
 
 ## Rules shared by every job
 
-1. Files land in the server's output directory (default `generated_images/` relative
-   to where the server process started), not at the path the project serves from.
-   Every result returns the absolute path; copy the final file into `public/`,
-   `static/`, `assets/` or `app/`.
+1. Files land in the server's output directory (`PIXELFORGE_OUTPUT_DIR`, else
+   `generated_images/` under where the server process started), not at the path the
+   project serves from. Every result returns the absolute path; copy the final file
+   into `public/`, `static/`, `assets/` or `app/`. A name that already exists there
+   fails unless `overwrite=true`.
 2. `output_filename` is a bare name with no path separators. Give it an extension that
    matches `output_format`; a name without one gets `.png` appended even when the bytes
    are JPEG (`output_filename="og-image.jpg", output_format="jpeg"`).

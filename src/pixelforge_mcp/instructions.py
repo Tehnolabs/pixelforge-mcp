@@ -52,8 +52,9 @@ Rules that avoid wasted calls:
 - Aspect ratios: 1:1, 3:2, 2:3, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9; the \
 panoramic 1:4, 4:1, 1:8, 8:1 need gemini-nano-banana-2.1 or \
 gemini-3.1-flash-image. image_size: 1K (default), 2K, 4K; 0.5K only on \
-gemini-3.1-flash-image; gemini-3.1-flash-lite-image is 1K only. Unsupported \
-combinations are rejected before any API call.
+gemini-3.1-flash-image; gemini-3.1-flash-lite-image is 1K only. Invalid \
+values are rejected before any API call; other models render panoramic \
+ratios as a standard shape.
 - Exact pixel sizes (1200x630 cards, 512 px icons): generate at the nearest \
 ratio, then transform_image crop and resize.
 - Text inside images: write the exact copy first, quote it in the prompt, \

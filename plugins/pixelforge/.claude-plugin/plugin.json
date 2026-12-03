@@ -42,6 +42,18 @@
       "title": "Service account key file",
       "required": false,
       "description": "Path to a service account JSON key with the Vertex AI User role. Leave empty when using an API key or another Application Default Credentials source."
+    },
+    "output_dir": {
+      "type": "directory",
+      "title": "Output directory",
+      "required": false,
+      "description": "Absolute folder where generated images and videos are saved. Leave empty to use generated_images in the folder the server starts in."
+    },
+    "allowed_input_dirs": {
+      "type": "string",
+      "title": "Allowed input folders",
+      "required": false,
+      "description": "Optional. Absolute folders input images and videos must come from, separated by : (; on Windows). The output directory is always readable. Leave empty to allow any readable file."
     }
   }
 }

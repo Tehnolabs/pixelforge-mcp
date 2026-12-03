@@ -47,8 +47,9 @@ for diagrams and slide visuals `pixelforge-diagrams`; for a recurring character 
 6. **Generate.** Call `generate_image` with `prompt`, the preset or model, `aspect_ratio`
    and an `output_filename` that names the asset (`hero-dark.png`; no directories). The
    result's `images[].path` is absolute and lands under the server's output directory
-   (default `./generated_images` relative to where the server was started); move the
-   file to where the asset belongs. Read `warnings` in the result.
+   (`PIXELFORGE_OUTPUT_DIR`, else `generated_images` under where the server started);
+   move the file to where the asset belongs. A taken name fails before billing unless
+   `overwrite=true`. Read `warnings` in the result.
    Use `number_of_images` (1-4) for variations of one prompt.
 7. **Verify before showing.** Call `analyze_image` with
    `prompt="Does this image match the brief: <brief>? List every mismatch."`. If the image
@@ -85,7 +86,9 @@ A preset fixes the tier: `balanced` is always 1K and `quality` always 2K, whatev
   `_1` to `_4` suffixes and run in parallel.
 - Different prompts, up to 10: `batch_generate(prompts=[...])`. One `model` or `quality` and
   one `aspect_ratio` for the whole batch; no `image_size`, `reference_images` or
-  `output_filename`; `quality` overrides `model`. Outputs are `batch_<n>_...` files.
+  `output_filename`; `quality` and `model` are mutually exclusive. The whole batch is
+  checked before any call: one blank or overlong prompt rejects it, naming `prompts[<i>]`.
+  Outputs are `batch_<n>_...` files, each logged to `list_history`.
 - A set that must look like one family (same character, mascot or palette): call
   `generate_image` sequentially with `reference_images`, never in parallel. Parallel
   calls drift in identity.
@@ -114,7 +117,8 @@ A preset fixes the tier: `balanced` is always 1K and `quality` always 2K, whatev
 - "No image returned (finish_reason=...)" means the model answered with text or a filter
   stopped it. Start the prompt with "Create an image of" and remove ambiguous phrasing.
   "Content blocked by safety filter" on a harmless prompt: reword, then retry with
-  `safety_setting="preset:relaxed"`.
+  `safety_setting="preset:relaxed"` (the presets are `preset:strict`, the default,
+  `preset:relaxed` and `preset:none`; any other value is rejected).
 - `person_generation` is accepted but not enforced; the API applies its own rules on
   identifiable people.
 - Every call is billed, including the ones you discard. Iterate at 1K, then re-render the

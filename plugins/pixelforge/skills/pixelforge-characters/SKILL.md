@@ -136,7 +136,7 @@ Pick one of two routes before generating.
   character or an illustrated style.
 - Reference images cost input tokens on every call; `estimate_cost` does not
   include them.
-- The same `output_filename` overwrites the earlier file. Number scenes.
+- A taken `output_filename` fails unless `overwrite=true`. Number scenes.
 - Read `references/prompts.md` for the master, sheet, scene, strip,
   drift-check and single-trait fix templates and the per-model reference
   limits table.

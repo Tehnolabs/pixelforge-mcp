@@ -3,8 +3,13 @@
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from pydantic import ValidationError
 
+from pixelforge_mcp import config as config_module
+from pixelforge_mcp.config import Config, StorageConfig
+from pixelforge_mcp.utils import validation as validation_module
+from pixelforge_mcp.utils.api_client import SAFETY_PRESETS
 from pixelforge_mcp.utils.validation import (
     ADVANCED_EDIT_MODES,
     ANALYSIS_MODELS,
@@ -17,10 +22,12 @@ from pixelforge_mcp.utils.validation import (
     DEPRECATED_ANALYSIS_ALIASES,
     DEPRECATED_MODEL_ALIASES,
     DEPRECATED_VIDEO_ALIASES,
+    FLIP_DIRECTIONS,
     FORMAT_EXTENSIONS,
     IMAGE_MODELS,
     IMAGE_SIZE_PIXELS,
     IMAGE_SIZES,
+    MAX_BATCH_PROMPTS,
     MODEL_IMAGE_SIZES,
     MODEL_THINKING_LEVELS,
     OUTPUT_FORMATS,
@@ -31,11 +38,14 @@ from pixelforge_mcp.utils.validation import (
     QUALITY_PRESETS,
     RETIRED_MODELS,
     RETIRED_VIDEO_MODELS,
+    SAFETY_SETTINGS,
     SDK_IMAGE_SIZE_VALUES,
     THINKING_LEVELS,
     VIDEO_MODELS,
+    WATERMARK_POSITIONS,
     AdvancedEditInput,
     AnalyzeImageInput,
+    BatchGenerateInput,
     CompareImagesInput,
     DetectObjectsInput,
     EditImageInput,
@@ -47,12 +57,17 @@ from pixelforge_mcp.utils.validation import (
     GenerateVideoInput,
     OptimizePromptInput,
     RemoveBackgroundInput,
+    TransformImageInput,
     UpscaleImageInput,
+    _validate_image_path,
+    _validate_video_file_path,
+    _validate_video_reference,
     check_model_image_size,
     check_model_thinking_level,
     supported_aspect_ratios,
     supported_image_sizes,
 )
+from tests.unit.images import write_image
 
 
 class TestGenerateImageInput:
@@ -410,13 +425,101 @@ class TestQualityPresets:
         assert data.quality == "quality"
 
 
+class TestBatchGenerateInput:
+    """batch_generate shares the generate_image rules for its settings."""
+
+    def test_defaults(self):
+        data = BatchGenerateInput(prompts=["  a red bicycle  "])
+        assert data.prompts == ["a red bicycle"]
+        assert data.model is None
+        assert data.aspect_ratio == "1:1"
+        assert data.output_format == "png"
+        assert data.quality is None
+
+    def test_empty_list_rejected(self):
+        with pytest.raises(ValidationError, match="No prompts provided"):
+            BatchGenerateInput(prompts=[])
+
+    def test_too_many_prompts_rejected(self):
+        with pytest.raises(
+            ValidationError, match=f"Maximum {MAX_BATCH_PROMPTS} prompts per batch"
+        ):
+            BatchGenerateInput(prompts=["x"] * (MAX_BATCH_PROMPTS + 1))
+
+    def test_count_is_checked_before_the_prompts(self):
+        """An oversized batch of blank prompts reports its size."""
+        with pytest.raises(ValidationError) as exc:
+            BatchGenerateInput(prompts=[" "] * (MAX_BATCH_PROMPTS + 1))
+        errors = exc.value.errors()
+        assert len(errors) == 1
+        assert "prompts per batch" in errors[0]["msg"]
+
+    def test_blank_prompt_rejected_with_its_index(self):
+        with pytest.raises(ValidationError) as exc:
+            BatchGenerateInput(prompts=["fine", "   "])
+        errors = exc.value.errors()
+        assert errors[0]["loc"] == ("prompts", 1)
+        assert "Prompt cannot be empty" in errors[0]["msg"]
+
+    def test_overlong_prompt_rejected_with_its_index(self):
+        with pytest.raises(ValidationError) as exc:
+            BatchGenerateInput(prompts=["x" * 2001])
+        errors = exc.value.errors()
+        assert errors[0]["loc"] == ("prompts", 0)
+        assert "max 2000 characters" in errors[0]["msg"]
+
+    def test_prompt_at_limit_accepted(self):
+        assert BatchGenerateInput(prompts=["x" * 2000]).prompts == ["x" * 2000]
+
+    def test_unknown_output_format_rejected(self):
+        with pytest.raises(ValidationError, match="Invalid output format"):
+            BatchGenerateInput(prompts=["x"], output_format="gif")
+
+    def test_output_format_normalised(self):
+        assert BatchGenerateInput(prompts=["x"], output_format="PNG").output_format == (
+            "png"
+        )
+
+    def test_unknown_aspect_ratio_rejected(self):
+        with pytest.raises(ValidationError, match="Invalid aspect ratio"):
+            BatchGenerateInput(prompts=["x"], aspect_ratio="7:3")
+
+    def test_panoramic_ratio_accepted_on_any_model(self):
+        """Same policy as GenerateImageInput: no panoramic gate per model."""
+        data = BatchGenerateInput(
+            prompts=["x"], aspect_ratio="1:8", model="gemini-3-pro-image"
+        )
+        assert data.aspect_ratio == "1:8"
+
+    def test_quality_and_model_mutually_exclusive(self):
+        with pytest.raises(ValidationError, match="mutually exclusive"):
+            BatchGenerateInput(
+                prompts=["x"], quality="fast", model="gemini-3-pro-image"
+            )
+
+    @pytest.mark.parametrize("preset", list(QUALITY_PRESETS))
+    def test_quality_preset_any_case(self, preset):
+        data = BatchGenerateInput(prompts=["x"], quality=preset.upper())
+        assert data.quality == preset
+
+    def test_unknown_quality_rejected(self):
+        with pytest.raises(ValidationError, match="Invalid quality preset"):
+            BatchGenerateInput(prompts=["x"], quality="ultra")
+
+    def test_blank_model_means_default(self):
+        """A blank model is no model, so it does not clash with quality."""
+        data = BatchGenerateInput(prompts=["x"], model="  ", quality="fast")
+        assert data.model is None
+        assert data.quality == "fast"
+
+
 class TestEditImageInput:
     """Tests for EditImageInput validation."""
 
     def test_valid_input(self, tmp_path):
         """Test valid edit input."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         input_data = EditImageInput(
             prompt="add clouds",
@@ -461,7 +564,7 @@ class TestEditImageInput:
     def test_temperature_validation(self, tmp_path):
         """Test temperature validation in edit input."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         with pytest.raises(ValidationError):
             EditImageInput(
@@ -480,7 +583,7 @@ class TestEditImageInput:
     def test_model_param_accepted(self, tmp_path):
         """Test model parameter is accepted for edit."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         input_data = EditImageInput(
             prompt="add clouds",
@@ -492,7 +595,7 @@ class TestEditImageInput:
     def test_model_default_is_none(self, tmp_path):
         """Test model default is None."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         input_data = EditImageInput(
             prompt="add clouds",
@@ -503,7 +606,7 @@ class TestEditImageInput:
     def test_output_format_accepted(self, tmp_path):
         """Test output_format parameter for edit."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         for fmt in OUTPUT_FORMATS:
             input_data = EditImageInput(
@@ -516,7 +619,7 @@ class TestEditImageInput:
     def test_output_format_default_is_png(self, tmp_path):
         """Test output_format default is png."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         input_data = EditImageInput(
             prompt="add clouds",
@@ -527,7 +630,7 @@ class TestEditImageInput:
     def test_invalid_output_format_rejected(self, tmp_path):
         """Test invalid output format is rejected for edit."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         with pytest.raises(ValidationError, match="Invalid output format"):
             EditImageInput(
@@ -539,7 +642,7 @@ class TestEditImageInput:
     def test_edit_filename_path_traversal(self, tmp_path):
         """Test path traversal in edit output_filename is rejected."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         with pytest.raises(ValidationError, match="cannot contain path separators"):
             EditImageInput(
@@ -551,7 +654,7 @@ class TestEditImageInput:
     def test_edit_filename_with_slash(self, tmp_path):
         """Test slash in edit output_filename is rejected."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         with pytest.raises(ValidationError, match="cannot contain path separators"):
             EditImageInput(
@@ -563,7 +666,7 @@ class TestEditImageInput:
     def test_edit_filename_special_chars(self, tmp_path):
         """Test special characters in edit output_filename are rejected."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         with pytest.raises(ValidationError, match="can only contain"):
             EditImageInput(
@@ -575,7 +678,7 @@ class TestEditImageInput:
     def test_edit_filename_valid(self, tmp_path):
         """Test valid edit output_filename is accepted."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         input_data = EditImageInput(
             prompt="add clouds",
@@ -591,7 +694,7 @@ class TestAnalyzeImageInput:
     def test_valid_input(self, tmp_path):
         """Test valid analyze input."""
         image_path = tmp_path / "test.jpg"
-        image_path.touch()
+        write_image(image_path)
 
         input_data = AnalyzeImageInput(image_path=str(image_path))
 
@@ -619,7 +722,7 @@ class TestAnalyzeImageInput:
         """Test all valid image formats are accepted."""
         for ext in [".png", ".jpg", ".jpeg", ".webp"]:
             image_path = tmp_path / f"test{ext}"
-            image_path.touch()
+            write_image(image_path)
 
             input_data = AnalyzeImageInput(image_path=str(image_path))
             assert Path(input_data.image_path).suffix.lower() == ext
@@ -627,7 +730,7 @@ class TestAnalyzeImageInput:
     def test_none_prompt_accepted(self, tmp_path):
         """Test None prompt is accepted (uses default)."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         input_data = AnalyzeImageInput(image_path=str(image_path), prompt=None)
         assert input_data.prompt is None
@@ -635,7 +738,7 @@ class TestAnalyzeImageInput:
     def test_valid_custom_prompt(self, tmp_path):
         """Test valid custom prompt is accepted."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         input_data = AnalyzeImageInput(
             image_path=str(image_path),
@@ -646,7 +749,7 @@ class TestAnalyzeImageInput:
     def test_prompt_whitespace_stripped(self, tmp_path):
         """Test prompt whitespace is stripped."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         input_data = AnalyzeImageInput(
             image_path=str(image_path), prompt="  some prompt  "
@@ -656,7 +759,7 @@ class TestAnalyzeImageInput:
     def test_empty_prompt_rejected(self, tmp_path):
         """Test empty prompt string is rejected."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         with pytest.raises(ValidationError, match="Prompt cannot be empty"):
             AnalyzeImageInput(image_path=str(image_path), prompt="")
@@ -664,7 +767,7 @@ class TestAnalyzeImageInput:
     def test_whitespace_only_prompt_rejected(self, tmp_path):
         """Test whitespace-only prompt is rejected."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         with pytest.raises(ValidationError, match="Prompt cannot be empty"):
             AnalyzeImageInput(image_path=str(image_path), prompt="   ")
@@ -672,7 +775,7 @@ class TestAnalyzeImageInput:
     def test_long_prompt_rejected(self, tmp_path):
         """Test prompt over 2000 characters is rejected."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         with pytest.raises(ValidationError, match="Prompt too long"):
             AnalyzeImageInput(image_path=str(image_path), prompt="a" * 2001)
@@ -680,7 +783,7 @@ class TestAnalyzeImageInput:
     def test_max_length_prompt_accepted(self, tmp_path):
         """Test prompt at exactly 2000 characters is accepted."""
         image_path = tmp_path / "test.png"
-        image_path.touch()
+        write_image(image_path)
 
         input_data = AnalyzeImageInput(image_path=str(image_path), prompt="a" * 2000)
         assert len(input_data.prompt) == 2000
@@ -817,7 +920,7 @@ class TestReferenceImages:
         imgs = []
         for i in range(3):
             p = tmp_path / f"ref{i}.png"
-            p.touch()
+            write_image(p)
             imgs.append(str(p))
         data = GenerateImageInput(prompt="test", reference_images=imgs)
         assert len(data.reference_images) == 3
@@ -827,7 +930,7 @@ class TestReferenceImages:
         imgs = []
         for i in range(15):
             p = tmp_path / f"ref{i}.png"
-            p.touch()
+            write_image(p)
             imgs.append(str(p))
         with pytest.raises(ValidationError, match="Maximum 14"):
             GenerateImageInput(prompt="test", reference_images=imgs)
@@ -883,7 +986,7 @@ class TestExtractTextInput:
     def test_valid_input(self, tmp_path):
         """Test valid OCR input."""
         img = tmp_path / "screenshot.png"
-        img.touch()
+        write_image(img)
         data = ExtractTextInput(image_path=str(img))
         assert Path(data.image_path) == img.absolute()
 
@@ -899,14 +1002,14 @@ class TestDetectObjectsInput:
     def test_valid_input(self, tmp_path):
         """Test valid detection input."""
         img = tmp_path / "photo.jpg"
-        img.touch()
+        write_image(img)
         data = DetectObjectsInput(image_path=str(img))
         assert data.objects is None
 
     def test_with_specific_objects(self, tmp_path):
         """Test specific objects parameter."""
         img = tmp_path / "photo.jpg"
-        img.touch()
+        write_image(img)
         data = DetectObjectsInput(image_path=str(img), objects="cats and dogs")
         assert data.objects == "cats and dogs"
 
@@ -919,7 +1022,7 @@ class TestCompareImagesInput:
         imgs = []
         for i in range(2):
             p = tmp_path / f"img{i}.png"
-            p.touch()
+            write_image(p)
             imgs.append(str(p))
         data = CompareImagesInput(image_paths=imgs)
         assert len(data.image_paths) == 2
@@ -927,7 +1030,7 @@ class TestCompareImagesInput:
     def test_single_image_rejected(self, tmp_path):
         """Test single image is rejected."""
         p = tmp_path / "img.png"
-        p.touch()
+        write_image(p)
         with pytest.raises(ValidationError, match="At least 2"):
             CompareImagesInput(image_paths=[str(p)])
 
@@ -936,7 +1039,7 @@ class TestCompareImagesInput:
         imgs = []
         for i in range(11):
             p = tmp_path / f"img{i}.png"
-            p.touch()
+            write_image(p)
             imgs.append(str(p))
         with pytest.raises(ValidationError, match="Maximum 10"):
             CompareImagesInput(image_paths=imgs)
@@ -945,7 +1048,7 @@ class TestCompareImagesInput:
         """Test comparison with custom prompt."""
         imgs = [str(tmp_path / f"img{i}.png") for i in range(2)]
         for p in imgs:
-            Path(p).touch()
+            write_image(p)
         data = CompareImagesInput(image_paths=imgs, prompt="color differences")
         assert data.prompt == "color differences"
 
@@ -956,7 +1059,7 @@ class TestRemoveBackgroundInput:
     def test_valid_input(self, tmp_path):
         """Test valid background removal input."""
         img = tmp_path / "product.jpg"
-        img.touch()
+        write_image(img)
         data = RemoveBackgroundInput(image_path=str(img))
         assert data.output_format == "png"
 
@@ -968,7 +1071,7 @@ class TestRemoveBackgroundInput:
     def test_removebg_filename_path_traversal(self, tmp_path):
         """Test path traversal in remove background output_filename is rejected."""
         img = tmp_path / "product.jpg"
-        img.touch()
+        write_image(img)
 
         with pytest.raises(ValidationError, match="cannot contain path separators"):
             RemoveBackgroundInput(
@@ -979,7 +1082,7 @@ class TestRemoveBackgroundInput:
     def test_removebg_filename_with_slash(self, tmp_path):
         """Test slash in remove background output_filename is rejected."""
         img = tmp_path / "product.jpg"
-        img.touch()
+        write_image(img)
 
         with pytest.raises(ValidationError, match="cannot contain path separators"):
             RemoveBackgroundInput(
@@ -990,7 +1093,7 @@ class TestRemoveBackgroundInput:
     def test_removebg_filename_special_chars(self, tmp_path):
         """Test special characters in remove background output_filename are rejected."""
         img = tmp_path / "product.jpg"
-        img.touch()
+        write_image(img)
 
         with pytest.raises(ValidationError, match="can only contain"):
             RemoveBackgroundInput(
@@ -1001,7 +1104,7 @@ class TestRemoveBackgroundInput:
     def test_removebg_filename_valid(self, tmp_path):
         """Test valid remove background output_filename is accepted."""
         img = tmp_path / "product.jpg"
-        img.touch()
+        write_image(img)
 
         data = RemoveBackgroundInput(
             image_path=str(img),
@@ -1042,12 +1145,12 @@ class TestAnalysisModelOverride:
     @staticmethod
     def _build(input_cls, tmp_path, **extra):
         img = tmp_path / "img.png"
-        img.touch()
+        write_image(img)
         if input_cls is OptimizePromptInput:
             return input_cls(prompt="a cat", **extra)
         if input_cls is CompareImagesInput:
             img2 = tmp_path / "img2.png"
-            img2.touch()
+            write_image(img2)
             return input_cls(image_paths=[str(img), str(img2)], **extra)
         return input_cls(image_path=str(img), **extra)
 
@@ -1171,7 +1274,7 @@ class TestUpscaleImageInput:
 
     def test_defaults(self, tmp_path):
         img = tmp_path / "photo.png"
-        img.touch()
+        write_image(img)
 
         data = UpscaleImageInput(image_path=str(img))
 
@@ -1183,7 +1286,7 @@ class TestUpscaleImageInput:
 
     def test_factor_is_case_insensitive(self, tmp_path):
         img = tmp_path / "photo.png"
-        img.touch()
+        write_image(img)
 
         data = UpscaleImageInput(image_path=str(img), upscale_factor="X4")
 
@@ -1191,7 +1294,7 @@ class TestUpscaleImageInput:
 
     def test_invalid_factor_rejected(self, tmp_path):
         img = tmp_path / "photo.png"
-        img.touch()
+        write_image(img)
 
         with pytest.raises(ValidationError, match="must be 'x2' or 'x4'"):
             UpscaleImageInput(image_path=str(img), upscale_factor="x3")
@@ -1202,7 +1305,7 @@ class TestUpscaleImageInput:
 
     def test_lite_model_rejected(self, tmp_path):
         img = tmp_path / "photo.png"
-        img.touch()
+        write_image(img)
 
         with pytest.raises(ValidationError, match="outputs 1K only") as exc_info:
             UpscaleImageInput(image_path=str(img), model="gemini-3.1-flash-lite-image")
@@ -1211,7 +1314,7 @@ class TestUpscaleImageInput:
 
     def test_legacy_1k_model_rejected(self, tmp_path):
         img = tmp_path / "photo.png"
-        img.touch()
+        write_image(img)
 
         with pytest.raises(ValidationError, match="outputs 1K only"):
             UpscaleImageInput(image_path=str(img), model="gemini-2.5-flash-image")
@@ -1222,7 +1325,7 @@ class TestUpscaleImageInput:
     )
     def test_high_resolution_models_accepted(self, tmp_path, model):
         img = tmp_path / "photo.png"
-        img.touch()
+        write_image(img)
 
         data = UpscaleImageInput(image_path=str(img), model=model)
 
@@ -1230,7 +1333,7 @@ class TestUpscaleImageInput:
 
     def test_blank_model_means_default(self, tmp_path):
         img = tmp_path / "photo.png"
-        img.touch()
+        write_image(img)
 
         data = UpscaleImageInput(image_path=str(img), model="   ")
 
@@ -1238,7 +1341,7 @@ class TestUpscaleImageInput:
 
     def test_unknown_model_passes_through(self, tmp_path):
         img = tmp_path / "photo.png"
-        img.touch()
+        write_image(img)
 
         data = UpscaleImageInput(image_path=str(img), model=" custom-model ")
 
@@ -1250,7 +1353,7 @@ class TestUpscaleImageInput:
 
     def test_filename_path_traversal_rejected(self, tmp_path):
         img = tmp_path / "photo.png"
-        img.touch()
+        write_image(img)
 
         with pytest.raises(ValidationError, match="cannot contain path separators"):
             UpscaleImageInput(image_path=str(img), output_filename="../evil.png")
@@ -1262,7 +1365,7 @@ class TestAdvancedEditInput:
     @staticmethod
     def _image(tmp_path, name="photo.png"):
         img = tmp_path / name
-        img.touch()
+        write_image(img)
         return img
 
     def test_valid_without_mask(self, tmp_path):
@@ -1416,7 +1519,7 @@ class TestGemini4AnalysisAndThinkingValidation:
 
     def _image(self, tmp_path: Path, name: str = "img.png") -> Path:
         p = tmp_path / name
-        p.write_bytes(b"fake")
+        write_image(p)
         return p
 
     def test_gemini_4_models_present_in_analysis_models(self):
@@ -1584,7 +1687,7 @@ class TestNanoBanana21CapabilitiesValidation:
 
     def test_edit_image_accepts_new_capabilities(self, tmp_path):
         img = tmp_path / "src.png"
-        img.write_bytes(b"fake")
+        write_image(img)
         data = EditImageInput(
             prompt="match lighting",
             input_image_path=str(img),
@@ -1601,7 +1704,7 @@ class TestEvaluateImageInputValidation:
 
     def _img(self, tmp_path: Path, name: str = "a.png") -> str:
         p = tmp_path / name
-        p.write_bytes(b"fake")
+        write_image(p)
         return str(p)
 
     def test_valid_noul_choice_and_score_questions(self, tmp_path):
@@ -1693,8 +1796,8 @@ class TestOmniVideoValidation:
     def test_frame_and_reference_exclusivity(self, tmp_path):
         f1 = tmp_path / "f1.png"
         f2 = tmp_path / "f2.png"
-        f1.write_bytes(b"fake")
-        f2.write_bytes(b"fake")
+        write_image(f1)
+        write_image(f2)
 
         with pytest.raises(ValidationError, match="requires 'first_frame_image'"):
             GenerateVideoInput(prompt="morph", last_frame_image=str(f2))
@@ -1747,3 +1850,338 @@ class TestOmniVideoValidation:
         )
         assert "veo-3.1-generate-preview" in RETIRED_VIDEO_MODELS
         assert EstimateCostInput(operation="video").operation == "video"
+
+
+class TestSafetySetting:
+    """safety_setting accepts the three presets and rejects anything else."""
+
+    def test_presets_match_api_client(self):
+        assert SAFETY_SETTINGS == [f"preset:{name}" for name in SAFETY_PRESETS]
+
+    @pytest.mark.parametrize("value", SAFETY_SETTINGS)
+    def test_every_preset_accepted(self, value):
+        assert GenerateImageInput(prompt="x", safety_setting=value).safety_setting == (
+            value
+        )
+
+    def test_case_is_normalised(self):
+        data = GenerateImageInput(prompt="x", safety_setting=" Preset:Relaxed ")
+        assert data.safety_setting == "preset:relaxed"
+
+    @pytest.mark.parametrize("value", ["strict", "preset:off", "block_none", ""])
+    def test_unknown_rejected(self, value):
+        with pytest.raises(ValidationError, match="Invalid safety setting"):
+            GenerateImageInput(prompt="x", safety_setting=value)
+
+
+class TestTransformImageInput:
+    """Closed sets and bounds on transform_image."""
+
+    @pytest.fixture
+    def image(self, tmp_path):
+        img = tmp_path / "in.png"
+        write_image(img)
+        return str(img)
+
+    def test_defaults(self, image):
+        data = TransformImageInput(image_path=image, operation="blur")
+        assert data.position == "bottom-right"
+        assert data.opacity == 0.5
+        assert data.direction is None
+
+    @pytest.mark.parametrize("direction", FLIP_DIRECTIONS)
+    def test_flip_directions(self, image, direction):
+        data = TransformImageInput(
+            image_path=image, operation="flip", direction=direction.upper()
+        )
+        assert data.direction == direction
+
+    def test_unknown_direction_rejected(self, image):
+        with pytest.raises(ValidationError, match="Invalid flip direction"):
+            TransformImageInput(image_path=image, operation="flip", direction="up")
+
+    def test_unknown_direction_rejected_for_uppercase_flip(self, image):
+        with pytest.raises(ValidationError, match="Invalid flip direction"):
+            TransformImageInput(image_path=image, operation="FLIP", direction="up")
+
+    @pytest.mark.parametrize("operation", ["blur", "grayscale", "rotate"])
+    def test_stray_direction_ignored_outside_flip(self, image, operation):
+        """Only flip reads direction, so other operations accept any value."""
+        data = TransformImageInput(
+            image_path=image, operation=operation, direction="Diagonal"
+        )
+        assert data.direction == "diagonal"
+
+    @pytest.mark.parametrize("position", WATERMARK_POSITIONS)
+    def test_watermark_positions(self, image, position):
+        data = TransformImageInput(
+            image_path=image, operation="watermark", text="x", position=position
+        )
+        assert data.position == position
+
+    def test_unknown_position_rejected(self, image):
+        with pytest.raises(ValidationError, match="Invalid watermark position"):
+            TransformImageInput(
+                image_path=image, operation="watermark", text="x", position="middle"
+            )
+
+    @pytest.mark.parametrize("opacity", [-0.1, 1.5])
+    def test_opacity_out_of_range_rejected(self, image, opacity):
+        with pytest.raises(ValidationError):
+            TransformImageInput(
+                image_path=image, operation="watermark", text="x", opacity=opacity
+            )
+
+    @pytest.mark.parametrize("field", ["radius", "factor"])
+    def test_negative_radius_and_factor_rejected(self, image, field):
+        with pytest.raises(ValidationError):
+            TransformImageInput(image_path=image, operation="blur", **{field: -1.0})
+
+
+# ---------------------------------------------------------------------------
+# Input file checks: location, allowlist, size and content
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def allow_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """Install a config whose input allowlist is the given directories."""
+
+    def _install(*dirs: Path) -> Config:
+        config = Config(
+            storage=StorageConfig(
+                output_dir=tmp_path / "out", allowed_input_dirs=list(dirs)
+            )
+        )
+        monkeypatch.setattr(config_module, "_config", config)
+        return config
+
+    return _install
+
+
+class TestInputFileChecks:
+    """Image and video inputs are resolved, size-capped and content-checked."""
+
+    def test_missing_file_is_a_value_error(self, tmp_path):
+        with pytest.raises(ValueError, match="Image not found"):
+            _validate_image_path(str(tmp_path / "missing.png"))
+
+    def test_missing_file_is_a_validation_error(self, tmp_path):
+        with pytest.raises(ValidationError, match="Image not found"):
+            AnalyzeImageInput(image_path=str(tmp_path / "missing.png"))
+
+    def test_symlink_loop_is_a_value_error(self, tmp_path):
+        loop = tmp_path / "loop.png"
+        loop.symlink_to(loop)
+        with pytest.raises(ValueError, match="not found"):
+            _validate_image_path(str(loop))
+
+    def test_text_named_png_is_rejected(self, tmp_path):
+        fake = tmp_path / "fake.png"
+        fake.write_text("not an image")
+        with pytest.raises(ValidationError, match="Not a readable PNG, JPEG or WEBP"):
+            AnalyzeImageInput(image_path=str(fake))
+
+    def test_empty_png_is_rejected(self, tmp_path):
+        empty = tmp_path / "empty.png"
+        empty.touch()
+        with pytest.raises(ValueError, match="Not a readable PNG, JPEG or WEBP"):
+            _validate_image_path(str(empty))
+
+    def test_gif_renamed_to_png_is_rejected(self, tmp_path):
+        gif = write_image(tmp_path / "anim.png", fmt="GIF")
+        with pytest.raises(ValidationError, match="is a GIF image"):
+            AnalyzeImageInput(image_path=str(gif))
+
+    @pytest.mark.parametrize(
+        "name, fmt", [("a.png", "PNG"), ("a.jpg", "JPEG"), ("a.webp", "WEBP")]
+    )
+    def test_real_images_are_accepted(self, tmp_path, name, fmt):
+        image = write_image(tmp_path / name, fmt=fmt)
+        assert _validate_image_path(str(image)) == str(image.resolve())
+
+    def test_camera_jpeg_with_mpf_segment_is_accepted(self, tmp_path):
+        # Pillow reports a JPEG carrying an MPF segment (common in phone
+        # and camera photos) as MPO; it is still a JPEG.
+        photo = tmp_path / "camera.jpg"
+        frames = [Image.new("RGB", (8, 8), c) for c in ("red", "blue")]
+        frames[0].save(photo, format="MPO", save_all=True, append_images=frames[1:])
+        with Image.open(photo) as img:
+            assert img.format == "MPO"
+        assert _validate_image_path(str(photo)) == str(photo.resolve())
+
+    def test_image_cap_covers_server_4k_png_output(self):
+        # A photographic 4096 x 4096 RGB PNG barely compresses; its raw
+        # pixel data is the worst case the server itself writes.
+        side = IMAGE_SIZE_PIXELS["4K"]
+        assert validation_module.MAX_INPUT_IMAGE_BYTES > side * side * 3
+
+    def test_large_png_above_old_20mb_cap_is_accepted(self, tmp_path):
+        image = write_image(tmp_path / "big4k.png")
+        with image.open("r+b") as f:
+            f.truncate(30 * 1024 * 1024)  # trailing bytes after IEND
+        assert _validate_image_path(str(image)) == str(image.resolve())
+
+    def test_oversized_image_is_rejected(self, tmp_path, monkeypatch):
+        image = write_image(tmp_path / "big.png", size=64)
+        monkeypatch.setattr(validation_module, "MAX_INPUT_IMAGE_BYTES", 10)
+        with pytest.raises(ValidationError, match="larger than"):
+            AnalyzeImageInput(image_path=str(image))
+
+    def test_relative_image_path_comes_back_absolute(self, tmp_path, monkeypatch):
+        write_image(tmp_path / "rel.png")
+        monkeypatch.chdir(tmp_path)
+        result = AnalyzeImageInput(image_path="rel.png")
+        assert result.image_path == str((tmp_path / "rel.png").resolve())
+
+    def test_allowlist_off_by_default(self, tmp_path, allow_only):
+        allow_only()
+        image = write_image(tmp_path / "anywhere.png")
+        assert _validate_image_path(str(image)) == str(image.resolve())
+
+    def test_image_inside_allowlist_is_accepted(self, tmp_path, allow_only):
+        allowed = tmp_path / "allowed"
+        allowed.mkdir()
+        allow_only(allowed)
+        image = write_image(allowed / "ok.png")
+        assert _validate_image_path(str(image)) == str(image.resolve())
+
+    def test_image_outside_allowlist_is_rejected(self, tmp_path, allow_only):
+        allowed = tmp_path / "allowed"
+        allowed.mkdir()
+        allow_only(allowed)
+        image = write_image(tmp_path / "outside.png")
+        with pytest.raises(ValidationError, match="outside PIXELFORGE_ALLOWED"):
+            AnalyzeImageInput(image_path=str(image))
+
+    def test_output_dir_is_readable_with_allowlist(self, tmp_path, allow_only):
+        allowed = tmp_path / "allowed"
+        allowed.mkdir()
+        config = allow_only(allowed)
+        config.storage.output_dir.mkdir(parents=True, exist_ok=True)
+        result = write_image(config.storage.output_dir / "gen.png")
+        assert _validate_image_path(str(result)) == str(result.resolve())
+        assert TransformImageInput(
+            image_path=str(result), operation="grayscale"
+        ).image_path == str(result.resolve())
+
+    def test_symlink_out_of_allowlist_is_rejected(self, tmp_path, allow_only):
+        allowed = tmp_path / "allowed"
+        allowed.mkdir()
+        allow_only(allowed)
+        secret = write_image(tmp_path / "secret.png")
+        link = allowed / "link.png"
+        link.symlink_to(secret)
+        with pytest.raises(ValueError, match="outside PIXELFORGE_ALLOWED"):
+            _validate_image_path(str(link))
+
+    def test_reference_images_honour_allowlist(self, tmp_path, allow_only):
+        allowed = tmp_path / "allowed"
+        allowed.mkdir()
+        allow_only(allowed)
+        outside = write_image(tmp_path / "ref.png")
+        with pytest.raises(ValidationError, match="outside PIXELFORGE_ALLOWED"):
+            GenerateImageInput(prompt="a cat", reference_images=[str(outside)])
+
+    def test_relative_video_path_comes_back_absolute(self, tmp_path, monkeypatch):
+        (tmp_path / "clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        monkeypatch.chdir(tmp_path)
+        data = EditVideoInput(video_path="clip.mp4", prompt="make it rain")
+        assert data.video_path == str((tmp_path / "clip.mp4").resolve())
+        assert Path(data.video_path).is_absolute()
+
+    def test_relative_reference_video_comes_back_absolute(self, tmp_path, monkeypatch):
+        (tmp_path / "ref.mov").write_bytes(b"\x00\x00\x00\x14ftypqt  ")
+        monkeypatch.chdir(tmp_path)
+        assert _validate_video_reference("ref.mov") == str(
+            (tmp_path / "ref.mov").resolve()
+        )
+
+    def test_youtube_reference_is_unchanged(self):
+        url = "https://youtu.be/abc123"
+        assert _validate_video_reference(url) == url
+
+    def test_video_outside_allowlist_is_rejected(self, tmp_path, allow_only):
+        allowed = tmp_path / "allowed"
+        allowed.mkdir()
+        allow_only(allowed)
+        clip = tmp_path / "clip.mp4"
+        clip.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        with pytest.raises(ValidationError, match="outside PIXELFORGE_ALLOWED"):
+            EditVideoInput(video_path=str(clip), prompt="make it rain")
+
+    def test_oversized_video_is_rejected(self, tmp_path, monkeypatch):
+        clip = tmp_path / "clip.mp4"
+        clip.write_bytes(b"\x00" * 64)
+        monkeypatch.setattr(validation_module, "MAX_INPUT_VIDEO_BYTES", 10)
+        with pytest.raises(ValueError, match="Video is larger than"):
+            _validate_video_file_path(str(clip))
+
+    def test_video_cap_leaves_room_for_base64(self):
+        encoded = 4 * ((validation_module.MAX_INPUT_VIDEO_BYTES + 2) // 3)
+        assert encoded < validation_module.MAX_INLINE_REQUEST_BYTES
+
+    def test_edit_video_request_over_inline_limit_is_rejected(
+        self, tmp_path, monkeypatch
+    ):
+        clip = tmp_path / "clip.mp4"
+        clip.write_bytes(b"\x00" * 60)
+        ref = write_image(tmp_path / "ref.png")
+        monkeypatch.setattr(validation_module, "MAX_INLINE_REQUEST_BYTES", 100)
+        with pytest.raises(ValidationError, match="too large to send together"):
+            EditVideoInput(
+                video_path=str(clip), prompt="make it rain", reference_images=[str(ref)]
+            )
+
+    def test_generate_video_frames_over_inline_limit_are_rejected(
+        self, tmp_path, monkeypatch
+    ):
+        first = write_image(tmp_path / "first.png")
+        monkeypatch.setattr(validation_module, "MAX_INLINE_REQUEST_BYTES", 10)
+        with pytest.raises(ValidationError, match="too large to send together"):
+            GenerateVideoInput(prompt="waves", first_frame_image=str(first))
+
+    def test_evaluate_images_over_inline_limit_are_rejected(
+        self, tmp_path, monkeypatch
+    ):
+        image = write_image(tmp_path / "a.png")
+        monkeypatch.setattr(validation_module, "MAX_INLINE_REQUEST_BYTES", 10)
+        with pytest.raises(ValidationError, match="too large to send together"):
+            EvaluateImageInput(
+                image_paths=[str(image)],
+                questions={
+                    "q": {
+                        "type": "noul",
+                        "instructions": "Is there a logo?",
+                        "criteria": {
+                            "true_description": "yes",
+                            "false_description": "no",
+                        },
+                    }
+                },
+            )
+
+    def test_missing_video_is_a_value_error(self, tmp_path):
+        with pytest.raises(ValueError, match="Video file not found"):
+            _validate_video_file_path(str(tmp_path / "missing.mp4"))
+
+
+class TestOverwriteField:
+    """Every model that takes output_filename also takes overwrite=False."""
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            GenerateImageInput,
+            EditImageInput,
+            RemoveBackgroundInput,
+            TransformImageInput,
+            UpscaleImageInput,
+            AdvancedEditInput,
+            GenerateVideoInput,
+            EditVideoInput,
+        ],
+    )
+    def test_overwrite_defaults_to_false(self, model):
+        assert "output_filename" in model.model_fields
+        assert model.model_fields["overwrite"].default is False

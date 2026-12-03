@@ -1,40 +1,88 @@
 """Main MCP server implementation for PixelForge."""
 
 import asyncio
+import contextlib
 import logging
+from collections.abc import AsyncIterator, Awaitable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, TypeVar
 
 from fastmcp import FastMCP
+from fastmcp.server.dependencies import get_context
 from fastmcp.tools import ToolResult
+from mcp.types import ToolAnnotations
 from pydantic import ValidationError
 
 from .config import VERSION, get_config
 from .icons import SERVER_ICONS, WEBSITE_URL
 from .instructions import SERVER_INSTRUCTIONS
+from .utils import history as history_module
 from .utils.api_client import GenerationResult, ImagenAPIClient
 from .utils.validation import (
     COST_TABLE,
+    DEFAULT_MODEL,
     FORMAT_EXTENSIONS,
     QUALITY_PRESETS,
     AdvancedEditInput,
+    AdvancedEditModeParam,
+    AnalysisModelParam,
     AnalyzeImageInput,
     ApplyTemplateInput,
+    AspectRatioParam,
+    BatchGenerateInput,
+    BatchPromptsParam,
+    CompareImagePathsParam,
     CompareImagesInput,
+    CostImageCountParam,
+    CostModelParam,
+    CostOperationParam,
+    DecisionModelParam,
+    DecisionQuestionsParam,
     DetectObjectsInput,
     EditImageInput,
     EditVideoInput,
     EstimateCostInput,
     EvaluateImageInput,
+    EvaluateImagePathsParam,
     ExtractTextInput,
+    FlipDirectionParam,
     GenerateImageInput,
     GenerateVideoInput,
+    HistoryLimitParam,
+    HistoryOffsetParam,
+    ImageCountParam,
+    ImageGroundingParam,
+    ImageModelParam,
+    ImageSizeParam,
     ListTemplatesInput,
+    NonNegativeFloatParam,
+    OpacityParam,
     OptimizePromptInput,
+    OptionalVideoAspectRatioParam,
+    OptionalVideoResolutionParam,
+    OutputFormatParam,
+    PersonGenerationParam,
+    PromptStyleParam,
+    QualityParam,
+    ReferenceImagesParam,
     RemoveBackgroundInput,
+    SafetySettingParam,
+    TemperatureParam,
+    ThinkingBudgetParam,
+    ThinkingLevelParam,
     TransformImageInput,
+    TransformOperationParam,
+    UpscaleFactorParam,
     UpscaleImageInput,
+    VideoAspectRatioParam,
+    VideoDurationParam,
+    VideoEditTaskParam,
+    VideoExtendDurationParam,
+    VideoModelParam,
+    VideoReferenceImagesParam,
+    VideoResolutionParam,
+    WatermarkPositionParam,
 )
 
 # Configure logging
@@ -43,6 +91,8 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 
 # Initialize FastMCP server
@@ -55,6 +105,35 @@ mcp = FastMCP(
     # Every tool reports its own failures through _fail(); anything that
     # still escapes a handler is a bug, and its text stays in the logs.
     mask_error_details=True,
+)
+
+
+# Tool annotation presets. Hosts use these hints to decide when to ask for
+# confirmation and which calls may run in parallel; they are advisory only.
+# Reads that stay on this machine (config, templates, history, price tables).
+LOCAL_READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+# Reads that send images or text to Google and are billed per call.
+REMOTE_READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+# Billed generation that only ever writes new, timestamped files.
+BILLED_WRITE = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=True,
+)
+# Billed generation whose output_filename can replace an existing file.
+BILLED_OVERWRITE = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=False,
+    open_world_hint=True,
+)
+# Local image processing whose output_filename can replace an existing file.
+LOCAL_OVERWRITE = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=False,
+    open_world_hint=False,
 )
 
 
@@ -81,21 +160,50 @@ def get_api_client() -> ImagenAPIClient:
     return _client
 
 
+class OutputPathError(Exception):
+    """An output path is taken, or would leave the output directory."""
+
+
+def _claim_output_path(path: Path, overwrite: bool) -> Path:
+    """Check that a tool may write ``path`` before any work is done.
+
+    Output names cannot contain separators, so the containment check only
+    catches a symlink placed inside the output directory. An existing file
+    is kept unless the caller passed overwrite=true.
+    """
+    out_dir = get_config().storage.output_dir.resolve()
+    if not path.resolve().is_relative_to(out_dir):
+        raise OutputPathError(
+            f"{path.name} resolves outside the output directory {out_dir}"
+        )
+    if path.exists() and not overwrite:
+        raise OutputPathError(
+            f"{path.name} already exists in {out_dir}. Pass overwrite=true "
+            "to replace it, or choose another output_filename."
+        )
+    return path
+
+
 def generate_output_path(
     filename: Optional[str] = None,
     prefix: str = "generated",
     output_format: str = "png",
+    overwrite: bool = False,
 ) -> Path:
-    """Generate a unique output path for an image."""
+    """Build and claim the output path for an image.
+
+    Raises OutputPathError when the file already exists and overwrite is
+    false, so callers check it before any billed call.
+    """
     config = get_config()
     output_dir = config.storage.output_dir
 
     if filename:
-        return output_dir / filename
+        return _claim_output_path(output_dir / filename, overwrite)
 
     ext = FORMAT_EXTENSIONS.get(output_format, ".png")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-    return output_dir / f"{prefix}_{timestamp}{ext}"
+    return _claim_output_path(output_dir / f"{prefix}_{timestamp}{ext}", overwrite)
 
 
 def _fail(message: str, **extra: Any) -> ToolResult:
@@ -113,13 +221,19 @@ def _invalid(error: ValidationError) -> ToolResult:
     """Return a validation failure as a short "Invalid input" error result.
 
     Each problem reads ``field: message``; errors from model validators have
-    no field and read as the bare message. Documentation URLs and pydantic's
-    "Value error, " prefix are left out.
+    no field and read as the bare message. List positions read as
+    ``prompts[0]``. Documentation URLs and pydantic's "Value error, " prefix
+    are left out.
     """
     parts = []
     for err in error.errors(include_url=False):
         msg = err["msg"].removeprefix("Value error, ")
-        loc = ".".join(str(part) for part in err["loc"])
+        loc = ""
+        for part in err["loc"]:
+            if isinstance(part, int):
+                loc += f"[{part}]"
+            else:
+                loc += f".{part}" if loc else str(part)
         parts.append(f"{loc}: {msg}" if loc else msg)
     return _fail("Invalid input: " + "; ".join(parts))
 
@@ -164,35 +278,134 @@ def _image_payload(
 
 
 # ------------------------------------------------------------------
+# Progress notifications
+# ------------------------------------------------------------------
+
+# Seconds between heartbeat notifications while a video request is pending.
+PROGRESS_HEARTBEAT_SEC = 10.0
+
+
+async def _progress(done: float, total: Optional[float], message: str) -> None:
+    """Report progress when the client asked for it; otherwise do nothing.
+
+    FastMCP sends ``notifications/progress`` only when the request carried a
+    progressToken. Outside a request (direct calls in tests) there is no
+    context and nothing is sent. Progress is best effort: a failed
+    notification is logged and never fails the tool.
+    """
+    try:
+        ctx = get_context()
+    except RuntimeError:
+        return
+    try:
+        await ctx.report_progress(progress=done, total=total, message=message)
+    except Exception as e:
+        logger.debug(f"Progress notification not sent: {e}")
+
+
+def _rendering_message(model: str) -> str:
+    """Start-step message for a single render with the model that will run it."""
+    return f"Rendering with {model}"
+
+
+class _ImageProgress:
+    """Counts finished images across parallel generations.
+
+    The generations run on one event loop, so the counter only grows and
+    every notification carries a larger value than the one before.
+    """
+
+    def __init__(self, total: int) -> None:
+        self.total = total
+        self.done = 0
+
+    async def track(self, call: Awaitable[_T]) -> _T:
+        """Await one generation and count it, whether it succeeds or fails.
+
+        Cancellation is not counted: CancelledError is not an Exception.
+        """
+        try:
+            result = await call
+        except Exception:
+            await self._advance()
+            raise
+        await self._advance()
+        return result
+
+    async def _advance(self) -> None:
+        self.done += 1
+        await _progress(
+            self.done, self.total, f"{self.done}/{self.total} images generated"
+        )
+
+
+@contextlib.asynccontextmanager
+async def _heartbeat(message: str) -> AsyncIterator[None]:
+    """Send increasing progress while one long API call is pending.
+
+    The value is elapsed seconds with no total. The task is cancelled and
+    awaited on every exit path, so no notification follows the result.
+    """
+    interval = PROGRESS_HEARTBEAT_SEC
+
+    async def beat() -> None:
+        elapsed = 0.0
+        while True:
+            await asyncio.sleep(interval)
+            elapsed += interval
+            await _progress(elapsed, None, f"{message} ({elapsed:g}s)")
+
+    # create_task copies the context variables, so get_context() works there.
+    task = asyncio.create_task(beat())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+# ------------------------------------------------------------------
 # Generation tools
 # ------------------------------------------------------------------
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "generation"},
+)
 async def generate_image(
     prompt: str,
     output_filename: Optional[str] = None,
-    aspect_ratio: str = "1:1",
-    temperature: float = 0.7,
-    model: Optional[str] = None,
-    quality: Optional[str] = None,
-    safety_setting: str = "preset:strict",
-    image_size: Optional[str] = None,
-    number_of_images: int = 1,
-    output_format: str = "png",
-    person_generation: Optional[str] = None,
-    reference_images: Optional[List[str]] = None,
-    thinking_budget: Optional[int] = None,
-    thinking_level: Optional[str] = None,
-    grounding: Optional[str] = None,
+    overwrite: bool = False,
+    aspect_ratio: AspectRatioParam = "1:1",
+    temperature: TemperatureParam = 0.7,
+    model: ImageModelParam = None,
+    quality: QualityParam = None,
+    safety_setting: SafetySettingParam = "preset:strict",
+    image_size: ImageSizeParam = None,
+    number_of_images: ImageCountParam = 1,
+    output_format: OutputFormatParam = "png",
+    person_generation: PersonGenerationParam = None,
+    reference_images: ReferenceImagesParam = None,
+    thinking_budget: ThinkingBudgetParam = None,
+    thinking_level: ThinkingLevelParam = None,
+    grounding: ImageGroundingParam = None,
     reference_video: Optional[str] = None,
 ) -> Dict[str, Any] | ToolResult:
     """Generate an image from a text prompt using Google Gemini.
+
+    Only prompt is required. Use quality="fast", "balanced" or "quality"
+    instead of choosing a model; add grounding="web_and_image" with
+    thinking_level="high" for prompts about current, real-world subjects.
 
     Args:
         prompt: Text description of the image to generate
         output_filename: Custom filename (optional, auto-generated
             if not provided)
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         aspect_ratio: Image dimensions (1:1, 16:9, 9:16, etc.)
         temperature: Creativity level 0.0-2.0
         model: Model override. Options:
@@ -204,7 +417,8 @@ async def generate_image(
         quality: Quality preset: "fast" (gemini-3.1-flash-lite-image),
             "balanced" (gemini-nano-banana-2.1), or "quality"
             (gemini-3-pro-image, 2K). Mutually exclusive with 'model'.
-        safety_setting: Safety filter (preset:strict, preset:relaxed)
+        safety_setting: Safety filter: "preset:strict" (default),
+            "preset:relaxed", or "preset:none"
         image_size: Resolution: "0.5K" (gemini-3.1-flash-image only),
             "1K" (default), "2K", or "4K". 2K/4K are not supported by
             gemini-3.1-flash-lite-image.
@@ -247,6 +461,7 @@ async def generate_image(
         inputs = GenerateImageInput(
             prompt=prompt,
             output_filename=output_filename,
+            overwrite=overwrite,
             aspect_ratio=aspect_ratio,
             temperature=temperature,
             model=model,
@@ -278,7 +493,7 @@ async def generate_image(
         n = inputs.number_of_images
         paths = []
 
-        # Build all paths first
+        # Claim every path before any API call: one taken name fails the call.
         for i in range(n):
             suffix = f"_{i + 1}" if n > 1 else ""
             if inputs.output_filename and n > 1:
@@ -293,6 +508,7 @@ async def generate_image(
                 filename=name,
                 prefix=f"generated{suffix}",
                 output_format=inputs.output_format,
+                overwrite=inputs.overwrite,
             )
             paths.append(path)
 
@@ -317,8 +533,14 @@ async def generate_image(
                 gen_kwargs["grounding"] = inputs.grounding
             if inputs.reference_video is not None:
                 gen_kwargs["reference_video"] = inputs.reference_video
-            return await client.generate(**gen_kwargs)
+            return await progress.track(client.generate(**gen_kwargs))
 
+        # One step per finished image; a single image also gets a start step.
+        progress = _ImageProgress(n)
+        if n == 1:
+            await _progress(
+                0, 1, _rendering_message(resolved_model or client.model_name)
+            )
         raw_results = await asyncio.gather(
             *[_generate_one(p) for p in paths],
             return_exceptions=True,
@@ -354,9 +576,7 @@ async def generate_image(
             )
 
         # Log to history
-        from pixelforge_mcp.utils.history import get_history
-
-        history = get_history()
+        history = history_module.get_history()
         history.log(
             tool="generate_image",
             params={"prompt": prompt, "model": resolved_model},
@@ -367,6 +587,8 @@ async def generate_image(
 
         return response
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         logger.error(f"Validation error: {e}")
         return _invalid(e)
@@ -375,16 +597,21 @@ async def generate_image(
         return _fail(f"Error generating image: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "generation"},
+)
 async def edit_image(
     prompt: str,
     input_image_path: str,
     output_filename: Optional[str] = None,
-    temperature: float = 0.7,
-    model: Optional[str] = None,
-    output_format: str = "png",
-    thinking_level: Optional[str] = None,
-    grounding: Optional[str] = None,
+    overwrite: bool = False,
+    temperature: TemperatureParam = 0.7,
+    model: ImageModelParam = None,
+    output_format: OutputFormatParam = "png",
+    thinking_level: ThinkingLevelParam = None,
+    grounding: ImageGroundingParam = None,
     reference_video: Optional[str] = None,
 ) -> Dict[str, Any] | ToolResult:
     """Edit an existing image using a text prompt.
@@ -393,6 +620,8 @@ async def edit_image(
         prompt: Description of the desired changes
         input_image_path: Path to the image to edit
         output_filename: Custom filename for edited image (optional)
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         temperature: Creativity level 0.0-2.0
         model: Model override. Default "gemini-nano-banana-2.1";
             "gemini-3-pro-image" is best for complex multi-turn edits.
@@ -419,6 +648,7 @@ async def edit_image(
             prompt=prompt,
             input_image_path=input_image_path,
             output_filename=output_filename,
+            overwrite=overwrite,
             temperature=temperature,
             model=model,
             output_format=output_format,
@@ -431,6 +661,7 @@ async def edit_image(
             filename=inputs.output_filename,
             prefix="edited",
             output_format=inputs.output_format,
+            overwrite=inputs.overwrite,
         )
 
         client = get_api_client()
@@ -448,16 +679,16 @@ async def edit_image(
             edit_kwargs["grounding"] = inputs.grounding
         if inputs.reference_video is not None:
             edit_kwargs["reference_video"] = inputs.reference_video
+        await _progress(0, 1, _rendering_message(inputs.model or client.model_name))
         result = await client.edit(**edit_kwargs)
+        await _progress(1, 1, "Finished")
 
         response = format_image_result(result, [output_path])
         if result.success:
             logger.info(f"Image edited: {output_path}")
 
             # Log to history
-            from pixelforge_mcp.utils.history import get_history
-
-            history = get_history()
+            history = history_module.get_history()
             history.log(
                 tool="edit_image",
                 params={"prompt": prompt, "input_image_path": input_image_path},
@@ -469,6 +700,8 @@ async def edit_image(
             logger.error(f"Edit failed: {result.error}")
         return response
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         logger.error(f"Validation error: {e}")
         return _invalid(e)
@@ -477,11 +710,16 @@ async def edit_image(
         return _fail(f"Error editing image: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "generation"},
+)
 async def remove_background(
     image_path: str,
     output_filename: Optional[str] = None,
-    output_format: str = "png",
+    overwrite: bool = False,
+    output_format: OutputFormatParam = "png",
 ) -> Dict[str, Any] | ToolResult:
     """Remove the background from an image.
 
@@ -491,6 +729,8 @@ async def remove_background(
     Args:
         image_path: Path to the image
         output_filename: Custom filename for result (optional)
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         output_format: "png" (default, supports transparency),
             "jpeg", or "webp"
 
@@ -506,6 +746,7 @@ async def remove_background(
         inputs = RemoveBackgroundInput(
             image_path=image_path,
             output_filename=output_filename,
+            overwrite=overwrite,
             output_format=output_format,
         )
 
@@ -513,22 +754,23 @@ async def remove_background(
             filename=inputs.output_filename,
             prefix="nobg",
             output_format=inputs.output_format,
+            overwrite=inputs.overwrite,
         )
 
         client = get_api_client()
+        await _progress(0, 1, "Removing background")
         result = await client.remove_background(
             image_path=Path(inputs.image_path),
             output_path=output_path,
             output_format=inputs.output_format,
         )
+        await _progress(1, 1, "Finished")
 
         response = format_image_result(result, [output_path])
 
         if result.success:
             # Log to history
-            from pixelforge_mcp.utils.history import get_history
-
-            history = get_history()
+            history = history_module.get_history()
             history.log(
                 tool="remove_background",
                 params={"image_path": image_path},
@@ -538,6 +780,8 @@ async def remove_background(
 
         return response
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
@@ -545,24 +789,29 @@ async def remove_background(
         return _fail(f"Error removing background: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_OVERWRITE,
+    tags={"generation"},
+)
 async def transform_image(
     image_path: str,
-    operation: str,
+    operation: TransformOperationParam,
     output_filename: Optional[str] = None,
-    output_format: str = "png",
+    overwrite: bool = False,
+    output_format: OutputFormatParam = "png",
     x: Optional[int] = None,
     y: Optional[int] = None,
     width: Optional[int] = None,
     height: Optional[int] = None,
     maintain_aspect: bool = True,
     degrees: Optional[float] = None,
-    direction: Optional[str] = None,
-    radius: float = 2.0,
-    factor: float = 2.0,
+    direction: FlipDirectionParam = None,
+    radius: NonNegativeFloatParam = 2.0,
+    factor: NonNegativeFloatParam = 2.0,
     text: Optional[str] = None,
-    position: str = "bottom-right",
-    opacity: float = 0.5,
+    position: WatermarkPositionParam = "bottom-right",
+    opacity: OpacityParam = 0.5,
 ) -> Dict[str, Any] | ToolResult:
     """Transform an image using Pillow operations.
 
@@ -571,16 +820,22 @@ async def transform_image(
         operation: One of: crop, resize, rotate, flip, blur, sharpen,
             grayscale, watermark
         output_filename: Custom output filename (optional)
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         output_format: Output format (png, jpeg, webp)
-        x, y: Crop offset coordinates
-        width, height: Dimensions for crop/resize
+        x: Crop: left edge of the crop box in pixels (required for crop)
+        y: Crop: top edge of the crop box in pixels (required for crop)
+        width: Crop/resize: width in pixels (required for crop and resize)
+        height: Crop/resize: height in pixels (required for crop and resize)
         maintain_aspect: Keep aspect ratio when resizing (default: True)
         degrees: Rotation angle in degrees
-        direction: Flip direction ('horizontal' or 'vertical')
-        radius: Blur radius (default: 2.0)
-        factor: Sharpness factor (default: 2.0, >1 = sharper)
-        text: Watermark text
-        position: Watermark position (default: 'bottom-right')
+        direction: Flip direction ('horizontal' or 'vertical'), required
+            for flip
+        radius: Blur radius, 0 or more (default: 2.0)
+        factor: Sharpness factor, 0 or more (default: 2.0, >1 = sharper)
+        text: Watermark text, required for watermark
+        position: Watermark position: top-left, top-right, bottom-left,
+            bottom-right (default) or center
         opacity: Watermark opacity 0.0-1.0 (default: 0.5)
 
     Returns:
@@ -593,6 +848,7 @@ async def transform_image(
             image_path=image_path,
             operation=operation,
             output_filename=output_filename,
+            overwrite=overwrite,
             output_format=output_format,
             x=x,
             y=y,
@@ -612,10 +868,19 @@ async def transform_image(
 
         from pixelforge_mcp.utils import transforms
 
+        op = inputs.operation
+        # Claim the output before opening the source: a taken name fails
+        # without any image work.
+        output_path = generate_output_path(
+            filename=inputs.output_filename,
+            prefix=f"transformed_{op}",
+            output_format=inputs.output_format,
+            overwrite=inputs.overwrite,
+        )
+
         img: PILImage.Image = PILImage.open(inputs.image_path)
 
         # Dispatch to the correct transform function
-        op = inputs.operation
         if op == "crop":
             if (
                 inputs.x is None
@@ -652,18 +917,10 @@ async def transform_image(
                 img, inputs.text, inputs.position, inputs.opacity
             )
 
-        # Save result
-        output_path = generate_output_path(
-            filename=inputs.output_filename,
-            prefix=f"transformed_{op}",
-            output_format=inputs.output_format,
-        )
         ImagenAPIClient._save_image(img, output_path, inputs.output_format)
 
         # Log to history
-        from pixelforge_mcp.utils.history import get_history
-
-        history = get_history()
+        history = history_module.get_history()
         history.log(
             tool="transform_image",
             params={"image_path": image_path, "operation": operation},
@@ -679,6 +936,8 @@ async def transform_image(
             "size_bytes": output_path.stat().st_size,
         }
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
@@ -691,13 +950,18 @@ async def transform_image(
 # ------------------------------------------------------------------
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "generation"},
+)
 async def upscale_image(
     image_path: str,
-    upscale_factor: str = "x2",
-    model: Optional[str] = None,
+    upscale_factor: UpscaleFactorParam = "x2",
+    model: ImageModelParam = None,
     output_filename: Optional[str] = None,
-    output_format: str = "png",
+    overwrite: bool = False,
+    output_format: OutputFormatParam = "png",
 ) -> Dict[str, Any] | ToolResult:
     """Upscale an image to a higher 1K/2K/4K size tier with a Gemini image model.
 
@@ -712,6 +976,8 @@ async def upscale_image(
         model: Image model to use (default gemini-nano-banana-2.1).
             gemini-3-pro-image is the other 4K-capable option.
         output_filename: Custom output filename (optional)
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         output_format: Output format (png, jpeg, webp)
 
     Returns:
@@ -725,6 +991,7 @@ async def upscale_image(
             upscale_factor=upscale_factor,
             model=model,
             output_filename=output_filename,
+            overwrite=overwrite,
             output_format=output_format,
         )
 
@@ -732,9 +999,11 @@ async def upscale_image(
             filename=inputs.output_filename,
             prefix="upscaled",
             output_format=inputs.output_format,
+            overwrite=inputs.overwrite,
         )
 
         client = get_api_client()
+        await _progress(0, 1, _rendering_message(inputs.model or DEFAULT_MODEL))
         result = await client.upscale(
             image_path=Path(inputs.image_path),
             output_path=output_path,
@@ -742,6 +1011,7 @@ async def upscale_image(
             output_format=inputs.output_format,
             model=inputs.model,
         )
+        await _progress(1, 1, "Finished")
 
         if result.success:
             data = result.data or {}
@@ -760,6 +1030,8 @@ async def upscale_image(
         else:
             return _fail(result.error or "Upscaling failed")
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
@@ -767,16 +1039,21 @@ async def upscale_image(
         return _fail(str(e))
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "generation"},
+)
 async def advanced_edit(
     image_path: str,
     prompt: str,
-    edit_mode: str,
+    edit_mode: AdvancedEditModeParam,
     mask_path: Optional[str] = None,
-    model: Optional[str] = None,
+    model: ImageModelParam = None,
     output_filename: Optional[str] = None,
-    output_format: str = "png",
-    thinking_level: Optional[str] = None,
+    overwrite: bool = False,
+    output_format: OutputFormatParam = "png",
+    thinking_level: ThinkingLevelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Edit an image with a specialized mode using a Gemini image model.
 
@@ -792,6 +1069,8 @@ async def advanced_edit(
         mask_path: Optional mask image for the inpainting modes
         model: Image model to use (default gemini-nano-banana-2.1)
         output_filename: Custom output filename (optional)
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         output_format: Output format (png, jpeg, webp)
         thinking_level: Native thinking level: "minimal", "medium", or "high"
             (gemini-nano-banana-2.1 and gemini-3.1-flash-image).
@@ -809,6 +1088,7 @@ async def advanced_edit(
             mask_path=mask_path,
             model=model,
             output_filename=output_filename,
+            overwrite=overwrite,
             output_format=output_format,
             thinking_level=thinking_level,
         )
@@ -817,6 +1097,7 @@ async def advanced_edit(
             filename=inputs.output_filename,
             prefix=f"advanced_{inputs.edit_mode}",
             output_format=inputs.output_format,
+            overwrite=inputs.overwrite,
         )
 
         client = get_api_client()
@@ -831,7 +1112,9 @@ async def advanced_edit(
         }
         if inputs.thinking_level is not None:
             adv_kwargs["thinking_level"] = inputs.thinking_level
+        await _progress(0, 1, _rendering_message(inputs.model or DEFAULT_MODEL))
         result = await client.advanced_edit(**adv_kwargs)
+        await _progress(1, 1, "Finished")
 
         if result.success:
             data = result.data or {}
@@ -849,6 +1132,8 @@ async def advanced_edit(
         else:
             return _fail(result.error or "Edit failed")
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
@@ -859,28 +1144,34 @@ async def advanced_edit(
 def generate_video_output_path(
     filename: Optional[str] = None,
     prefix: str = "video",
+    overwrite: bool = False,
 ) -> Path:
-    """Generate an output path for a generated or edited MP4 video."""
+    """Build and claim the output path for a generated or edited MP4 video."""
     config = get_config()
     output_dir = config.storage.output_dir
     if filename:
-        return output_dir / filename
+        return _claim_output_path(output_dir / filename, overwrite)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-    return output_dir / f"{prefix}_{timestamp}.mp4"
+    return _claim_output_path(output_dir / f"{prefix}_{timestamp}.mp4", overwrite)
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "video"},
+)
 async def generate_video(
     prompt: str,
     output_filename: Optional[str] = None,
-    aspect_ratio: str = "16:9",
-    resolution: str = "720p",
-    duration_seconds: int = 5,
+    overwrite: bool = False,
+    aspect_ratio: VideoAspectRatioParam = "16:9",
+    resolution: VideoResolutionParam = "720p",
+    duration_seconds: VideoDurationParam = 5,
     first_frame_image: Optional[str] = None,
     last_frame_image: Optional[str] = None,
-    reference_images: Optional[List[str]] = None,
+    reference_images: VideoReferenceImagesParam = None,
     gcs_uri: Optional[str] = None,
-    model: Optional[str] = None,
+    model: VideoModelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Generate a 3-15s MP4 video with native stereo audio via gemini-omni-1.2-flash.
 
@@ -891,6 +1182,8 @@ async def generate_video(
     Args:
         prompt: Scene, motion, camera, and sound description
         output_filename: Optional custom .mp4 filename in the output directory
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         aspect_ratio: "16:9" (default) or "9:16"
         resolution: "360p", "720p" (default), "1080p", or "4K"
         duration_seconds: Clip length in seconds, 3-15 (default: 5)
@@ -909,6 +1202,7 @@ async def generate_video(
         inputs = GenerateVideoInput(
             prompt=prompt,
             output_filename=output_filename,
+            overwrite=overwrite,
             aspect_ratio=aspect_ratio,
             resolution=resolution,
             duration_seconds=duration_seconds,
@@ -922,37 +1216,37 @@ async def generate_video(
         output_path = generate_video_output_path(
             filename=inputs.output_filename,
             prefix="generated_video",
+            overwrite=inputs.overwrite,
         )
 
         client = get_api_client()
-        result = await client.generate_video(
-            prompt=inputs.prompt,
-            output_path=output_path,
-            aspect_ratio=inputs.aspect_ratio,
-            resolution=inputs.resolution,
-            duration_seconds=inputs.duration_seconds,
-            first_frame_image=(
-                Path(inputs.first_frame_image) if inputs.first_frame_image else None
-            ),
-            last_frame_image=(
-                Path(inputs.last_frame_image) if inputs.last_frame_image else None
-            ),
-            reference_images=(
-                [Path(p) for p in inputs.reference_images]
-                if inputs.reference_images
-                else None
-            ),
-            gcs_uri=inputs.gcs_uri,
-            model=inputs.model,
-        )
+        async with _heartbeat("Rendering video"):
+            result = await client.generate_video(
+                prompt=inputs.prompt,
+                output_path=output_path,
+                aspect_ratio=inputs.aspect_ratio,
+                resolution=inputs.resolution,
+                duration_seconds=inputs.duration_seconds,
+                first_frame_image=(
+                    Path(inputs.first_frame_image) if inputs.first_frame_image else None
+                ),
+                last_frame_image=(
+                    Path(inputs.last_frame_image) if inputs.last_frame_image else None
+                ),
+                reference_images=(
+                    [Path(p) for p in inputs.reference_images]
+                    if inputs.reference_images
+                    else None
+                ),
+                gcs_uri=inputs.gcs_uri,
+                model=inputs.model,
+            )
 
         if result.success and result.data:
             data = result.data
             saved = data.get("video_path")
             out_paths = [saved] if saved else []
-            from pixelforge_mcp.utils.history import get_history
-
-            get_history().log(
+            history_module.get_history().log(
                 tool="generate_video",
                 params={
                     "prompt": prompt,
@@ -973,6 +1267,8 @@ async def generate_video(
         else:
             return _fail(result.error or "Video generation failed")
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
@@ -980,18 +1276,23 @@ async def generate_video(
         return _fail(f"Error generating video: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags={"billed", "video"},
+)
 async def edit_video(
     video_path: str,
     prompt: str,
-    task: str = "edit",
+    task: VideoEditTaskParam = "edit",
     output_filename: Optional[str] = None,
-    aspect_ratio: Optional[str] = None,
-    resolution: Optional[str] = None,
-    duration_seconds: Optional[int] = None,
-    reference_images: Optional[List[str]] = None,
+    overwrite: bool = False,
+    aspect_ratio: OptionalVideoAspectRatioParam = None,
+    resolution: OptionalVideoResolutionParam = None,
+    duration_seconds: VideoExtendDurationParam = None,
+    reference_images: VideoReferenceImagesParam = None,
     gcs_uri: Optional[str] = None,
-    model: Optional[str] = None,
+    model: VideoModelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Edit, extend (3-10s up to 30s), or upscale a video via gemini-omni-1.2-flash.
 
@@ -1000,6 +1301,8 @@ async def edit_video(
         prompt: Instruction describing the edit, continuation, or upscale
         task: "edit" (default), "extend", or "upscale"
         output_filename: Optional custom .mp4 filename in the output directory
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         aspect_ratio: Optional target aspect ratio ("16:9" or "9:16")
         resolution: Optional target resolution ("360p", "720p", "1080p", "4K")
         duration_seconds: Optional 3-10s extension length when task="extend"
@@ -1018,6 +1321,7 @@ async def edit_video(
             prompt=prompt,
             task=task,
             output_filename=output_filename,
+            overwrite=overwrite,
             aspect_ratio=aspect_ratio,
             resolution=resolution,
             duration_seconds=duration_seconds,
@@ -1029,33 +1333,33 @@ async def edit_video(
         output_path = generate_video_output_path(
             filename=inputs.output_filename,
             prefix=f"{inputs.task}_video",
+            overwrite=inputs.overwrite,
         )
 
         client = get_api_client()
-        result = await client.edit_video(
-            video_path=Path(inputs.video_path),
-            prompt=inputs.prompt,
-            output_path=output_path,
-            task=inputs.task,
-            aspect_ratio=inputs.aspect_ratio,
-            resolution=inputs.resolution,
-            duration_seconds=inputs.duration_seconds,
-            reference_images=(
-                [Path(p) for p in inputs.reference_images]
-                if inputs.reference_images
-                else None
-            ),
-            gcs_uri=inputs.gcs_uri,
-            model=inputs.model,
-        )
+        async with _heartbeat("Rendering video"):
+            result = await client.edit_video(
+                video_path=Path(inputs.video_path),
+                prompt=inputs.prompt,
+                output_path=output_path,
+                task=inputs.task,
+                aspect_ratio=inputs.aspect_ratio,
+                resolution=inputs.resolution,
+                duration_seconds=inputs.duration_seconds,
+                reference_images=(
+                    [Path(p) for p in inputs.reference_images]
+                    if inputs.reference_images
+                    else None
+                ),
+                gcs_uri=inputs.gcs_uri,
+                model=inputs.model,
+            )
 
         if result.success and result.data:
             data = result.data
             saved = data.get("video_path")
             out_paths = [saved] if saved else []
-            from pixelforge_mcp.utils.history import get_history
-
-            get_history().log(
+            history_module.get_history().log(
                 tool="edit_video",
                 params={"video_path": video_path, "task": inputs.task},
                 success=True,
@@ -1070,6 +1374,8 @@ async def edit_video(
         else:
             return _fail(result.error or "Video edit failed")
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
@@ -1082,13 +1388,17 @@ async def edit_video(
 # ------------------------------------------------------------------
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=REMOTE_READ,
+    tags={"billed", "analysis"},
+)
 async def analyze_image(
     image_path: str,
     prompt: Optional[str] = None,
-    model: Optional[str] = None,
+    model: AnalysisModelParam = None,
     use_grounding: bool = False,
-    thinking_level: Optional[str] = None,
+    thinking_level: ThinkingLevelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Analyze an image and get a detailed description.
 
@@ -1156,12 +1466,16 @@ async def analyze_image(
         return _fail(f"Error analyzing image: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=REMOTE_READ,
+    tags={"billed", "analysis"},
+)
 async def extract_text(
     image_path: str,
-    model: Optional[str] = None,
+    model: AnalysisModelParam = None,
     use_grounding: bool = False,
-    thinking_level: Optional[str] = None,
+    thinking_level: ThinkingLevelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Extract text from an image using OCR.
 
@@ -1224,13 +1538,17 @@ async def extract_text(
         return _fail(f"Error extracting text: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=REMOTE_READ,
+    tags={"billed", "analysis"},
+)
 async def detect_objects(
     image_path: str,
     objects: Optional[str] = None,
-    model: Optional[str] = None,
+    model: AnalysisModelParam = None,
     use_grounding: bool = False,
-    thinking_level: Optional[str] = None,
+    thinking_level: ThinkingLevelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Detect objects in an image with bounding boxes.
 
@@ -1303,13 +1621,17 @@ async def detect_objects(
         return _fail(f"Error detecting objects: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=REMOTE_READ,
+    tags={"billed", "analysis"},
+)
 async def compare_images(
-    image_paths: List[str],
+    image_paths: CompareImagePathsParam,
     prompt: Optional[str] = None,
-    model: Optional[str] = None,
+    model: AnalysisModelParam = None,
     use_grounding: bool = False,
-    thinking_level: Optional[str] = None,
+    thinking_level: ThinkingLevelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Compare two or more images and analyze differences.
 
@@ -1390,12 +1712,16 @@ async def compare_images(
         return _fail(f"Error comparing images: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=REMOTE_READ,
+    tags={"billed", "analysis"},
+)
 async def evaluate_image(
-    image_paths: List[str],
-    questions: Dict[str, Dict[str, Any]],
+    image_paths: EvaluateImagePathsParam,
+    questions: DecisionQuestionsParam,
     context: Optional[str] = None,
-    model: Optional[str] = None,
+    model: DecisionModelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Evaluate structured visual QA questions on 1-10 images via gemini-decision-1.
 
@@ -1462,12 +1788,16 @@ async def evaluate_image(
 # ------------------------------------------------------------------
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=REMOTE_READ,
+    tags={"billed", "utility"},
+)
 async def optimize_prompt(
     prompt: str,
-    style: Optional[str] = None,
-    model: Optional[str] = None,
-    thinking_level: Optional[str] = None,
+    style: PromptStyleParam = None,
+    model: AnalysisModelParam = None,
+    thinking_level: ThinkingLevelParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Enhance a basic prompt for dramatically better image results.
 
@@ -1536,7 +1866,11 @@ async def optimize_prompt(
         return _fail(f"Error optimizing prompt: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"utility"},
+)
 async def list_templates(
     category: Optional[str] = None,
 ) -> Dict[str, Any] | ToolResult:
@@ -1574,7 +1908,11 @@ async def list_templates(
         return _fail(str(e))
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"utility"},
+)
 async def apply_template(
     template_name: str,
     subject: str,
@@ -1629,22 +1967,26 @@ async def apply_template(
         return _fail(str(e))
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"utility"},
+)
 async def estimate_cost(
-    operation: str,
-    model: Optional[str] = None,
-    number_of_images: int = 1,
+    operation: CostOperationParam,
+    model: CostModelParam = None,
+    number_of_images: CostImageCountParam = 1,
 ) -> Dict[str, Any] | ToolResult:
     """Estimate the cost of an image operation.
 
     Shows pricing per model per operation to help with budgeting.
 
     Args:
-        operation: "generate", "edit", or "analyze"
+        operation: "generate", "edit", "analyze", "evaluate", or "video"
         model: Model to estimate for (default: all models that
             support the operation). Image models price generate/edit
             per image at 1K; text models price analyze per call.
-        number_of_images: Number of images (default: 1)
+        number_of_images: Number of images or calls, 1-100 (default: 1)
 
     Returns:
         Dictionary with cost estimates
@@ -1718,26 +2060,28 @@ async def estimate_cost(
 # ------------------------------------------------------------------
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"history"},
+)
 async def list_history(
-    limit: int = 20,
-    offset: int = 0,
+    limit: HistoryLimitParam = 20,
+    offset: HistoryOffsetParam = 0,
     tool_filter: Optional[str] = None,
 ) -> Dict[str, Any] | ToolResult:
     """List recent generation history.
 
     Args:
-        limit: Maximum entries to return (default: 20)
-        offset: Skip this many entries (for pagination)
+        limit: Maximum entries to return, 1-100 (default: 20)
+        offset: Skip this many entries, 0 or more (for pagination)
         tool_filter: Filter by tool name (generate_image, edit_image, etc.)
 
     Returns:
         Dictionary with history entries
     """
-    from pixelforge_mcp.utils.history import get_history
-
     try:
-        history = get_history()
+        history = history_module.get_history()
         entries = history.list_entries(
             limit=limit, offset=offset, tool_filter=tool_filter
         )
@@ -1756,7 +2100,11 @@ async def list_history(
     }
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"history"},
+)
 async def get_generation_details(
     generation_id: str,
 ) -> Dict[str, Any] | ToolResult:
@@ -1768,10 +2116,8 @@ async def get_generation_details(
     Returns:
         Dictionary with generation details
     """
-    from pixelforge_mcp.utils.history import get_history
-
     try:
-        entry = get_history().get_entry(generation_id)
+        entry = history_module.get_history().get_entry(generation_id)
     except Exception as e:
         logger.error(f"History lookup failed: {e}", exc_info=True)
         return _fail(f"Error reading history: {e}")
@@ -1782,40 +2128,51 @@ async def get_generation_details(
         return _fail(f"Generation '{generation_id}' not found")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=BILLED_WRITE,
+    tags={"billed", "generation"},
+)
 async def batch_generate(
-    prompts: List[str],
-    model: Optional[str] = None,
-    aspect_ratio: str = "1:1",
-    output_format: str = "png",
-    quality: Optional[str] = None,
+    prompts: BatchPromptsParam,
+    model: ImageModelParam = None,
+    aspect_ratio: AspectRatioParam = "1:1",
+    output_format: OutputFormatParam = "png",
+    quality: QualityParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Generate multiple images in parallel from a list of prompts.
 
     Args:
-        prompts: List of text prompts (1-10)
+        prompts: List of text prompts (1-10, each at most 2000 characters)
         model: Model to use for all generations (optional)
         aspect_ratio: Aspect ratio for all images (default: 1:1)
         output_format: Output format for all images (default: png)
-        quality: Quality preset (fast, balanced, quality)
+        quality: Quality preset (fast, balanced, quality). Mutually exclusive
+            with 'model'.
 
     Returns:
         Dictionary with per-prompt results
     """
-    if not prompts:
-        return _fail("No prompts provided")
-    if len(prompts) > 10:
-        return _fail("Maximum 10 prompts per batch")
+    try:
+        inputs = BatchGenerateInput(
+            prompts=prompts,
+            model=model,
+            aspect_ratio=aspect_ratio,
+            output_format=output_format,
+            quality=quality,
+        )
+    except ValidationError as e:
+        logger.error(f"Validation error: {e}")
+        return _invalid(e)
 
+    prompts = inputs.prompts
     logger.info(f"Batch generating {len(prompts)} images")
 
     # Resolve quality preset
-    resolved_model = model
+    resolved_model = inputs.model
     resolved_image_size = None
-    if quality:
-        if quality.lower() not in QUALITY_PRESETS:
-            return _fail(f"Invalid quality preset: {quality}")
-        preset = QUALITY_PRESETS[quality.lower()]
+    if inputs.quality:
+        preset = QUALITY_PRESETS[inputs.quality]
         resolved_model = preset["model"]
         resolved_image_size = preset["image_size"]
 
@@ -1828,16 +2185,31 @@ async def batch_generate(
     async def _gen_one(i: int, prompt: str) -> Dict[str, Any]:
         path = generate_output_path(
             prefix=f"batch_{i + 1}",
-            output_format=output_format,
+            output_format=inputs.output_format,
         )
-        result = await client.generate(
-            prompt=prompt,
-            output_path=path,
-            aspect_ratio=aspect_ratio,
-            model=resolved_model,
-            image_size=resolved_image_size,
-            output_format=output_format,
+        result = await progress.track(
+            client.generate(
+                prompt=prompt,
+                output_path=path,
+                aspect_ratio=inputs.aspect_ratio,
+                model=resolved_model,
+                image_size=resolved_image_size,
+                output_format=inputs.output_format,
+            )
         )
+        if result.success:
+            history_module.get_history().log(
+                tool="batch_generate",
+                params={
+                    "prompt": prompt,
+                    "model": resolved_model,
+                    "aspect_ratio": inputs.aspect_ratio,
+                    "batch_index": i,
+                },
+                success=True,
+                output_paths=[str(path.absolute())],
+                model=resolved_model,
+            )
         return {
             "index": i,
             "prompt": prompt[:100],
@@ -1846,6 +2218,7 @@ async def batch_generate(
             "error": result.error if not result.success else None,
         }
 
+    progress = _ImageProgress(len(prompts))
     results = await asyncio.gather(
         *[_gen_one(i, p) for i, p in enumerate(prompts)],
         return_exceptions=True,
@@ -1889,7 +2262,11 @@ async def batch_generate(
 # ------------------------------------------------------------------
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"utility"},
+)
 async def list_available_models() -> Dict[str, Any] | ToolResult:
     """List all available image generation models with capabilities.
 
@@ -1956,7 +2333,11 @@ async def list_available_models() -> Dict[str, Any] | ToolResult:
         return _fail(f"Error listing models: {str(e)}")
 
 
-@mcp.tool(icons=SERVER_ICONS)
+@mcp.tool(
+    icons=SERVER_ICONS,
+    annotations=LOCAL_READ,
+    tags={"utility"},
+)
 def get_server_info() -> Dict[str, Any] | ToolResult:
     """Get MCP server configuration, capabilities, and available tools.
 
@@ -1977,6 +2358,8 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
         },
         "storage": {
             "output_directory": str(config.storage.output_dir),
+            # Empty: input files may come from any readable path.
+            "allowed_input_dirs": [str(d) for d in config.storage.allowed_input_dirs],
         },
         "imagen": {
             "default_model": config.imagen.default_model,

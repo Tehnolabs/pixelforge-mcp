@@ -8,8 +8,10 @@ allowed-tools: mcp__plugin_pixelforge_pixelforge__transform_image mcp__plugin_pi
 
 Every PixelForge editing tool takes a local png, jpg, jpeg or webp path and writes its
 result into the server's output directory (`get_server_info` reports it as
-`output_directory`). `output_filename` is a bare file name, never a path, and the same
-name silently overwrites, so version the names and copy results into the project after.
+`output_directory`). `output_filename` is a bare file name, never a path. Reusing a name
+that already exists fails before any billed call unless you pass `overwrite=true`, so
+version the names (`hero-v2.png`) and copy results into the project after. Inputs must be
+real PNG, JPEG or WEBP files up to 70 MB (videos up to 70 MB).
 
 ## Pick the tool
 
@@ -66,10 +68,10 @@ Work down the list and stop at the first match.
 | `resize` | `width`, `height` | `maintain_aspect=True` (default) fits inside the box and only shrinks; `maintain_aspect=False` enlarges or stretches to the exact size |
 | `rotate` | `degrees` | Counter-clockwise; the canvas grows to fit, corners are filled |
 | `flip` | `direction` | `"horizontal"` or `"vertical"` |
-| `blur` | none | `radius`, default 2.0 |
-| `sharpen` | none | `factor`, default 2.0; above 1 sharpens |
+| `blur` | none | `radius` 0 or more, default 2.0 |
+| `sharpen` | none | `factor` 0 or more, default 2.0; above 1 sharpens |
 | `grayscale` | none | Returns RGB |
-| `watermark` | `text` | `position` is `top-left`, `top-right`, `bottom-left`, `bottom-right` or `center`; `opacity` 0.0 to 1.0; fixed 24 px white text |
+| `watermark` | `text` | `position` is `top-left`, `top-right`, `bottom-left`, `bottom-right` or `center`; any other `position` is rejected; `opacity` 0.0 to 1.0; fixed 24 px white text |
 
 For an exact target canvas, `crop` to the ratio first, then `resize` with
 `maintain_aspect=False` and both dimensions computed from that ratio.

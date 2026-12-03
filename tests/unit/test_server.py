@@ -1,5 +1,6 @@
 """Unit tests for MCP server handlers."""
 
+import asyncio
 import os
 
 os.environ.setdefault("GOOGLE_API_KEY", "test-placeholder-key")
@@ -22,21 +23,25 @@ from pixelforge_mcp.config import (
     VertexConfig,
 )
 from pixelforge_mcp.server import (
-    estimate_cost as _estimate_cost_tool,
-)
-from pixelforge_mcp.server import (
+    OutputPathError,
     format_image_result,
     generate_output_path,
+    generate_video_output_path,
+)
+from pixelforge_mcp.server import (
+    estimate_cost as _estimate_cost_tool,
 )
 from pixelforge_mcp.server import (
     generate_image as _generate_image_tool,
 )
 from pixelforge_mcp.utils.api_client import GenerationResult, ImagenAPIClient
+from pixelforge_mcp.utils.history import GenerationHistory
 from pixelforge_mcp.utils.validation import (
     ANALYSIS_MODELS,
     COST_TABLE,
     IMAGE_MODELS,
 )
+from tests.unit.images import write_image
 
 # @mcp.tool() returns the decorated function unchanged, so tests can await
 # handlers directly. Protocol-level checks live in test_protocol.py.
@@ -235,6 +240,30 @@ class TestFormatImageResult:
 
 class TestGenerateOutputPath:
     """Tests for generate_output_path helper."""
+
+    @patch("pixelforge_mcp.server.get_config")
+    def test_existing_file_is_refused_without_overwrite(self, mock_config, tmp_path):
+        """A taken name raises before the caller does any work."""
+        mock_config.return_value.storage.output_dir = tmp_path
+        (tmp_path / "taken.png").write_bytes(b"original")
+
+        with pytest.raises(OutputPathError, match="Pass overwrite=true"):
+            generate_output_path(filename="taken.png")
+        with pytest.raises(OutputPathError, match="already exists"):
+            generate_video_output_path(filename="taken.png")
+
+    @patch("pixelforge_mcp.server.get_config")
+    def test_existing_file_is_claimed_with_overwrite(self, mock_config, tmp_path):
+        mock_config.return_value.storage.output_dir = tmp_path
+        (tmp_path / "taken.png").write_bytes(b"original")
+        (tmp_path / "clip.mp4").write_bytes(b"original")
+
+        assert generate_output_path(filename="taken.png", overwrite=True) == (
+            tmp_path / "taken.png"
+        )
+        assert generate_video_output_path(filename="clip.mp4", overwrite=True) == (
+            tmp_path / "clip.mp4"
+        )
 
     @patch("pixelforge_mcp.server.get_config")
     def test_with_custom_filename(self, mock_config, tmp_path):
@@ -872,7 +901,7 @@ class TestAnalysisHandlersForwardModel:
     ):
         """An explicit model reaches the client method as a keyword."""
         image = tmp_path / "img.png"
-        image.touch()
+        write_image(image)
         mock_client = Mock()
         setattr(mock_client, client_method, AsyncMock(return_value=client_result))
         mock_get_client.return_value = mock_client
@@ -903,7 +932,7 @@ class TestAnalysisHandlersForwardModel:
     ):
         """Without a model the client receives None and applies its default."""
         image = tmp_path / "img.png"
-        image.touch()
+        write_image(image)
         mock_client = Mock()
         setattr(mock_client, client_method, AsyncMock(return_value=client_result))
         mock_get_client.return_value = mock_client
@@ -1135,7 +1164,7 @@ class TestUpscaleImageHandler:
         mock_config.return_value.storage.output_dir = tmp_path
         mock_config.return_value.vertex.enabled = False
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = _upscale_client()
         mock_get_client.return_value = client
 
@@ -1169,7 +1198,7 @@ class TestUpscaleImageHandler:
         """The model override and factor reach the client."""
         mock_config.return_value.storage.output_dir = tmp_path
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = _upscale_client()
         mock_get_client.return_value = client
 
@@ -1197,7 +1226,7 @@ class TestUpscaleImageHandler:
         """Validation rejects a 1K-only model without calling the client."""
         mock_config.return_value.storage.output_dir = tmp_path
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = _upscale_client()
         mock_get_client.return_value = client
 
@@ -1221,7 +1250,7 @@ class TestUpscaleImageHandler:
         """A failed client result is reported verbatim."""
         mock_config.return_value.storage.output_dir = tmp_path
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = Mock()
         client.upscale = AsyncMock(
             return_value=GenerationResult(
@@ -1257,7 +1286,7 @@ class TestAdvancedEditHandler:
         mock_config.return_value.storage.output_dir = tmp_path
         mock_config.return_value.vertex.enabled = False
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = _advanced_edit_client()
         mock_get_client.return_value = client
 
@@ -1294,9 +1323,9 @@ class TestAdvancedEditHandler:
         """The mask path and model override reach the client."""
         mock_config.return_value.storage.output_dir = tmp_path
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         mask = tmp_path / "mask.png"
-        mask.touch()
+        write_image(mask)
         client = _advanced_edit_client()
         mock_get_client.return_value = client
 
@@ -1328,7 +1357,7 @@ class TestAdvancedEditHandler:
         """Validation rejects an unknown mode without calling the client."""
         mock_config.return_value.storage.output_dir = tmp_path
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = _advanced_edit_client()
         mock_get_client.return_value = client
 
@@ -1352,7 +1381,7 @@ class TestAdvancedEditHandler:
         """A failed client result is reported verbatim."""
         mock_config.return_value.storage.output_dir = tmp_path
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = Mock()
         client.advanced_edit = AsyncMock(
             return_value=GenerationResult(
@@ -1373,14 +1402,228 @@ class TestAdvancedEditHandler:
         assert result["message"] == "No image returned (finish_reason=IMAGE_SAFETY)"
 
 
+class TestBatchGenerateHandler:
+    """batch_generate validates before any billed call and logs successes."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("arguments", "message"),
+        [
+            ({"prompts": []}, "Invalid input: prompts: No prompts provided"),
+            (
+                {"prompts": ["x"] * 11},
+                "Invalid input: prompts: Maximum 10 prompts per batch",
+            ),
+            (
+                {"prompts": ["ok", "  "]},
+                "Invalid input: prompts[1]: Prompt cannot be empty",
+            ),
+            (
+                {"prompts": ["x" * 2001]},
+                "Invalid input: prompts[0]: Prompt too long (max 2000 characters)",
+            ),
+            ({"prompts": ["x"], "aspect_ratio": "7:3"}, "Invalid input: aspect_ratio"),
+            (
+                {"prompts": ["x"], "output_format": "gif"},
+                "Invalid input: output_format",
+            ),
+            ({"prompts": ["x"], "quality": "ultra"}, "Invalid input: quality"),
+            (
+                {"prompts": ["x"], "quality": "fast", "model": "gemini-3-pro-image"},
+                "Invalid input: 'quality' and 'model' are mutually exclusive",
+            ),
+        ],
+        ids=[
+            "empty",
+            "too-many",
+            "blank-prompt",
+            "long-prompt",
+            "aspect-ratio",
+            "output-format",
+            "quality",
+            "quality-and-model",
+        ],
+    )
+    @patch("pixelforge_mcp.utils.history.get_history")
+    @patch("pixelforge_mcp.server.get_api_client")
+    async def test_invalid_batch_is_rejected_before_the_client(
+        self, mock_get_client, mock_history, arguments, message
+    ):
+        result = await server_module.batch_generate(**arguments)
+
+        payload = error_payload(result)
+        assert payload["message"].startswith(message)
+        mock_get_client.assert_not_called()
+        mock_history.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("pixelforge_mcp.server.get_api_client")
+    @patch("pixelforge_mcp.server.get_config")
+    async def test_each_success_is_logged_to_history(
+        self, mock_config, mock_get_client, tmp_path
+    ):
+        mock_config.return_value.storage.output_dir = tmp_path
+        history = GenerationHistory(tmp_path)
+
+        async def generate(**kwargs: Any) -> GenerationResult:
+            if kwargs["prompt"] == "fails":
+                return GenerationResult(success=False, error="quota")
+            Path(kwargs["output_path"]).write_bytes(b"png")
+            return GenerationResult(success=True, output="ok")
+
+        client = Mock()
+        client.generate = AsyncMock(side_effect=generate)
+        mock_get_client.return_value = client
+
+        with patch("pixelforge_mcp.utils.history.get_history", return_value=history):
+            result = await server_module.batch_generate(
+                prompts=[" one ", "fails", "three"], quality="FAST"
+            )
+
+        assert result["success"] is True
+        assert result["message"] == "2/3 images generated"
+        assert sorted(result) == [
+            "failed",
+            "message",
+            "results",
+            "succeeded",
+            "success",
+            "total",
+        ]
+        assert [r["prompt"] for r in result["results"]] == ["one", "fails", "three"]
+
+        entries = history.list_entries(limit=10)
+        assert len(entries) == 2
+        assert {e["tool"] for e in entries} == {"batch_generate"}
+        assert sorted(e["params"]["batch_index"] for e in entries) == [0, 2]
+        assert {e["model"] for e in entries} == {"gemini-3.1-flash-lite-image"}
+        logged = {p for e in entries for p in e["output_paths"]}
+        returned = {r["output_path"] for r in result["results"] if r["success"]}
+        assert logged == returned
+
+        # The preset resolved case-insensitively and reached the client.
+        kwargs = client.generate.await_args.kwargs
+        assert kwargs["model"] == "gemini-3.1-flash-lite-image"
+        assert {c.kwargs["prompt"] for c in client.generate.await_args_list} == {
+            "one",
+            "fails",
+            "three",
+        }
+
+    @pytest.mark.asyncio
+    @patch("pixelforge_mcp.server.get_api_client")
+    @patch("pixelforge_mcp.server.get_config")
+    async def test_history_logs_the_returned_path_for_a_relative_output_dir(
+        self, mock_config, mock_get_client, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "out").mkdir()
+        mock_config.return_value.storage.output_dir = Path("out")
+        history = GenerationHistory(tmp_path / "history")
+
+        async def generate(**kwargs: Any) -> GenerationResult:
+            Path(kwargs["output_path"]).write_bytes(b"png")
+            return GenerationResult(success=True, output="ok")
+
+        client = Mock()
+        client.generate = AsyncMock(side_effect=generate)
+        mock_get_client.return_value = client
+
+        with patch("pixelforge_mcp.utils.history.get_history", return_value=history):
+            result = await server_module.batch_generate(prompts=["one"])
+
+        returned = result["results"][0]["output_path"]
+        assert Path(returned).is_absolute()
+        entries = history.list_entries(limit=10)
+        assert [e["output_paths"] for e in entries] == [[returned]]
+
+
+class TestProgressOutsideARequest:
+    """Progress helpers do nothing when a handler is called directly."""
+
+    @pytest.mark.asyncio
+    async def test_progress_without_context_is_a_no_op(self):
+        await server_module._progress(1, 2, "half")
+
+    @pytest.mark.asyncio
+    async def test_heartbeat_stops_when_the_block_exits(self, monkeypatch):
+        monkeypatch.setattr(server_module, "PROGRESS_HEARTBEAT_SEC", 0.01)
+        sent = AsyncMock()
+        monkeypatch.setattr(server_module, "_progress", sent)
+        async with server_module._heartbeat("Rendering video"):
+            await asyncio.sleep(0.05)
+        beats = sent.await_count
+        await asyncio.sleep(0.03)
+        assert beats >= 2
+        assert sent.await_count == beats
+        values = [c.args[0] for c in sent.await_args_list]
+        assert values == sorted(set(values))
+
+    @pytest.mark.asyncio
+    async def test_heartbeat_stops_when_the_call_fails(self, monkeypatch):
+        monkeypatch.setattr(server_module, "PROGRESS_HEARTBEAT_SEC", 0.01)
+        sent = AsyncMock()
+        monkeypatch.setattr(server_module, "_progress", sent)
+        with pytest.raises(RuntimeError):
+            async with server_module._heartbeat("Rendering video"):
+                await asyncio.sleep(0.03)
+                raise RuntimeError("boom")
+        beats = sent.await_count
+        await asyncio.sleep(0.03)
+        assert sent.await_count == beats
+
+    @pytest.mark.asyncio
+    async def test_image_progress_counts_failures(self, monkeypatch):
+        sent = AsyncMock()
+        monkeypatch.setattr(server_module, "_progress", sent)
+        progress = server_module._ImageProgress(2)
+
+        async def ok() -> str:
+            return "ok"
+
+        async def boom() -> str:
+            raise RuntimeError("quota")
+
+        assert await progress.track(ok()) == "ok"
+        with pytest.raises(RuntimeError):
+            await progress.track(boom())
+        assert [c.args for c in sent.await_args_list] == [
+            (1, 2, "1/2 images generated"),
+            (2, 2, "2/2 images generated"),
+        ]
+
+    @pytest.mark.asyncio
+    @patch("pixelforge_mcp.utils.history.get_history")
+    @patch("pixelforge_mcp.server.get_api_client")
+    async def test_direct_video_call_returns(
+        self, mock_get_client, mock_history, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(server_module, "PROGRESS_HEARTBEAT_SEC", 0.01)
+        config = Mock()
+        config.storage.output_dir = tmp_path
+        monkeypatch.setattr(server_module, "get_config", lambda: config)
+
+        async def render(**kwargs: Any) -> GenerationResult:
+            await asyncio.sleep(0.04)
+            return GenerationResult(success=False, output="", error="quota")
+
+        client = Mock()
+        client.generate_video = AsyncMock(side_effect=render)
+        mock_get_client.return_value = client
+        result = await server_module.generate_video(prompt="a red bicycle")
+        assert error_payload(result)["message"] == "quota"
+
+
 class TestToolCount:
     """The documented tool count and MCP icons must match the registered tools."""
 
-    def test_twenty_two_tools_registered(self):
-        """Count @mcp.tool(icons=SERVER_ICONS) registrations in the server source."""
-        source = Path(server_module.__file__).read_text()
-        assert source.count("@mcp.tool(icons=SERVER_ICONS)") == 22
-        assert source.count("@mcp.tool()") == 0
+    @pytest.mark.asyncio
+    async def test_twenty_two_tools_registered(self):
+        """Twenty-two tools are registered, each with annotations."""
+        tools = await server_module.mcp.list_tools()
+        assert len(tools) == 22
+        for tool in tools:
+            assert tool.annotations is not None, tool.name
 
     @pytest.mark.asyncio
     async def test_server_and_every_tool_expose_brand_icons(self):
@@ -1403,7 +1646,7 @@ class TestToolCount:
     @patch("pixelforge_mcp.server.get_api_client")
     async def test_evaluate_image_handler_and_cost(self, mock_get_client, tmp_path):
         img = tmp_path / "check.png"
-        img.write_bytes(b"fake")
+        write_image(img)
         client = Mock()
         client.evaluate_image = AsyncMock(
             return_value=GenerationResult(

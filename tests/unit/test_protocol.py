@@ -3,6 +3,7 @@
 The checks run in memory and over a stdio subprocess.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -15,9 +16,11 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import fastmcp
 import pytest
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StdioTransport
+from mcp.server.session import ServerSession
 from mcp.types import CallToolResult, TextContent
+from PIL import Image
 
 from pixelforge_mcp import config as config_module
 from pixelforge_mcp import server as server_module
@@ -25,7 +28,50 @@ from pixelforge_mcp.config import VERSION, Config
 from pixelforge_mcp.icons import WEBSITE_URL
 from pixelforge_mcp.server import mcp
 from pixelforge_mcp.utils import history as history_module
+from pixelforge_mcp.utils import transforms as transforms_module
 from pixelforge_mcp.utils.api_client import GenerationResult
+from pixelforge_mcp.utils.validation import (
+    ADVANCED_EDIT_MODES,
+    ANALYSIS_MODELS,
+    ASPECT_RATIOS,
+    COST_OPERATIONS,
+    COST_TABLE,
+    DECISION_MODELS,
+    DEFAULT_MODEL,
+    FLIP_DIRECTIONS,
+    IMAGE_GROUNDING_MODES,
+    IMAGE_MODELS,
+    IMAGE_SIZES,
+    MAX_BATCH_PROMPTS,
+    MAX_COMPARE_IMAGES,
+    MAX_COST_ESTIMATE_IMAGES,
+    MAX_DECISION_QUESTIONS,
+    MAX_EVALUATE_IMAGES,
+    MAX_HISTORY_PAGE,
+    MAX_IMAGES_PER_CALL,
+    MAX_REFERENCE_IMAGES,
+    MAX_TEMPERATURE,
+    MAX_THINKING_BUDGET,
+    MAX_VIDEO_EXTEND_SECONDS,
+    MAX_VIDEO_REFERENCE_IMAGES,
+    MAX_VIDEO_SECONDS,
+    MIN_COMPARE_IMAGES,
+    MIN_VIDEO_SECONDS,
+    OUTPUT_FORMATS,
+    PERSON_GENERATION_OPTIONS,
+    PROMPT_STYLES,
+    QUALITY_PRESETS,
+    SAFETY_SETTINGS,
+    THINKING_LEVELS,
+    TRANSFORM_OPERATIONS,
+    UPSCALE_FACTORS,
+    VIDEO_ASPECT_RATIOS,
+    VIDEO_EDIT_TASKS,
+    VIDEO_MODELS,
+    VIDEO_RESOLUTIONS,
+    WATERMARK_POSITIONS,
+)
+from tests.unit.images import write_image
 
 CREDENTIAL_VARS = (
     "GOOGLE_API_KEY",
@@ -102,6 +148,134 @@ async def test_handshake_and_tool_list(mode: str, protocol: str) -> None:
     for tool in tools:
         assert tool.input_schema["type"] == "object", tool.name
         assert isinstance(tool.input_schema.get("properties", {}), dict), tool.name
+
+
+# (read_only, destructive, idempotent, open_world) per tool. None means the
+# hint is not set and the spec default applies. Tools whose output_filename can
+# replace an existing file stay destructive until overwriting becomes opt-in.
+LOCAL_READ = (True, None, None, False)
+REMOTE_READ = (True, None, None, True)
+BILLED_WRITE = (False, False, False, True)
+BILLED_OVERWRITE = (False, True, False, True)
+LOCAL_OVERWRITE = (False, True, False, False)
+
+EXPECTED_ANNOTATIONS: dict[str, tuple[bool | None, ...]] = {
+    "estimate_cost": LOCAL_READ,
+    "list_templates": LOCAL_READ,
+    "apply_template": LOCAL_READ,
+    "list_history": LOCAL_READ,
+    "get_generation_details": LOCAL_READ,
+    "list_available_models": LOCAL_READ,
+    "get_server_info": LOCAL_READ,
+    "analyze_image": REMOTE_READ,
+    "extract_text": REMOTE_READ,
+    "detect_objects": REMOTE_READ,
+    "compare_images": REMOTE_READ,
+    "evaluate_image": REMOTE_READ,
+    "optimize_prompt": REMOTE_READ,
+    "batch_generate": BILLED_WRITE,
+    "generate_image": BILLED_OVERWRITE,
+    "edit_image": BILLED_OVERWRITE,
+    "remove_background": BILLED_OVERWRITE,
+    "upscale_image": BILLED_OVERWRITE,
+    "advanced_edit": BILLED_OVERWRITE,
+    "generate_video": BILLED_OVERWRITE,
+    "edit_video": BILLED_OVERWRITE,
+    "transform_image": LOCAL_OVERWRITE,
+}
+
+EXPECTED_GROUPS = {
+    "generate_image": "generation",
+    "edit_image": "generation",
+    "remove_background": "generation",
+    "transform_image": "generation",
+    "upscale_image": "generation",
+    "advanced_edit": "generation",
+    "batch_generate": "generation",
+    "generate_video": "video",
+    "edit_video": "video",
+    "analyze_image": "analysis",
+    "extract_text": "analysis",
+    "detect_objects": "analysis",
+    "compare_images": "analysis",
+    "evaluate_image": "analysis",
+    "optimize_prompt": "utility",
+    "list_templates": "utility",
+    "apply_template": "utility",
+    "estimate_cost": "utility",
+    "list_available_models": "utility",
+    "get_server_info": "utility",
+    "list_history": "history",
+    "get_generation_details": "history",
+}
+
+# Tools that call Google and are billed per call.
+BILLED_TOOLS = {
+    "generate_image",
+    "edit_image",
+    "remove_background",
+    "upscale_image",
+    "advanced_edit",
+    "batch_generate",
+    "generate_video",
+    "edit_video",
+    "analyze_image",
+    "extract_text",
+    "detect_objects",
+    "compare_images",
+    "evaluate_image",
+    "optimize_prompt",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_tool_annotations_match_table(mode: str) -> None:
+    """Every tool publishes the hints from the mapping table on both eras."""
+    async with Client(mcp, mode=mode) as client:
+        tools = await client.list_tools()
+    assert set(EXPECTED_ANNOTATIONS) == {tool.name for tool in tools}
+    for tool in tools:
+        annotations = tool.annotations
+        assert annotations is not None, tool.name
+        hints = (
+            annotations.read_only_hint,
+            annotations.destructive_hint,
+            annotations.idempotent_hint,
+            annotations.open_world_hint,
+        )
+        assert hints == EXPECTED_ANNOTATIONS[tool.name], tool.name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_tool_tags_mark_billed_tools_and_group(mode: str) -> None:
+    """Tags carry "billed" exactly on Google-calling tools, plus one group tag."""
+    async with Client(mcp, mode=mode) as client:
+        tools = await client.list_tools()
+    assert set(EXPECTED_GROUPS) == {tool.name for tool in tools}
+    # Every billed tool sends data to Google, and only those do.
+    assert BILLED_TOOLS == {
+        name for name, hints in EXPECTED_ANNOTATIONS.items() if hints[3] is True
+    }
+    for tool in tools:
+        assert tool.meta is not None, tool.name
+        tags = set(tool.meta["fastmcp"]["tags"])
+        expected = {EXPECTED_GROUPS[tool.name]}
+        if tool.name in BILLED_TOOLS:
+            expected.add("billed")
+        assert tags == expected, tool.name
+
+
+@pytest.mark.asyncio
+async def test_billed_tag_can_hide_google_tools() -> None:
+    """An operator can hide every billed tool by tag."""
+    hidden = FastMCP("tag-probe")
+    hidden.mount(mcp)
+    hidden.disable(tags={"billed"})
+    async with Client(hidden) as client:
+        names = {tool.name for tool in await client.list_tools()}
+    assert names == set(EXPECTED_ANNOTATIONS) - BILLED_TOOLS
 
 
 @pytest.mark.asyncio
@@ -290,7 +464,7 @@ async def test_api_failures_are_errors(
 ) -> None:
     """A failed client result reaches the caller verbatim with isError=true."""
     image = tmp_path / "in.png"
-    image.touch()
+    write_image(image)
     video = tmp_path / "in.mp4"
     video.touch()
     for method in ("generate", "generate_video", "edit_video", "evaluate_image"):
@@ -458,3 +632,988 @@ async def test_unexpected_exception_is_masked(mode: str) -> None:
     assert result.is_error is True
     assert isinstance(result.content[0], TextContent)
     assert result.content[0].text == f"Error calling tool {name!r}"
+
+
+# ------------------------------------------------------------------
+# Advertised inputSchema: enums, bounds and descriptions
+# ------------------------------------------------------------------
+
+THINKING_TOOLS = (
+    "generate_image",
+    "edit_image",
+    "advanced_edit",
+    "analyze_image",
+    "extract_text",
+    "detect_objects",
+    "compare_images",
+    "optimize_prompt",
+)
+OUTPUT_FORMAT_TOOLS = (
+    "generate_image",
+    "edit_image",
+    "remove_background",
+    "transform_image",
+    "upscale_image",
+    "advanced_edit",
+    "batch_generate",
+)
+
+# (tool, parameter) -> allowed values from validation.py.
+EXPECTED_ENUMS: dict[tuple[str, str], list[str]] = {
+    ("generate_image", "aspect_ratio"): ASPECT_RATIOS,
+    ("batch_generate", "aspect_ratio"): ASPECT_RATIOS,
+    ("generate_image", "image_size"): IMAGE_SIZES,
+    ("generate_image", "quality"): list(QUALITY_PRESETS),
+    ("batch_generate", "quality"): list(QUALITY_PRESETS),
+    ("generate_image", "safety_setting"): SAFETY_SETTINGS,
+    ("generate_image", "person_generation"): PERSON_GENERATION_OPTIONS,
+    ("generate_image", "grounding"): IMAGE_GROUNDING_MODES,
+    ("edit_image", "grounding"): IMAGE_GROUNDING_MODES,
+    ("transform_image", "operation"): TRANSFORM_OPERATIONS,
+    ("transform_image", "direction"): FLIP_DIRECTIONS,
+    ("transform_image", "position"): WATERMARK_POSITIONS,
+    ("upscale_image", "upscale_factor"): list(UPSCALE_FACTORS),
+    ("advanced_edit", "edit_mode"): ADVANCED_EDIT_MODES,
+    ("optimize_prompt", "style"): PROMPT_STYLES,
+    ("estimate_cost", "operation"): COST_OPERATIONS,
+    ("generate_video", "aspect_ratio"): VIDEO_ASPECT_RATIOS,
+    ("edit_video", "aspect_ratio"): VIDEO_ASPECT_RATIOS,
+    ("generate_video", "resolution"): VIDEO_RESOLUTIONS,
+    ("edit_video", "resolution"): VIDEO_RESOLUTIONS,
+    ("edit_video", "task"): VIDEO_EDIT_TASKS,
+    **{(tool, "output_format"): OUTPUT_FORMATS for tool in OUTPUT_FORMAT_TOOLS},
+    **{(tool, "thinking_level"): THINKING_LEVELS for tool in THINKING_TOOLS},
+}
+
+# (tool, parameter) -> expected JSON Schema bound keywords.
+EXPECTED_BOUNDS: dict[tuple[str, str], dict[str, int | float]] = {
+    ("generate_image", "temperature"): {"minimum": 0, "maximum": MAX_TEMPERATURE},
+    ("edit_image", "temperature"): {"minimum": 0, "maximum": MAX_TEMPERATURE},
+    ("generate_image", "number_of_images"): {
+        "minimum": 1,
+        "maximum": MAX_IMAGES_PER_CALL,
+    },
+    ("generate_image", "thinking_budget"): {
+        "minimum": 0,
+        "maximum": MAX_THINKING_BUDGET,
+    },
+    ("generate_image", "reference_images"): {"maxItems": MAX_REFERENCE_IMAGES},
+    ("generate_video", "duration_seconds"): {
+        "minimum": MIN_VIDEO_SECONDS,
+        "maximum": MAX_VIDEO_SECONDS,
+    },
+    ("edit_video", "duration_seconds"): {
+        "minimum": MIN_VIDEO_SECONDS,
+        "maximum": MAX_VIDEO_EXTEND_SECONDS,
+    },
+    ("generate_video", "reference_images"): {"maxItems": MAX_VIDEO_REFERENCE_IMAGES},
+    ("edit_video", "reference_images"): {"maxItems": MAX_VIDEO_REFERENCE_IMAGES},
+    ("compare_images", "image_paths"): {
+        "minItems": MIN_COMPARE_IMAGES,
+        "maxItems": MAX_COMPARE_IMAGES,
+    },
+    ("evaluate_image", "image_paths"): {"minItems": 1, "maxItems": MAX_EVALUATE_IMAGES},
+    ("evaluate_image", "questions"): {
+        "minProperties": 1,
+        "maxProperties": MAX_DECISION_QUESTIONS,
+    },
+    ("estimate_cost", "number_of_images"): {
+        "minimum": 1,
+        "maximum": MAX_COST_ESTIMATE_IMAGES,
+    },
+    ("batch_generate", "prompts"): {"minItems": 1, "maxItems": MAX_BATCH_PROMPTS},
+    ("transform_image", "opacity"): {"minimum": 0, "maximum": 1},
+    ("transform_image", "radius"): {"minimum": 0},
+    ("transform_image", "factor"): {"minimum": 0},
+    ("list_history", "limit"): {"minimum": 1, "maximum": MAX_HISTORY_PAGE},
+    ("list_history", "offset"): {"minimum": 0},
+}
+
+MODEL_EXAMPLES: dict[str, list[str]] = {
+    "generate_image": IMAGE_MODELS,
+    "edit_image": IMAGE_MODELS,
+    "upscale_image": IMAGE_MODELS,
+    "advanced_edit": IMAGE_MODELS,
+    "batch_generate": IMAGE_MODELS,
+    "analyze_image": ANALYSIS_MODELS,
+    "extract_text": ANALYSIS_MODELS,
+    "detect_objects": ANALYSIS_MODELS,
+    "compare_images": ANALYSIS_MODELS,
+    "optimize_prompt": ANALYSIS_MODELS,
+    "evaluate_image": DECISION_MODELS,
+    "generate_video": VIDEO_MODELS,
+    "edit_video": VIDEO_MODELS,
+    "estimate_cost": list(COST_TABLE),
+}
+
+
+async def _schemas() -> dict[str, dict[str, Any]]:
+    async with Client(mcp) as client:
+        tools = await client.list_tools()
+    return {tool.name: tool.input_schema for tool in tools}
+
+
+def _branch(prop: dict[str, Any], json_type: str) -> dict[str, Any]:
+    """The schema branch of a property that has the given JSON type.
+
+    A required or defaulted parameter is the property itself; an Optional
+    one is an anyOf of that type and null.
+    """
+    if "anyOf" not in prop:
+        assert prop["type"] == json_type
+        return prop
+    branches = {b["type"]: b for b in prop["anyOf"]}
+    assert set(branches) == {json_type, "null"}
+    return branches[json_type]
+
+
+@pytest.mark.asyncio
+async def test_closed_sets_advertise_validation_lists() -> None:
+    """Each closed-set parameter carries the enum from validation.py."""
+    schemas = await _schemas()
+    for (tool, param), values in EXPECTED_ENUMS.items():
+        prop = schemas[tool]["properties"][param]
+        assert "enum" not in prop or "anyOf" not in prop, (tool, param)
+        assert _branch(prop, "string")["enum"] == list(values), (tool, param)
+        default = prop.get("default")
+        assert default is None or default in values, (tool, param)
+
+
+@pytest.mark.asyncio
+async def test_enums_appear_only_where_expected() -> None:
+    """No parameter outside the table gets an enum, so model stays free-form."""
+    schemas = await _schemas()
+    found = {
+        (tool, param)
+        for tool, schema in schemas.items()
+        for param, prop in schema.get("properties", {}).items()
+        if "enum" in json.dumps(prop)
+    }
+    assert found == set(EXPECTED_ENUMS)
+
+
+@pytest.mark.asyncio
+async def test_model_stays_free_form_with_examples() -> None:
+    """model is a plain string that lists the known IDs as examples."""
+    schemas = await _schemas()
+    with_model = {name for name, s in schemas.items() if "model" in s["properties"]}
+    assert with_model == set(MODEL_EXAMPLES)
+    for tool, models in MODEL_EXAMPLES.items():
+        branch = _branch(schemas[tool]["properties"]["model"], "string")
+        assert branch["examples"] == models, tool
+        assert "enum" not in branch, tool
+
+
+@pytest.mark.asyncio
+async def test_bounds_are_advertised() -> None:
+    """Numeric, list and object limits appear as JSON Schema keywords."""
+    schemas = await _schemas()
+    for (tool, param), bounds in EXPECTED_BOUNDS.items():
+        prop = schemas[tool]["properties"][param]
+        json_type = "array" if "Items" in "".join(bounds) else None
+        if "Properties" in "".join(bounds):
+            json_type = "object"
+        if json_type is None:
+            types = {b.get("type") for b in prop.get("anyOf", [prop])} - {"null"}
+            (json_type,) = types
+        branch = _branch(prop, json_type)
+        actual = {key: branch.get(key) for key in bounds}
+        assert actual == bounds, (tool, param)
+
+
+@pytest.mark.asyncio
+async def test_every_parameter_has_a_description() -> None:
+    """Every property of every tool explains itself."""
+    schemas = await _schemas()
+    missing = [
+        f"{tool}.{param}"
+        for tool, schema in schemas.items()
+        for param, prop in schema.get("properties", {}).items()
+        if not str(prop.get("description", "")).strip()
+    ]
+    assert missing == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "error_type"),
+    [
+        ({"limit": 1000}, "less_than_equal"),
+        ({"limit": 0}, "greater_than_equal"),
+        ({"offset": -1}, "greater_than_equal"),
+    ],
+    ids=["limit-high", "limit-low", "offset"],
+)
+async def test_history_page_bounds_are_enforced_by_the_framework(
+    arguments: dict[str, Any], error_type: str, fake_client: Mock
+) -> None:
+    """list_history has no input model, so FastMCP enforces its page bounds.
+
+    A framework rejection carries no structured payload, unlike _fail().
+    """
+    async with Client(mcp) as client:
+        result = await client.call_tool("list_history", arguments, raise_on_error=False)
+    assert result.is_error is True
+    assert result.structured_content is None
+    assert isinstance(result.content[0], TextContent)
+    assert error_type in result.content[0].text
+    assert fake_client.mock_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "arguments", "message"),
+    [
+        (
+            "generate_image",
+            {"prompt": "x", "number_of_images": MAX_IMAGES_PER_CALL + 1},
+            "number_of_images: Input should be less than or equal to",
+        ),
+        (
+            "generate_image",
+            {"prompt": "x", "reference_images": ["/a.png"] * 15},
+            f"Maximum {MAX_REFERENCE_IMAGES} reference images allowed",
+        ),
+        ("batch_generate", {"prompts": []}, "No prompts provided"),
+        (
+            "batch_generate",
+            {"prompts": ["x"] * (MAX_BATCH_PROMPTS + 1)},
+            f"Maximum {MAX_BATCH_PROMPTS} prompts per batch",
+        ),
+        (
+            "compare_images",
+            {"image_paths": ["/a.png"]},
+            f"At least {MIN_COMPARE_IMAGES} images required for comparison",
+        ),
+        (
+            "evaluate_image",
+            {"image_paths": ["/a.png"], "questions": {}},
+            "At least 1 decision question is required",
+        ),
+        (
+            "transform_image",
+            {"operation": "blur", "radius": -1},
+            "radius: Input should be greater than or equal to 0",
+        ),
+        (
+            "transform_image",
+            {"operation": "watermark", "text": "x", "opacity": 1.5},
+            "opacity: Input should be less than or equal to 1",
+        ),
+    ],
+    ids=[
+        "image-count",
+        "reference-images",
+        "empty-batch",
+        "large-batch",
+        "one-compare-image",
+        "no-questions",
+        "negative-radius",
+        "opacity",
+    ],
+)
+async def test_advertised_limits_keep_the_tool_error_payload(
+    tool: str,
+    arguments: dict[str, Any],
+    message: str,
+    fake_client: Mock,
+    tmp_path: Path,
+) -> None:
+    """Limits the tools already checked are advertised only, not enforced twice.
+
+    The tool's own check answers with the usual payload, so the message and
+    structured content are the same as before the schemas were published.
+    """
+    if tool == "transform_image":
+        image = tmp_path / "in.png"
+        write_image(image)
+        arguments = {"image_path": str(image), **arguments}
+    async with Client(mcp) as client:
+        result = await client.call_tool(tool, arguments, raise_on_error=False)
+    payload = _failed(result)
+    assert message in payload["message"]
+    assert fake_client.mock_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "field"),
+    [
+        ({"aspect_ratio": "7:3"}, "aspect_ratio"),
+        ({"output_format": "tiff"}, "output_format"),
+    ],
+    ids=["aspect-ratio", "output-format"],
+)
+async def test_batch_generate_rejects_unknown_closed_set_values(
+    arguments: dict[str, Any], field: str, fake_client: Mock
+) -> None:
+    """batch_generate checks its enums before any billed call."""
+    fake_client.generate = AsyncMock()
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "batch_generate", {"prompts": ["x"], **arguments}, raise_on_error=False
+        )
+    payload = _failed(result)
+    assert payload["message"].startswith(f"Invalid input: {field}: ")
+    fake_client.generate.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (
+            {"prompts": ["x"], "quality": "fast", "model": "gemini-3-pro-image"},
+            "Invalid input: 'quality' and 'model' are mutually exclusive. "
+            "Use one or the other.",
+        ),
+        (
+            {"prompts": ["a red bicycle", " "]},
+            "Invalid input: prompts[1]: Prompt cannot be empty",
+        ),
+    ],
+    ids=["quality-and-model", "blank-prompt"],
+)
+async def test_batch_generate_invalid_input_is_error_before_any_call(
+    arguments: dict[str, Any], message: str, fake_client: Mock
+) -> None:
+    """Invalid batches are isError results and never reach the API client."""
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "batch_generate", arguments, raise_on_error=False
+        )
+    payload = _failed(result)
+    assert payload["message"] == message
+    assert fake_client.mock_calls == []
+
+
+@pytest.mark.asyncio
+async def test_batch_generate_normalises_output_format_case(
+    output_config: Config, fake_client: Mock
+) -> None:
+    """ "PNG" still works and reaches the client and the file name as "png"."""
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        Path(kwargs["output_path"]).write_bytes(b"png")
+        return GenerationResult(success=True, output="ok")
+
+    fake_client.generate = AsyncMock(side_effect=generate)
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "batch_generate",
+            {"prompts": ["x"], "output_format": "PNG"},
+            raise_on_error=False,
+        )
+    assert result.is_error is False
+    kwargs = fake_client.generate.await_args.kwargs
+    assert kwargs["output_format"] == "png"
+    assert str(kwargs["output_path"]).endswith(".png")
+
+
+@pytest.mark.asyncio
+async def test_stray_direction_is_ignored_outside_flip(
+    output_config: Config, tmp_path: Path
+) -> None:
+    """Only flip reads direction; a blur with a stray value still runs."""
+    image = tmp_path / "in.png"
+    Image.new("RGB", (8, 8), "white").save(image)
+    async with Client(mcp) as client:
+        blur = await client.call_tool(
+            "transform_image",
+            {"image_path": str(image), "operation": "blur", "direction": "diagonal"},
+            raise_on_error=False,
+        )
+        flip = await client.call_tool(
+            "transform_image",
+            {"image_path": str(image), "operation": "flip", "direction": "diagonal"},
+            raise_on_error=False,
+        )
+    assert blur.is_error is False
+    assert "Invalid flip direction 'diagonal'" in _failed(flip)["message"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_aspect_ratio_never_reaches_the_api(
+    output_config: Config, fake_client: Mock
+) -> None:
+    """An aspect ratio outside the enum is an error, with no API call."""
+    fake_client.generate = AsyncMock()
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "generate_image",
+            {"prompt": "x", "aspect_ratio": "7:3"},
+            raise_on_error=False,
+        )
+    payload = _failed(result)
+    assert "aspect_ratio" in payload["message"]
+    fake_client.generate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_unknown_watermark_position_is_rejected(
+    output_config: Config, tmp_path: Path
+) -> None:
+    """A watermark position outside the list is now an error, not bottom-right."""
+    image = tmp_path / "in.png"
+    write_image(image)
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "transform_image",
+            {
+                "image_path": str(image),
+                "operation": "watermark",
+                "text": "x",
+                "position": "middle",
+            },
+            raise_on_error=False,
+        )
+    payload = _failed(result)
+    assert "watermark position" in payload["message"]
+
+
+@pytest.mark.asyncio
+async def test_case_variants_and_null_still_reach_the_handler(
+    output_config: Config, fake_client: Mock
+) -> None:
+    """The lenient enums keep "PNG", "BALANCED" and an explicit null working."""
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        Path(kwargs["output_path"]).write_bytes(b"png")
+        return GenerationResult(success=True, output="ok")
+
+    fake_client.generate = AsyncMock(side_effect=generate)
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "generate_image",
+            {
+                "prompt": "x",
+                "output_format": "PNG",
+                "quality": "BALANCED",
+                "image_size": None,
+                "thinking_level": None,
+            },
+            raise_on_error=False,
+        )
+    assert result.is_error is False
+    fake_client.generate.assert_awaited_once()
+    kwargs = fake_client.generate.await_args.kwargs
+    assert kwargs["output_format"] == "png"
+    assert kwargs["model"] == QUALITY_PRESETS["balanced"]["model"]
+
+
+# ------------------------------------------------------------------
+# Progress notifications
+# ------------------------------------------------------------------
+
+ProgressEvent = tuple[float, float | None, str | None]
+
+
+class _ProgressLog:
+    """Progress handler that records every notification."""
+
+    def __init__(self) -> None:
+        self.events: list[ProgressEvent] = []
+
+    async def __call__(
+        self, progress: float, total: float | None, message: str | None
+    ) -> None:
+        self.events.append((progress, total, message))
+
+    @property
+    def values(self) -> list[float]:
+        return [event[0] for event in self.events]
+
+
+def _png(path: Path) -> Path:
+    Image.new("RGB", (64, 64), "red").save(path)
+    return path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_batch_reports_one_step_per_image(
+    mode: str, output_config: Config, fake_client: Mock
+) -> None:
+    """Every finished image is a step, failed ones included, up to the total."""
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        await asyncio.sleep(0.01)
+        if kwargs["prompt"] == "b":
+            raise RuntimeError("quota")
+        return GenerationResult(success=True, output="ok")
+
+    fake_client.generate = AsyncMock(side_effect=generate)
+    log = _ProgressLog()
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "batch_generate",
+            {"prompts": ["a", "b", "c"]},
+            progress_handler=log,
+            raise_on_error=False,
+        )
+    assert result.is_error is False
+    assert log.values == [1, 2, 3]
+    assert {event[1] for event in log.events} == {3}
+    assert log.events[-1][2] == "3/3 images generated"
+
+
+@pytest.mark.asyncio
+async def test_generate_image_reports_progress(
+    output_config: Config, fake_client: Mock
+) -> None:
+    """Several images report one step each; one image reports start and end."""
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        Path(kwargs["output_path"]).write_bytes(b"png")
+        return GenerationResult(success=True, output="ok")
+
+    fake_client.generate = AsyncMock(side_effect=generate)
+    fake_client.model_name = "configured-default-model"
+    several = _ProgressLog()
+    single = _ProgressLog()
+    default = _ProgressLog()
+    async with Client(mcp) as client:
+        await client.call_tool(
+            "generate_image",
+            {"prompt": "a red bicycle", "number_of_images": 3},
+            progress_handler=several,
+        )
+        await client.call_tool(
+            "generate_image",
+            {"prompt": "a red bicycle", "model": "gemini-3-pro-image"},
+            progress_handler=single,
+        )
+        await client.call_tool(
+            "generate_image", {"prompt": "a red bicycle"}, progress_handler=default
+        )
+    assert several.values == [1, 2, 3]
+    assert {event[1] for event in several.events} == {3}
+    assert single.events == [
+        (0, 1, "Rendering with gemini-3-pro-image"),
+        (1, 1, "1/1 images generated"),
+    ]
+    assert default.events[0] == (0, 1, "Rendering with configured-default-model")
+
+
+@pytest.mark.asyncio
+async def test_single_renders_report_start_and_end(
+    output_config: Config, fake_client: Mock, tmp_path: Path
+) -> None:
+    """edit_image, remove_background, upscale_image and advanced_edit: 0/1, 1/1.
+
+    Without a model argument the start step names the model that will run.
+    """
+    image = _png(tmp_path / "in.png")
+    fake_client.model_name = "configured-default-model"
+    for method in ("edit", "remove_background", "upscale", "advanced_edit"):
+        setattr(fake_client, method, AsyncMock(return_value=_quota_failure()))
+    start = {
+        "edit_image": "Rendering with configured-default-model",
+        "remove_background": "Removing background",
+        "upscale_image": f"Rendering with {DEFAULT_MODEL}",
+        "advanced_edit": f"Rendering with {DEFAULT_MODEL}",
+    }
+
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("edit_image", {"input_image_path": str(image), "prompt": "make it blue"}),
+        ("remove_background", {"image_path": str(image)}),
+        ("upscale_image", {"image_path": str(image)}),
+        (
+            "advanced_edit",
+            {
+                "image_path": str(image),
+                "prompt": "watercolor",
+                "edit_mode": "style_transfer",
+            },
+        ),
+    ]
+    async with Client(mcp) as client:
+        for name, args in calls:
+            log = _ProgressLog()
+            await client.call_tool(
+                name, args, progress_handler=log, raise_on_error=False
+            )
+            assert log.events == [(0, 1, start[name]), (1, 1, "Finished")], name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["generate_video", "edit_video"])
+async def test_video_heartbeat_increases_and_stops(
+    tool: str,
+    output_config: Config,
+    fake_client: Mock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Video calls send growing elapsed seconds and nothing after the result."""
+    monkeypatch.setattr(server_module, "PROGRESS_HEARTBEAT_SEC", 0.02)
+
+    async def render(**kwargs: Any) -> GenerationResult:
+        await asyncio.sleep(0.15)
+        return _quota_failure()
+
+    fake_client.generate_video = AsyncMock(side_effect=render)
+    fake_client.edit_video = AsyncMock(side_effect=render)
+    video = tmp_path / "in.mp4"
+    video.touch()
+    args: dict[str, Any] = {"prompt": "a red bicycle"}
+    if tool == "edit_video":
+        args["video_path"] = str(video)
+
+    log = _ProgressLog()
+    async with Client(mcp) as client:
+        await client.call_tool(tool, args, progress_handler=log, raise_on_error=False)
+        received = len(log.events)
+        await asyncio.sleep(0.1)
+    assert received >= 3
+    assert len(log.events) == received
+    assert all(b > a for a, b in zip(log.values, log.values[1:]))
+    assert all(event[1] is None for event in log.events)
+    assert all(
+        event[2] and event[2].startswith("Rendering video") for event in log.events
+    )
+
+
+@pytest.mark.asyncio
+async def test_no_progress_without_a_progress_token(
+    output_config: Config, fake_client: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request without a progressToken gets no progress notifications."""
+    sent = AsyncMock()
+    monkeypatch.setattr(ServerSession, "send_progress_notification", sent)
+    fake_client.generate = AsyncMock(return_value=_quota_failure())
+    async with Client(mcp) as client:
+        # The low-level session sends no progressToken without a callback.
+        await client.session.call_tool("batch_generate", {"prompts": ["a", "b"]})
+        sent.assert_not_awaited()
+        await client.call_tool(
+            "batch_generate",
+            {"prompts": ["a", "b"]},
+            progress_handler=_ProgressLog(),
+            raise_on_error=False,
+        )
+    assert sent.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_progress_failure_does_not_fail_the_tool(
+    output_config: Config, fake_client: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A notification that cannot be sent is logged; the tool still returns."""
+    monkeypatch.setattr(
+        ServerSession,
+        "send_progress_notification",
+        AsyncMock(side_effect=RuntimeError("stream closed")),
+    )
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        Path(kwargs["output_path"]).write_bytes(b"png")
+        return GenerationResult(success=True, output="ok")
+
+    fake_client.generate = AsyncMock(side_effect=generate)
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "generate_image", {"prompt": "x"}, progress_handler=_ProgressLog()
+        )
+    assert result.structured_content is not None
+    assert result.structured_content["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_client_timeout_cancels_every_batch_task(
+    output_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancelled batch cancels its API calls and logs nothing to history."""
+    cancelled = 0
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        nonlocal cancelled
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled += 1
+            raise
+        return GenerationResult(success=True, output="ok")
+
+    api = Mock()
+    api.generate = AsyncMock(side_effect=generate)
+    history = Mock()
+    monkeypatch.setattr(server_module, "get_api_client", lambda: api)
+    monkeypatch.setattr(history_module, "get_history", lambda: history)
+
+    log = _ProgressLog()
+    async with Client(mcp) as client:
+        with pytest.raises(Exception, match="timed out"):
+            await client.call_tool(
+                "batch_generate",
+                {"prompts": ["a", "b", "c"]},
+                timeout=0.3,
+                progress_handler=log,
+            )
+        for _ in range(100):
+            if cancelled == 3:
+                break
+            await asyncio.sleep(0.02)
+    assert cancelled == 3
+    assert log.events == []
+    history.log.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_batch_keeps_history_of_finished_images(
+    output_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Images that finished before the cancellation stay in history."""
+    cancelled = 0
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        nonlocal cancelled
+        if kwargs["prompt"] == "a":
+            Path(kwargs["output_path"]).write_bytes(b"png")
+            return GenerationResult(success=True, output="ok")
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled += 1
+            raise
+        return GenerationResult(success=True, output="ok")
+
+    api = Mock()
+    api.generate = AsyncMock(side_effect=generate)
+    history = Mock()
+    monkeypatch.setattr(server_module, "get_api_client", lambda: api)
+    monkeypatch.setattr(history_module, "get_history", lambda: history)
+
+    async with Client(mcp) as client:
+        with pytest.raises(Exception, match="timed out"):
+            await client.call_tool(
+                "batch_generate", {"prompts": ["a", "b", "c"]}, timeout=0.3
+            )
+        for _ in range(100):
+            if cancelled == 2:
+                break
+            await asyncio.sleep(0.02)
+    assert cancelled == 2
+    assert history.log.call_count == 1
+
+
+# ------------------------------------------------------------------
+# Output files: an existing file is replaced only with overwrite=true
+# ------------------------------------------------------------------
+
+OUTPUT_TOOLS: dict[str, tuple[str | None, str]] = {
+    # tool: (client method that bills, output extension)
+    "generate_image": ("generate", ".png"),
+    "edit_image": ("edit", ".png"),
+    "remove_background": ("remove_background", ".png"),
+    "transform_image": (None, ".png"),
+    "upscale_image": ("upscale", ".png"),
+    "advanced_edit": ("advanced_edit", ".png"),
+    "generate_video": ("generate_video", ".mp4"),
+    "edit_video": ("edit_video", ".mp4"),
+}
+
+
+def _output_tool_args(tool: str, inputs: Path) -> dict[str, Any]:
+    """Minimal valid arguments for each tool that writes output_filename."""
+    image = inputs / "in.png"
+    if not image.exists():
+        write_image(image)
+    video = inputs / "in.mp4"
+    video.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    return {
+        "generate_image": {"prompt": "a red bicycle"},
+        "edit_image": {"prompt": "make it blue", "input_image_path": str(image)},
+        "remove_background": {"image_path": str(image)},
+        "transform_image": {"image_path": str(image), "operation": "grayscale"},
+        "upscale_image": {"image_path": str(image)},
+        "advanced_edit": {
+            "image_path": str(image),
+            "prompt": "watercolor",
+            "edit_mode": "style_transfer",
+        },
+        "generate_video": {"prompt": "a red bicycle"},
+        "edit_video": {"video_path": str(video), "prompt": "make it blue"},
+    }[tool]
+
+
+@pytest.fixture
+def input_dir(tmp_path: Path) -> Path:
+    """Inputs live outside the output directory."""
+    path = tmp_path / "inputs"
+    path.mkdir()
+    return path
+
+
+@pytest.mark.asyncio
+async def test_output_tools_advertise_overwrite_default_false() -> None:
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+    for name in OUTPUT_TOOLS:
+        prop = tools[name].input_schema["properties"]["overwrite"]
+        assert prop["type"] == "boolean", name
+        assert prop["default"] is False, name
+        assert "overwrite" not in tools[name].input_schema.get("required", []), name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", sorted(OUTPUT_TOOLS))
+async def test_existing_output_is_kept_without_overwrite(
+    tool: str,
+    output_config: Config,
+    fake_client: Mock,
+    tmp_path: Path,
+    input_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A taken output_filename fails before any billed call or image work."""
+    method, ext = OUTPUT_TOOLS[tool]
+    existing = tmp_path / f"taken{ext}"
+    existing.write_bytes(b"original")
+    billed = AsyncMock(side_effect=AssertionError("billed call made"))
+    if method:
+        setattr(fake_client, method, billed)
+    grayscale = Mock(side_effect=AssertionError("image work ran"))
+    monkeypatch.setattr(transforms_module, "grayscale", grayscale)
+
+    args = {**_output_tool_args(tool, input_dir), "output_filename": existing.name}
+    async with Client(mcp) as client:
+        result = await client.call_tool(tool, args, raise_on_error=False)
+
+    payload = _failed(result)
+    assert payload["message"] == (
+        f"{existing.name} already exists in {tmp_path.resolve()}. "
+        "Pass overwrite=true to replace it, or choose another output_filename."
+    )
+    assert existing.read_bytes() == b"original"
+    billed.assert_not_awaited()
+    grayscale.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", sorted(OUTPUT_TOOLS))
+async def test_overwrite_true_replaces_the_file(
+    tool: str,
+    output_config: Config,
+    fake_client: Mock,
+    tmp_path: Path,
+    input_dir: Path,
+) -> None:
+    method, ext = OUTPUT_TOOLS[tool]
+    existing = tmp_path / f"taken{ext}"
+    existing.write_bytes(b"original")
+
+    async def render(**kwargs: Any) -> GenerationResult:
+        out = Path(kwargs["output_path"])
+        if ext == ".png":
+            write_image(out)
+            return GenerationResult(success=True, output="ok", data={})
+        out.write_bytes(b"new video")
+        return GenerationResult(
+            success=True, output="ok", data={"video_path": str(out)}
+        )
+
+    if method:
+        setattr(fake_client, method, AsyncMock(side_effect=render))
+
+    args = {
+        **_output_tool_args(tool, input_dir),
+        "output_filename": existing.name,
+        "overwrite": True,
+    }
+    async with Client(mcp) as client:
+        result = await client.call_tool(tool, args, raise_on_error=False)
+
+    assert result.is_error is False, result.structured_content
+    assert existing.read_bytes() != b"original"
+
+
+@pytest.mark.asyncio
+async def test_generate_image_checks_every_numbered_name_first(
+    output_config: Config, fake_client: Mock, tmp_path: Path
+) -> None:
+    """One taken name among n outputs fails the call with no API request."""
+    (tmp_path / "pair_2.png").write_bytes(b"original")
+    fake_client.generate = AsyncMock(side_effect=AssertionError("billed call made"))
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "generate_image",
+            {
+                "prompt": "a red bicycle",
+                "output_filename": "pair.png",
+                "number_of_images": 2,
+            },
+            raise_on_error=False,
+        )
+    payload = _failed(result)
+    assert payload["message"].startswith("pair_2.png already exists")
+    fake_client.generate.assert_not_awaited()
+    assert not (tmp_path / "pair_1.png").exists()
+    assert (tmp_path / "pair_2.png").read_bytes() == b"original"
+
+
+@pytest.mark.asyncio
+async def test_symlink_in_output_dir_cannot_redirect_a_write(
+    output_config: Config, fake_client: Mock, tmp_path: Path
+) -> None:
+    """A link inside the output directory that points elsewhere is refused."""
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.png"
+    outside.write_bytes(b"original")
+    try:
+        (tmp_path / "link.png").symlink_to(outside)
+        fake_client.generate = AsyncMock(side_effect=AssertionError("billed"))
+        async with Client(mcp) as client:
+            result = await client.call_tool(
+                "generate_image",
+                {
+                    "prompt": "a red bicycle",
+                    "output_filename": "link.png",
+                    "overwrite": True,
+                },
+                raise_on_error=False,
+            )
+        payload = _failed(result)
+        assert "resolves outside the output directory" in payload["message"]
+        assert outside.read_bytes() == b"original"
+        fake_client.generate.assert_not_awaited()
+    finally:
+        outside.unlink()
+
+
+@pytest.mark.asyncio
+async def test_input_outside_allowlist_is_error(
+    output_config: Config, fake_client: Mock, tmp_path: Path
+) -> None:
+    """With PIXELFORGE_ALLOWED_INPUT_DIRS set, other inputs are refused."""
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    output_config.storage.output_dir = (tmp_path / "out").resolve()
+    output_config.storage.allowed_input_dirs = [allowed.resolve()]
+    outside = write_image(tmp_path / "outside.png")
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "analyze_image", {"image_path": str(outside)}, raise_on_error=False
+        )
+    payload = _failed(result)
+    assert "outside PIXELFORGE_ALLOWED_INPUT_DIRS" in payload["message"]
+
+
+@pytest.mark.asyncio
+async def test_output_dir_is_readable_with_allowlist(
+    output_config: Config, fake_client: Mock, tmp_path: Path
+) -> None:
+    """A result in the output directory can be the next call's input."""
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    out = (tmp_path / "out").resolve()
+    out.mkdir()
+    output_config.storage.output_dir = out
+    output_config.storage.allowed_input_dirs = [allowed.resolve()]
+    generated = write_image(out / "gen.png", size=16)
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "transform_image",
+            {"image_path": str(generated), "operation": "grayscale"},
+            raise_on_error=False,
+        )
+    assert not result.is_error, result.structured_content
