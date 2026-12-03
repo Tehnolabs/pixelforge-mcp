@@ -606,7 +606,6 @@ def fake_client(monkeypatch: pytest.MonkeyPatch) -> Mock:
     """API client stand-in returned by get_api_client; no network calls."""
     client = Mock()
     monkeypatch.setattr(server_module, "get_api_client", lambda: client)
-    monkeypatch.setattr(history_module, "get_history", lambda: Mock())
     return client
 
 
@@ -1537,6 +1536,7 @@ async def test_client_timeout_cancels_every_batch_task(
     api = Mock()
     api.generate = AsyncMock(side_effect=generate)
     history = Mock()
+    history.log.return_value = "entry"
     monkeypatch.setattr(server_module, "get_api_client", lambda: api)
     monkeypatch.setattr(history_module, "get_history", lambda: history)
 
@@ -1580,6 +1580,7 @@ async def test_cancelled_batch_keeps_history_of_finished_images(
     api = Mock()
     api.generate = AsyncMock(side_effect=generate)
     history = Mock()
+    history.log.return_value = "entry"
     monkeypatch.setattr(server_module, "get_api_client", lambda: api)
     monkeypatch.setattr(history_module, "get_history", lambda: history)
 
@@ -1872,6 +1873,35 @@ async def test_tool_timeout_is_a_readable_error(
 
 
 @pytest.mark.asyncio
+async def test_tool_timeout_is_logged_to_history(
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file tool that times out is a failed history entry with an ID."""
+
+    async def stalled(**kwargs: Any) -> GenerationResult:
+        await asyncio.sleep(30)
+        raise AssertionError("not cancelled")
+
+    fake_client.generate = stalled
+    history = GenerationHistory(output_config.storage.output_dir)
+    monkeypatch.setattr(history_module, "get_history", lambda: history)
+    tool = await mcp.get_tool("generate_image")
+    assert tool is not None
+    monkeypatch.setattr(tool, "timeout", 0.2)
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "generate_image", {"prompt": "a cat"}, raise_on_error=False
+        )
+    payload = _failed(result)
+    (entry,) = history.list_entries()
+    assert entry["id"] == payload["generation_id"]
+    assert entry["success"] is False
+    assert "timed out" in entry["error"]
+
+
+@pytest.mark.asyncio
 async def test_other_tool_crashes_stay_masked_with_timeout_middleware() -> None:
     """The timeout middleware rewrites only timeouts, not other failures."""
     name = "raise_mcp_error_for_masking_test"
@@ -1993,7 +2023,6 @@ async def test_transform_runs_in_a_worker_thread(
         return original(img)
 
     monkeypatch.setattr(transforms_module, "grayscale", spy)
-    monkeypatch.setattr(history_module, "get_history", lambda: Mock())
 
     async with Client(mcp) as client:
         result = await client.call_tool(
@@ -2321,9 +2350,12 @@ async def test_generate_image_links_each_saved_image(
     assert without_paths == [
         {k: v for k, v in image.items() if k != "path"} for image in plain["images"]
     ]
-    assert {k: v for k, v in payload.items() if k != "images"} == {
-        k: v for k, v in plain.items() if k != "images"
+    # Only the paths and the per-call generation_id differ between the calls.
+    varying = ("images", "generation_id")
+    assert {k: v for k, v in payload.items() if k not in varying} == {
+        k: v for k, v in plain.items() if k not in varying
     }
+    assert payload["generation_id"] != plain["generation_id"]
 
 
 @pytest.mark.asyncio

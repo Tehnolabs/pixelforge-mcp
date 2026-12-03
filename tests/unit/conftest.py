@@ -1,6 +1,7 @@
 """Shared fixtures for the unit tests."""
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -13,6 +14,8 @@ from pixelforge_mcp.config import (
     OUTPUT_DIR_ENV,
     RESOURCE_LINKS_ENV,
 )
+from pixelforge_mcp.utils import history as history_module
+from pixelforge_mcp.utils.history import GenerationHistory
 
 
 @pytest.fixture(autouse=True)
@@ -35,3 +38,16 @@ def _fresh_billed_call_budget() -> Iterator[None]:
     server_module.BILLED_CALL_GUARD.limiter.reset()
     yield
     server_module.BILLED_CALL_GUARD.limiter.reset()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_history(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> GenerationHistory:
+    """Log every tool call of a test to its own history file, never to the
+    working directory. Tests that need another history patch get_history
+    again."""
+    history_module.reset_history()
+    history = GenerationHistory(Path(tmp_path_factory.mktemp("history")))
+    monkeypatch.setattr(history_module, "get_history", lambda: history)
+    return history

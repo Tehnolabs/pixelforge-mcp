@@ -58,6 +58,19 @@ class ToolResultBase(_Strict):
     )
 
 
+class LoggedToolResult(ToolResultBase):
+    """Result of a tool that writes files: every call is logged to history."""
+
+    generation_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "ID of this call's history entry, on success and on failure; "
+            "pass it to get_generation_details. batch_generate sets it only "
+            "when no prompt ran and gives each results[] item its own"
+        ),
+    )
+
+
 # ------------------------------------------------------------------
 # Image tools
 # ------------------------------------------------------------------
@@ -73,7 +86,7 @@ class SavedImage(_Strict):
     )
 
 
-class ImageToolResult(ToolResultBase):
+class ImageToolResult(LoggedToolResult):
     """Result of an image tool: the saved images and the settings used."""
 
     images: List[SavedImage] = Field(
@@ -141,9 +154,12 @@ class BatchItem(_Strict):
         default=None, description="Absolute path of the saved image"
     )
     error: Optional[str] = Field(default=None, description="Why this image failed")
+    generation_id: Optional[str] = Field(
+        default=None, description="ID of this prompt's history entry"
+    )
 
 
-class BatchResult(ToolResultBase):
+class BatchResult(LoggedToolResult):
     """Result of batch_generate."""
 
     results: List[BatchItem] = Field(
@@ -159,7 +175,7 @@ class BatchResult(ToolResultBase):
 # ------------------------------------------------------------------
 
 
-class VideoToolResult(ToolResultBase):
+class VideoToolResult(LoggedToolResult):
     """Result of generate_video and edit_video."""
 
     model: Optional[str] = Field(default=None, description="Video model used")
