@@ -220,13 +220,14 @@ Verify by asking your client for `get_server_info`: `backend.name` should be `ve
 
 ### File access
 
-Generated files go to one output directory, and `get_server_info` reports it as an absolute path under `storage.output_directory`. Three optional variables control file access from the server side:
+Generated files go to one output directory, and `get_server_info` reports it as an absolute path under `storage.output_directory`. Four optional variables control file access from the server side:
 
 | Variable | Default | Effect |
 |----------|---------|--------|
 | `PIXELFORGE_OUTPUT_DIR` | `generated_images` under the server's working directory | Where every tool writes |
 | `PIXELFORGE_ALLOWED_INPUT_DIRS` | Off | Folders input images and videos must come from (`:`-separated, `;` on Windows); the output directory is always readable |
 | `PIXELFORGE_CONFIG` | `config/config.yaml` | YAML configuration file (standalone installs) |
+| `PIXELFORGE_RESOURCE_LINKS` | Off | `1` adds a `resource_link` (`file://` URI, name, MIME type, size) for each saved image or video after the JSON text of a tool result. Host support varies, so it is off by default |
 
 A tool given an `output_filename` that already exists fails before calling Google unless you pass `overwrite=true`. Input images must be real PNG, JPEG or WEBP files up to 70 MB; videos up to 70 MB, since a video is sent base64-encoded inside Google's 100 MB request limit. Details: [File access](docs/configuration.md#file-access).
 
