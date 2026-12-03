@@ -17,7 +17,8 @@
         "PIXELFORGE_OUTPUT_DIR",
         "PIXELFORGE_ALLOWED_INPUT_DIRS"
       ],
-      "startup_timeout_sec": 90
+      "startup_timeout_sec": 90,
+      "tool_timeout_sec": 960
     }
   }
 }
