@@ -291,9 +291,18 @@ async def test_output_schemas_match_fixture() -> None:
 
 @pytest.mark.asyncio
 async def test_failure_payload_also_conforms() -> None:
-    """{success: false, message} is valid for every tool's schema."""
+    """{success: false, message} and a billed-call refusal fit every schema."""
     for name, schema in (await _tool_schemas()).items():
         jsonschema.validate({"success": False, "message": "quota"}, schema)
+        for retry_after in (23, None):
+            jsonschema.validate(
+                {
+                    "success": False,
+                    "message": "limit reached",
+                    "retry_after_seconds": retry_after,
+                },
+                schema,
+            )
 
 
 # ------------------------------------------------------------------
