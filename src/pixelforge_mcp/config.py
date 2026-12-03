@@ -161,6 +161,16 @@ OUTPUT_DIR_ENV = "PIXELFORGE_OUTPUT_DIR"
 ALLOWED_INPUT_DIRS_ENV = "PIXELFORGE_ALLOWED_INPUT_DIRS"
 DEFAULT_CONFIG_PATH = Path("config/config.yaml")
 
+# Opt-in resource_link content blocks for the files a tool saved. Off by
+# default: hosts differ in how they open file:// links, and the server has no
+# resources a client could read the link through.
+RESOURCE_LINKS_ENV = "PIXELFORGE_RESOURCE_LINKS"
+
+
+def resource_links_enabled() -> bool:
+    """True when PIXELFORGE_RESOURCE_LINKS is 1, true, yes or on."""
+    return env_flag(RESOURCE_LINKS_ENV)
+
 
 def default_config_path() -> Path:
     """The config file: PIXELFORGE_CONFIG, else config/config.yaml."""

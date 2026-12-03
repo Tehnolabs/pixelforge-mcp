@@ -94,14 +94,12 @@ class TestGenerationResult:
             success=True,
             output="Image generated successfully",
             error=None,
-            images=[Mock(spec=Image.Image)],
             image_paths=["/test.png"],
             data={"model": "gemini-2.5-flash-image"},
         )
         assert result.success is True
         assert result.output == "Image generated successfully"
         assert result.error is None
-        assert len(result.images) == 1
         assert result.image_paths == ["/test.png"]
 
     def test_create_failed_result(self):
@@ -109,7 +107,6 @@ class TestGenerationResult:
         result = GenerationResult(success=False, output="", error="API key invalid")
         assert result.success is False
         assert result.error == "API key invalid"
-        assert result.images is None
         assert result.image_paths is None
 
 
@@ -167,7 +164,6 @@ class TestImagenAPIClient:
         )
 
         assert result.success is True
-        assert len(result.images) == 1
         assert result.image_paths == [str(output_path)]
         assert result.data["model"] == "gemini-2.5-flash-image"
         assert result.data["aspect_ratio"] == "16:9"
@@ -237,8 +233,6 @@ class TestImagenAPIClient:
         )
 
         assert result.success is True
-        assert result.images is not None
-        assert len(result.images) == 1
         assert result.image_paths == [str(output_path)]
         assert output_path.exists()
 
@@ -643,8 +637,8 @@ class TestSaveImage:
         ImagenAPIClient._save_image(img, output_path, "png")
 
         assert output_path.exists()
-        saved = Image.open(str(output_path))
-        assert saved.format == "PNG"
+        with Image.open(str(output_path)) as saved:
+            assert saved.format == "PNG"
 
     def test_save_jpeg(self, tmp_path):
         """Test saving image as JPEG."""
@@ -654,8 +648,8 @@ class TestSaveImage:
         ImagenAPIClient._save_image(img, output_path, "jpeg")
 
         assert output_path.exists()
-        saved = Image.open(str(output_path))
-        assert saved.format == "JPEG"
+        with Image.open(str(output_path)) as saved:
+            assert saved.format == "JPEG"
 
     def test_save_webp(self, tmp_path):
         """Test saving image as WebP."""
@@ -665,8 +659,8 @@ class TestSaveImage:
         ImagenAPIClient._save_image(img, output_path, "webp")
 
         assert output_path.exists()
-        saved = Image.open(str(output_path))
-        assert saved.format == "WEBP"
+        with Image.open(str(output_path)) as saved:
+            assert saved.format == "WEBP"
 
     def test_save_jpeg_converts_rgba_with_white_bg(self, tmp_path):
         """Test JPEG saving composites RGBA onto white background."""
@@ -676,10 +670,10 @@ class TestSaveImage:
         ImagenAPIClient._save_image(img, output_path, "jpeg")
 
         assert output_path.exists()
-        saved = Image.open(str(output_path))
-        assert saved.mode == "RGB"
-        # Fully transparent red should become white (not black)
-        pixel = saved.getpixel((50, 50))
+        with Image.open(str(output_path)) as saved:
+            assert saved.mode == "RGB"
+            # Fully transparent red should become white (not black)
+            pixel = saved.getpixel((50, 50))
         assert pixel == (255, 255, 255)
 
     def test_save_creates_parent_dirs(self, tmp_path):
@@ -1167,7 +1161,6 @@ class TestRemoveBackground:
 
         assert result.success is True
         assert "Background removed" in result.output
-        assert result.images is not None
         assert result.image_paths == [str(output_path)]
         assert result.data["image_path"] == str(output_path)
         assert output_path.exists()
@@ -3410,3 +3403,88 @@ class TestTimeouts:
         assert "timed out" in result.error and "billed" in result.error
         kwargs = video_sdk.aio.interactions.create.call_args.kwargs
         assert kwargs["timeout"] == client.video_http_timeout_sec
+
+
+def _sdk_client() -> Mock:
+    """A stand-in genai.Client whose async and sync closes can be checked."""
+    sdk = Mock()
+    sdk.aio.aclose = AsyncMock()
+    sdk.close = Mock()
+    return sdk
+
+
+class TestAclose:
+    """ImagenAPIClient.aclose closes every google-genai client it created."""
+
+    @pytest.mark.asyncio
+    async def test_closes_async_and_sync_client_once(self):
+        client = ImagenAPIClient(api_key="test-key")
+        sdk = _sdk_client()
+        client._genai_client = sdk
+
+        await client.aclose()
+        await client.aclose()
+
+        sdk.aio.aclose.assert_awaited_once()
+        sdk.close.assert_called_once()
+        assert client._genai_client is None
+
+    @pytest.mark.asyncio
+    async def test_closes_video_client_too(self):
+        client = ImagenAPIClient(api_key="test-key")
+        sdk, video_sdk = _sdk_client(), _sdk_client()
+        client._genai_client = sdk
+        client._video_client = video_sdk
+
+        await client.aclose()
+
+        for each in (sdk, video_sdk):
+            each.aio.aclose.assert_awaited_once()
+            each.close.assert_called_once()
+        assert client._genai_client is None
+        assert client._video_client is None
+
+    @pytest.mark.asyncio
+    async def test_no_client_created_needs_no_credentials(self, monkeypatch):
+        for name in (
+            "GOOGLE_API_KEY",
+            "GOOGLE_GENERATIVE_AI_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_CLOUD_PROJECT",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        client = ImagenAPIClient()
+
+        with patch.object(
+            client, "_build_genai_client", side_effect=AssertionError("built")
+        ):
+            await client.aclose()
+
+        assert client._genai_client is None
+        assert client._video_client is None
+
+    @pytest.mark.asyncio
+    async def test_failed_close_still_closes_the_rest(self):
+        client = ImagenAPIClient(api_key="test-key")
+        sdk, video_sdk = _sdk_client(), _sdk_client()
+        sdk.aio.aclose = AsyncMock(side_effect=RuntimeError("pool gone"))
+        client._genai_client = sdk
+        client._video_client = video_sdk
+
+        await client.aclose()
+
+        sdk.close.assert_called_once()
+        video_sdk.aio.aclose.assert_awaited_once()
+        video_sdk.close.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_closes_a_real_unused_sdk_client(self):
+        client = ImagenAPIClient(api_key="test-key", backend=BACKEND_GEMINI_API)
+        sdk = client._get_genai_client()
+
+        await client.aclose()
+        await client.aclose()
+
+        assert client._genai_client is None
+        assert client._get_genai_client() is not sdk
+        await client.aclose()

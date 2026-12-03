@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import logging
+import sys
 from collections.abc import AsyncIterator, Awaitable
 from datetime import datetime
 from pathlib import Path
@@ -12,14 +13,21 @@ import mcp.types as mt
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_context
+from fastmcp.server.lifespan import lifespan
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 from mcp.shared.exceptions import MCPError
-from mcp.types import ToolAnnotations
+from mcp.types import ResourceLink, ToolAnnotations
 from pydantic import ValidationError
 
-from .catalog import TOOL_CATALOG, history_tools, tool_tags, tools_by_group
-from .config import VERSION, LimitsConfig, get_config
+from .catalog import (
+    TOOL_CATALOG,
+    file_tools,
+    history_tools,
+    tool_tags,
+    tools_by_group,
+)
+from .config import VERSION, LimitsConfig, get_config, resource_links_enabled
 from .guard import (
     BILLED_TOOLS,
     SLOT_WAIT_SEC,
@@ -28,7 +36,7 @@ from .guard import (
     Refusal,
     billed_units,
 )
-from .icons import SERVER_ICONS, WEBSITE_URL
+from .icons import SERVER_ICONS, TOOL_ICONS, WEBSITE_URL
 from .instructions import SERVER_INSTRUCTIONS
 from .results import (
     AnalyzeImageResult,
@@ -64,6 +72,7 @@ from .utils.validation import (
     DEFAULT_MODEL,
     FORMAT_EXTENSIONS,
     QUALITY_PRESETS,
+    VIDEO_MIME_TYPES,
     AdvancedEditInput,
     AdvancedEditModeParam,
     AnalysisModelParam,
@@ -125,11 +134,14 @@ from .utils.validation import (
     WatermarkPositionParam,
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
+# Logging is configured in main(), never at import, so code that imports or
+# embeds the server keeps its own logging setup. Logs go to stderr: on the
+# stdio transport, stdout carries JSON-RPC only.
+LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+# HTTP client loggers that write every request URL at INFO (on Vertex AI the
+# URL names the project and location). Kept at WARNING unless the server runs
+# at DEBUG.
+HTTP_LOGGERS = ("httpx", "httpx2")
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
@@ -157,6 +169,29 @@ def tool_timeout(name: str) -> Optional[float]:
     return TIMEOUTS.api_tool_timeout_sec
 
 
+# How long a client on the 2026-07-28 protocol may reuse a cacheable result
+# (SEP-2549). The tool list and instructions are fixed at import, so a new tool
+# set only arrives with a new process. FastMCP applies the hint to every
+# cacheable method, resources/read included: if resources are ever added,
+# return per-read hints from them or lower this value.
+CACHE_TTL_SEC = 3600
+
+
+@lifespan
+async def app_lifespan(server: FastMCP[Any]) -> AsyncIterator[dict[str, Any]]:
+    """Close the cached API client when the last session ends.
+
+    The client stays lazy: it is built on the first tool call that needs it,
+    never here, so startup and get_server_info need no credentials. FastMCP
+    runs this teardown each time its session count drops to zero, so a later
+    session in the same process builds a fresh client.
+    """
+    try:
+        yield {}
+    finally:
+        await reset_api_client()
+
+
 # Initialize FastMCP server
 mcp = FastMCP(
     "pixelforge-mcp",
@@ -164,10 +199,143 @@ mcp = FastMCP(
     instructions=SERVER_INSTRUCTIONS,
     website_url=WEBSITE_URL,
     icons=SERVER_ICONS,
+    cache_ttl=CACHE_TTL_SEC,
+    cache_scope="private",
     # Every tool reports its own failures through _fail(); anything that
     # still escapes a handler is a bug, and its text stays in the logs.
     mask_error_details=True,
+    lifespan=app_lifespan,
 )
+
+
+# Tools whose calls are logged to the generation history, success or failure.
+HISTORY_TOOLS = frozenset(history_tools())
+
+
+async def _log_history(**fields: Any) -> Optional[str]:
+    """Append a history entry in a worker thread and return its ID.
+
+    The history log rewrites its JSON file on every entry; the write stays
+    off the event loop, and GenerationHistory serialises concurrent writers.
+    A history that cannot be reached (for example a config that fails to
+    load) only logs a warning and returns None: the tool result stands.
+    """
+    try:
+        history = history_module.get_history()
+        return await asyncio.to_thread(history.log, **fields)
+    except Exception as e:
+        logger.warning("Could not log %s to history: %s", fields.get("tool"), e)
+        return None
+
+
+def _history_model(payload: Dict[str, Any], arguments: Dict[str, Any]) -> Any:
+    """The model a call used: from its result, else its arguments or preset."""
+    details = payload.get("details")
+    for value in (
+        payload.get("model"),
+        details.get("model") if isinstance(details, dict) else None,
+        arguments.get("model"),
+    ):
+        if isinstance(value, str) and value:
+            return value
+    quality = arguments.get("quality")
+    if isinstance(quality, str):
+        preset = QUALITY_PRESETS.get(quality.strip().lower())
+        if preset:
+            return preset["model"]
+    return None
+
+
+def _history_error(payload: Dict[str, Any], success: bool) -> Optional[str]:
+    """The failure reason, with per-image errors; None for a clean success."""
+    errors = payload.get("errors")
+    joined = "; ".join(str(e) for e in errors) if isinstance(errors, list) else ""
+    if success:
+        return joined or None
+    message = str(payload.get("message") or payload.get("error") or "Unknown error")
+    return f"{message}: {joined}" if joined else message
+
+
+def _with_generation_id(result: ToolResult, generation_id: str) -> ToolResult:
+    """``result`` with ``generation_id`` in structured content and its JSON copy.
+
+    The first content block is the JSON text of the structured content; any
+    blocks after it (resource links) are kept.
+    """
+    payload = {**(result.structured_content or {}), "generation_id": generation_id}
+    text = ToolResult(structured_content=payload).content
+    return ToolResult(
+        content=[*text, *result.content[1:]],
+        structured_content=payload,
+        meta=result.meta,
+        is_error=result.is_error,
+    )
+
+
+class HistoryMiddleware(Middleware):
+    """Log every call of a tool that writes files and return its generation_id.
+
+    It runs outside every other middleware, so successes, failures,
+    validation errors, billed-call refusals and tool timeouts are all
+    logged: ``success`` and ``error`` follow the result, the parameters are
+    the call's non-null arguments, and the output paths are the saved files
+    (or ``video_uri``) the result lists. ``generation_id`` is added to the
+    structured content and its JSON text copy. batch_generate logs one
+    entry per prompt itself; this only logs a batch that never reached its
+    prompts. A cancelled call returns nothing and is not logged here. An
+    exception that raises through (an argument FastMCP rejects before the
+    handler runs, or a crash that mask_error_details hides) is logged and
+    re-raised, so the client gets FastMCP's error without a generation_id.
+    """
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[mt.CallToolRequestParams],
+        call_next: CallNext[mt.CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        name = context.message.name
+        if name not in HISTORY_TOOLS:
+            return await call_next(context)
+        arguments = dict(context.message.arguments or {})
+        params = {k: v for k, v in arguments.items() if v is not None}
+        try:
+            result = await call_next(context)
+        except Exception as e:
+            # The client gets FastMCP's own error; the history keeps the call.
+            await _log_history(
+                tool=name,
+                params=params,
+                success=False,
+                model=_history_model({}, arguments),
+                error=str(e) or type(e).__name__,
+            )
+            raise
+        payload = result.structured_content
+        if payload is None:
+            return result
+        items = payload.get("results")
+        if isinstance(items, list) and any(
+            isinstance(item, dict) and item.get("generation_id") for item in items
+        ):
+            return result
+        success = not result.is_error and payload.get("success") is True
+        output_paths = _saved_file_paths(payload)
+        if payload.get("video_uri") and not payload.get("video_path"):
+            output_paths.append(str(payload["video_uri"]))
+        generation_id = await _log_history(
+            tool=name,
+            params=params,
+            success=success,
+            output_paths=output_paths,
+            model=_history_model(payload, arguments),
+            error=_history_error(payload, success),
+        )
+        if generation_id is None:
+            return result
+        return _with_generation_id(result, generation_id)
+
+
+mcp.add_middleware(HistoryMiddleware())
 
 
 def _tool_timeout_message(name: str, seconds: Optional[float]) -> str:
@@ -284,6 +452,89 @@ BILLED_CALL_GUARD = BilledCallGuard()
 mcp.add_middleware(BILLED_CALL_GUARD)
 
 
+# Tools whose successful results list saved files; only these get links.
+FILE_TOOLS = frozenset(file_tools())
+
+
+def _saved_file_paths(payload: Dict[str, Any]) -> List[str]:
+    """Local files a successful result lists, in result order.
+
+    Image tools list ``images[].path``, batch_generate the ``output_path``
+    of each item that succeeded, and the video tools ``video_path`` (absent
+    when the video only went to ``video_uri``, which gets no link).
+    """
+    paths: List[str] = []
+    for image in payload.get("images") or []:
+        if isinstance(image, dict) and image.get("path"):
+            paths.append(str(image["path"]))
+    for item in payload.get("results") or []:
+        if isinstance(item, dict) and item.get("success") and item.get("output_path"):
+            paths.append(str(item["output_path"]))
+    if payload.get("video_path"):
+        paths.append(str(payload["video_path"]))
+    return paths
+
+
+def _file_links(paths: List[str]) -> List[ResourceLink]:
+    """One file:// resource_link per listed file that is on disk."""
+    links: List[ResourceLink] = []
+    seen: set[str] = set()
+    for raw in paths:
+        path = Path(raw).absolute()
+        if not path.is_file():
+            continue
+        uri = path.as_uri()
+        if uri in seen:
+            continue
+        seen.add(uri)
+        suffix = path.suffix.lower()
+        links.append(
+            ResourceLink(
+                type="resource_link",
+                uri=uri,
+                name=path.name,
+                mime_type=_IMAGE_MIME_TYPES.get(suffix) or VIDEO_MIME_TYPES.get(suffix),
+                size=path.stat().st_size,
+            )
+        )
+    return links
+
+
+class ResourceLinkMiddleware(Middleware):
+    """Add a resource_link block per saved file when PIXELFORGE_RESOURCE_LINKS is on.
+
+    The JSON text block stays first and structuredContent is unchanged, so
+    the outputSchema each tool advertises still holds. Failures, refusals
+    and tools that write no files pass through untouched. The flag is read
+    on every call and is off by default: the links point at local files
+    that hosts must open themselves, since the server lists no resources.
+    """
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[mt.CallToolRequestParams],
+        call_next: CallNext[mt.CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        result = await call_next(context)
+        if context.message.name not in FILE_TOOLS or not resource_links_enabled():
+            return result
+        payload = result.structured_content
+        if result.is_error or not payload or payload.get("success") is not True:
+            return result
+        links = _file_links(_saved_file_paths(payload))
+        if not links:
+            return result
+        return ToolResult(
+            content=[*result.content, *links],
+            structured_content=payload,
+            meta=result.meta,
+            is_error=result.is_error,
+        )
+
+
+mcp.add_middleware(ResourceLinkMiddleware())
+
+
 # Tool annotation presets. Hosts use these hints to decide when to ask for
 # confirmation and which calls may run in parallel; they are advisory only.
 # Reads that stay on this machine (config, templates, history, price tables).
@@ -336,6 +587,17 @@ def get_api_client() -> ImagenAPIClient:
             video_http_timeout_sec=TIMEOUTS.video_http_timeout_sec,
         )
     return _client
+
+
+async def reset_api_client() -> None:
+    """Close and forget the cached API client; the next call builds a new one.
+
+    Does nothing when no client was created, so it needs no credentials.
+    """
+    global _client
+    client, _client = _client, None
+    if client is not None:
+        await client.aclose()
 
 
 class OutputPathError(Exception):
@@ -422,15 +684,6 @@ _IMAGE_MIME_TYPES = {
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
 }
-
-
-async def _log_history(**fields: Any) -> None:
-    """Append a history entry in a worker thread.
-
-    The history log rewrites its JSON file on every entry; the write stays
-    off the event loop, and GenerationHistory serialises concurrent writers.
-    """
-    await asyncio.to_thread(history_module.get_history().log, **fields)
 
 
 def _missing_output(path: Path) -> str:
@@ -621,7 +874,7 @@ async def _heartbeat(message: str) -> AsyncIterator[None]:
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("generate_image"),
     timeout=tool_timeout("generate_image"),
@@ -707,7 +960,14 @@ async def generate_image(
             thinking_level="high"
         )
     """
-    logger.info(f"Generating image: {prompt[:50]}...")
+    logger.info(
+        "Generating image: model=%s quality=%s image_size=%s count=%s",
+        model or "default",
+        quality or "none",
+        image_size or "default",
+        number_of_images,
+    )
+    logger.debug("Image prompt: %s", prompt[:50])
 
     try:
         inputs = GenerateImageInput(
@@ -829,18 +1089,7 @@ async def generate_image(
                 "errors": errors,
                 "message": f"{len(succeeded)}/{n} images generated successfully",
             }
-        response = _image_payload(succeeded[0], successful_paths, **partial)
-
-        # Log to history
-        await _log_history(
-            tool="generate_image",
-            params={"prompt": prompt, "model": resolved_model},
-            success=True,
-            output_paths=[str(p) for p in successful_paths],
-            model=resolved_model,
-        )
-
-        return response
+        return _image_payload(succeeded[0], successful_paths, **partial)
 
     except OutputPathError as e:
         return _fail(str(e))
@@ -853,7 +1102,7 @@ async def generate_image(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("edit_image"),
     timeout=tool_timeout("edit_image"),
@@ -943,15 +1192,6 @@ async def edit_image(
         response = format_image_result(result, [output_path])
         if not isinstance(response, ToolResult):
             logger.info(f"Image edited: {output_path}")
-
-            # Log to history
-            await _log_history(
-                tool="edit_image",
-                params={"prompt": prompt, "input_image_path": input_image_path},
-                success=True,
-                output_paths=[str(output_path)],
-                model=inputs.model,
-            )
         else:
             logger.error(f"Edit failed: {result.error}")
         return response
@@ -967,7 +1207,7 @@ async def edit_image(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("remove_background"),
     timeout=tool_timeout("remove_background"),
@@ -1025,18 +1265,7 @@ async def remove_background(
         )
         await _progress(1, 1, "Finished")
 
-        response = format_image_result(result, [output_path])
-
-        if not isinstance(response, ToolResult):
-            # Log to history
-            await _log_history(
-                tool="remove_background",
-                params={"image_path": image_path},
-                success=True,
-                output_paths=[str(output_path)],
-            )
-
-        return response
+        return format_image_result(result, [output_path])
 
     except OutputPathError as e:
         return _fail(str(e))
@@ -1119,7 +1348,7 @@ def _transform_sync(inputs: TransformImageInput, output_path: Path) -> None:
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_OVERWRITE,
     tags=tool_tags("transform_image"),
     output_schema=result_schema("transform_image"),
@@ -1214,13 +1443,6 @@ async def transform_image(
         if saved is None:
             return _fail(_missing_output(output_path))
 
-        # Log to history
-        await _log_history(
-            tool="transform_image",
-            params={"image_path": image_path, "operation": operation},
-            success=True,
-            output_paths=[saved.path],
-        )
         return ok(
             ImageToolResult(
                 success=True,
@@ -1247,7 +1469,7 @@ async def transform_image(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("upscale_image"),
     timeout=tool_timeout("upscale_image"),
@@ -1339,7 +1561,7 @@ async def upscale_image(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("advanced_edit"),
     timeout=tool_timeout("advanced_edit"),
@@ -1493,7 +1715,7 @@ def generate_video_output_path(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("generate_video"),
     timeout=tool_timeout("generate_video"),
@@ -1535,7 +1757,13 @@ async def generate_video(
     Returns:
         Dictionary with video path or GCS URI and metadata
     """
-    logger.info(f"Generating video: {prompt[:50]}...")
+    logger.info(
+        "Generating video: model=%s resolution=%s duration=%ss",
+        model or "default",
+        resolution,
+        duration_seconds,
+    )
+    logger.debug("Video prompt: %s", prompt[:50])
 
     try:
         inputs = GenerateVideoInput(
@@ -1582,25 +1810,7 @@ async def generate_video(
             )
 
         if result.success and result.data:
-            data = result.data
-            response = _video_payload(result.output, data)
-            if isinstance(response, ToolResult):
-                return response
-            saved = data.get("video_path")
-            out_paths = [saved] if saved and Path(saved).is_file() else []
-            await _log_history(
-                tool="generate_video",
-                params={
-                    "prompt": prompt,
-                    "aspect_ratio": inputs.aspect_ratio,
-                    "resolution": inputs.resolution,
-                    "duration_seconds": inputs.duration_seconds,
-                },
-                success=True,
-                output_paths=out_paths,
-                model=data.get("model"),
-            )
-            return response
+            return _video_payload(result.output, result.data)
         else:
             return _fail(result.error or "Video generation failed")
 
@@ -1614,7 +1824,7 @@ async def generate_video(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("edit_video"),
     timeout=tool_timeout("edit_video"),
@@ -1695,20 +1905,7 @@ async def edit_video(
             )
 
         if result.success and result.data:
-            data = result.data
-            response = _video_payload(result.output, data)
-            if isinstance(response, ToolResult):
-                return response
-            saved = data.get("video_path")
-            out_paths = [saved] if saved and Path(saved).is_file() else []
-            await _log_history(
-                tool="edit_video",
-                params={"video_path": video_path, "task": inputs.task},
-                success=True,
-                output_paths=out_paths,
-                model=data.get("model"),
-            )
-            return response
+            return _video_payload(result.output, result.data)
         else:
             return _fail(result.error or "Video edit failed")
 
@@ -1727,7 +1924,7 @@ async def edit_video(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("analyze_image"),
     timeout=tool_timeout("analyze_image"),
@@ -1808,7 +2005,7 @@ async def analyze_image(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("extract_text"),
     timeout=tool_timeout("extract_text"),
@@ -1887,7 +2084,7 @@ async def extract_text(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("detect_objects"),
     timeout=tool_timeout("detect_objects"),
@@ -1977,7 +2174,7 @@ async def detect_objects(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("compare_images"),
     timeout=tool_timeout("compare_images"),
@@ -2065,7 +2262,7 @@ async def compare_images(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("evaluate_image"),
     timeout=tool_timeout("evaluate_image"),
@@ -2147,7 +2344,7 @@ async def evaluate_image(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("optimize_prompt"),
     timeout=tool_timeout("optimize_prompt"),
@@ -2186,7 +2383,10 @@ async def optimize_prompt(
             style="cinematic"
         )
     """
-    logger.info(f"Optimizing prompt: {prompt[:50]}...")
+    logger.info(
+        "Optimizing prompt: style=%s model=%s", style or "none", model or "default"
+    )
+    logger.debug("Prompt to optimize: %s", prompt[:50])
 
     try:
         inputs = OptimizePromptInput(
@@ -2228,7 +2428,7 @@ async def optimize_prompt(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("list_templates"),
     output_schema=result_schema("list_templates"),
@@ -2274,7 +2474,7 @@ async def list_templates(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("apply_template"),
     output_schema=result_schema("apply_template"),
@@ -2341,7 +2541,7 @@ async def apply_template(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("estimate_cost"),
     output_schema=result_schema("estimate_cost"),
@@ -2455,7 +2655,7 @@ async def estimate_cost(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("list_history"),
     output_schema=result_schema("list_history"),
@@ -2465,7 +2665,12 @@ async def list_history(
     offset: HistoryOffsetParam = 0,
     tool_filter: Optional[str] = None,
 ) -> Dict[str, Any] | ToolResult:
-    """List recent generation history.
+    """List the generation history, newest first.
+
+    Every call of generate_image, edit_image, remove_background,
+    transform_image, upscale_image, advanced_edit, generate_video and
+    edit_video is one entry, and batch_generate logs one entry per prompt.
+    Failures are logged too, with success false and the error.
 
     Args:
         limit: Maximum entries to return, 1-100 (default: 20)
@@ -2503,7 +2708,7 @@ async def list_history(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("get_generation_details"),
     output_schema=result_schema("get_generation_details"),
@@ -2511,10 +2716,18 @@ async def list_history(
 async def get_generation_details(
     generation_id: str,
 ) -> Dict[str, Any] | ToolResult:
-    """Get details of a specific generation by ID.
+    """Get one history entry by its generation ID.
+
+    Every tool that writes files returns a generation_id on success and on
+    failure (batch_generate gives one per results[] item). Arguments the
+    server rejects before the tool runs, and internal errors, are logged
+    without returning an ID; list_history lists every entry. Entries are
+    kept in .pixelforge_history.json in the output directory until that
+    file is deleted. An unknown ID is an error result.
 
     Args:
-        generation_id: The generation ID (from list_history)
+        generation_id: The generation_id a tool returned, or an entry id
+            from list_history
 
     Returns:
         Dictionary with generation details
@@ -2542,7 +2755,7 @@ async def get_generation_details(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_WRITE,
     tags=tool_tags("batch_generate"),
     timeout=tool_timeout("batch_generate"),
@@ -2597,6 +2810,37 @@ async def batch_generate(
         logger.error(f"Batch setup failed: {e}", exc_info=True)
         return _fail(f"Error generating batch: {e}")
 
+    async def _logged_item(
+        i: int,
+        prompt: str,
+        output_path: Optional[str],
+        error: Optional[str],
+    ) -> BatchItem:
+        """Log one prompt's outcome and return its item with the entry ID."""
+        generation_id = await _log_history(
+            tool="batch_generate",
+            params={
+                "prompt": prompt,
+                "model": resolved_model,
+                "aspect_ratio": inputs.aspect_ratio,
+                "output_format": inputs.output_format,
+                "quality": inputs.quality,
+                "batch_index": i,
+            },
+            success=error is None,
+            output_paths=[output_path] if output_path else [],
+            model=resolved_model,
+            error=error,
+        )
+        return BatchItem(
+            index=i,
+            prompt=prompt[:100],
+            success=error is None,
+            output_path=output_path,
+            error=error,
+            generation_id=generation_id,
+        )
+
     async def _gen_one(i: int, prompt: str) -> BatchItem:
         path = generate_output_path(
             prefix=f"batch_{i + 1}",
@@ -2613,34 +2857,9 @@ async def batch_generate(
             )
         )
         if result.success and path.is_file():
-            await _log_history(
-                tool="batch_generate",
-                params={
-                    "prompt": prompt,
-                    "model": resolved_model,
-                    "aspect_ratio": inputs.aspect_ratio,
-                    "batch_index": i,
-                },
-                success=True,
-                output_paths=[str(path.absolute())],
-                model=resolved_model,
-            )
-        if result.success and path.is_file():
-            return BatchItem(
-                index=i,
-                prompt=prompt[:100],
-                success=True,
-                output_path=str(path.absolute()),
-                error=None,
-            )
+            return await _logged_item(i, prompt, str(path.absolute()), None)
         error = result.error if not result.success else _missing_output(path)
-        return BatchItem(
-            index=i,
-            prompt=prompt[:100],
-            success=False,
-            output_path=None,
-            error=error or "Unknown error",
-        )
+        return await _logged_item(i, prompt, None, error or "Unknown error")
 
     progress = _ImageProgress(len(prompts))
     results = await asyncio.gather(
@@ -2648,18 +2867,12 @@ async def batch_generate(
         return_exceptions=True,
     )
 
-    # Handle exceptions
+    # A prompt whose call raised is logged here, as a failure.
     processed: List[BatchItem] = []
     for i, r in enumerate(results):
         if isinstance(r, BaseException):
             processed.append(
-                BatchItem(
-                    index=i,
-                    prompt=prompts[i][:100],
-                    success=False,
-                    output_path=None,
-                    error=str(r),
-                )
+                await _logged_item(i, prompts[i], None, str(r) or type(r).__name__)
             )
         else:
             processed.append(r)
@@ -2692,7 +2905,7 @@ async def batch_generate(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("list_available_models"),
     output_schema=result_schema("list_available_models"),
@@ -2769,7 +2982,7 @@ async def list_available_models() -> Dict[str, Any] | ToolResult:
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("get_server_info"),
     output_schema=result_schema("get_server_info"),
@@ -2856,9 +3069,12 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
             ),
             "cost_estimation": "Per-operation pricing",
             "prompt_templates": "Curated templates with " "model/ratio recommendations",
-            "generation_history": "JSON history of "
+            "generation_history": "Every call of "
             + ", ".join(history_tools())
-            + " runs; browse with list_history",
+            + " is logged, success or failure (batch_generate per prompt), "
+            "and returns a generation_id; browse with list_history, look up "
+            "with get_generation_details. Kept in .pixelforge_history.json in "
+            "the output directory until it is deleted",
             "batch_generation": "Parallel generation of up to 10 images",
         },
     }
@@ -2869,13 +3085,30 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
         return _fail(f"Error building server info: {e}")
 
 
+def configure_logging(level: str) -> None:
+    """Send log records to stderr at ``level``.
+
+    Adds one stderr handler to the root logger unless it already has one, and
+    keeps the HTTP client request logs off unless ``level`` is DEBUG.
+    """
+    root = logging.getLogger()
+    logging.basicConfig(stream=sys.stderr, format=LOG_FORMAT)
+    root.setLevel(level.upper())
+    http_level = logging.NOTSET if root.level <= logging.DEBUG else logging.WARNING
+    for name in HTTP_LOGGERS:
+        logging.getLogger(name).setLevel(http_level)
+
+
 def main() -> None:
     """Main entry point for the MCP server."""
+    # Configure before loading the config, so a load failure is logged in the
+    # usual format; the configured level is applied once the config is read.
+    configure_logging("INFO")
     try:
         config = get_config()
-        logging.getLogger().setLevel(config.server.log_level)
-        logger.info(f"Starting {config.server.name} v{VERSION}")
-        logger.info(f"Output directory: {config.storage.output_dir}")
+        configure_logging(config.server.log_level)
+        logger.info("Starting %s v%s", config.server.name, VERSION)
+        logger.info("Output directory: %s", config.storage.output_dir)
         # The FastMCP banner is noise on stderr, and showing it also runs a
         # PyPI version check that contacts pypi.org and suggests
         # "pip install --upgrade fastmcp", which is wrong for pipx and uvx.

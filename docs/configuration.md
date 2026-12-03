@@ -223,6 +223,8 @@ Ask the client for `get_server_info`. `backend.name` is `vertex_ai` and `vertex_
 
 `get_server_info` reports the active backend under `backend.name` (`gemini_api` or `vertex_ai`). The `pixelforge-mcp[vertex]` extra is kept for compatibility and installs nothing.
 
+The google-genai client is created on the first tool call that needs it, so startup and `get_server_info` need no credentials, and it is closed when the session ends; the next session in the same process creates a new one. The server closes both of its HTTP clients (async and sync) on shutdown, Ctrl-C included.
+
 ## File access
 
 PixelForge reads and writes local files only where the server configuration allows. The client cannot change these settings; PixelForge does not use MCP Roots.
@@ -232,6 +234,7 @@ PixelForge reads and writes local files only where the server configuration allo
 | `PIXELFORGE_OUTPUT_DIR` | `generated_images` under the server's working directory | Folder every tool writes to. A relative value is resolved once, at startup, so `get_server_info` always reports an absolute `storage.output_directory`. Overrides `storage.output_dir` in YAML. |
 | `PIXELFORGE_ALLOWED_INPUT_DIRS` | Empty (off) | Folders that input images and videos must be inside, separated by `:` (`;` on Windows). The output directory is always readable when the list is set, so a result can be fed into the next call. Paths are resolved with symlinks followed, so a link that points outside the list is refused. Overrides `storage.allowed_input_dirs` in YAML. |
 | `PIXELFORGE_CONFIG` | `config/config.yaml` under the working directory | Path of the YAML configuration file. |
+| `PIXELFORGE_RESOURCE_LINKS` | Off | `1`, `true`, `yes` or `on` adds a `resource_link` block for each saved file to tool results. See [Resource links](#resource-links). |
 
 The plugin passes `PIXELFORGE_OUTPUT_DIR` and `PIXELFORGE_ALLOWED_INPUT_DIRS` through in every host: Claude Code asks for them in the plugin settings ("Output directory", "Allowed input folders"), Cursor in its configuration form, and Codex forwards them from the shell that launches it. `PIXELFORGE_CONFIG` is for standalone installs. Empty values and unexpanded placeholders are ignored.
 
@@ -272,6 +275,8 @@ In YAML, `project_id` selects Vertex AI only together with `enabled: true`; the 
 The server version is not configurable. It comes from the installed package, and serverInfo, `get_server_info` and the startup log all report it. A `server.version` key left in an older `config.yaml` is ignored, and the server logs a warning at startup.
 
 At startup the server logs `Starting pixelforge-mcp v<version>` and the output directory to stderr. It does not print the FastMCP banner and does not check PyPI for FastMCP updates, so a launch contacts no host until a tool calls Google. Update PixelForge itself with `pipx upgrade pixelforge-mcp`; the `uvx pixelforge-mcp@latest` plugin launcher picks up new releases on its own.
+
+**Logging.** The server writes its log to stderr only; on the stdio transport stdout carries JSON-RPC. `server.log_level` (`DEBUG`, `INFO`, `WARNING` or `ERROR`, default `INFO`) sets the level. At `INFO` each tool logs what it is doing with its settings (such as model and size) and the input and output file paths it works on, never prompt text; prompts appear only at `DEBUG`, cut to 50 characters. The request lines the HTTP client writes for every Google call (on Vertex AI the URL names the project and location) are hidden unless the level is `DEBUG`. API keys travel in a request header and are never logged. Logging is set up when the server starts, not when `pixelforge_mcp.server` is imported, so code that embeds the server keeps its own logging configuration. The server sends no MCP log notifications (`notifications/message`), which the 2026-07-28 specification deprecates in favour of stderr.
 
 ## Tool annotations
 
@@ -358,6 +363,10 @@ A refused call makes no request to Google and returns an error result (`isError:
 
 The concurrency refusal reads `Concurrent billed-call limit reached: ...` with `retry_after_seconds: 30`. A single call that needs more units than the whole per-minute budget is refused with `retry_after_seconds: null`, since waiting cannot help; the key is present on every refusal. FastMCP's built-in rate-limiting middleware is not used: it fails every request type, `tools/list` included, with a JSON-RPC error rather than a tool result.
 
+## Response caching
+
+Clients on the 2026-07-28 protocol can cache list results (SEP-2549). The tool list and the server instructions are fixed for the life of the process, so PixelForge marks `tools/list` and `server/discover` results with `ttlMs: 3600000` and `cacheScope: "private"`: a client that turns on response caching may reuse them for up to an hour. The empty `prompts/list` and `resources/list` results carry the same hint. Clients on 2025-11-25 see no change, since the hint is not part of that protocol, and a restarted server (a new version, for example) is fetched again on the new connection. Which hosts honour the hint is up to each host.
+
 ## Parameter schemas
 
 The `inputSchema` of every tool is built from the lists and limits in `src/pixelforge_mcp/utils/validation.py`, so the advertised values and the runtime checks cannot drift apart.
@@ -376,9 +385,11 @@ Each tool registers `output_schema=result_schema("<tool>")`, built from its pyda
 | Result model | Tools | Main fields |
 |--------------|-------|-------------|
 | `ImageToolResult` | `generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit` | `images[]` (`path`, `size_bytes`, `mime_type`), `details`, `grounding_sources`, `partial_failure`, `errors`, `model`, `image_size`, `method`, `operation`, `upscale_factor`, `source_size`, `output_size`, `edit_mode`, `mask_used` |
-| `BatchResult` | `batch_generate` | `results[]` (`index`, `prompt`, `success`, `output_path`, `error`), `total`, `succeeded`, `failed` |
+| `BatchResult` | `batch_generate` | `results[]` (`index`, `prompt`, `success`, `output_path`, `error`, `generation_id`), `total`, `succeeded`, `failed` |
 | `VideoToolResult` | `generate_video`, `edit_video` | `video_path`, `video_uri`, `size_bytes`, `model`, `task`, `aspect_ratio`, `resolution`, `duration_seconds`, `source_video` |
 | one model per tool | analysis, utility and history tools | `analysis`; `text`, `blocks[]`; `detections[]`, `count`; `comparison`; `answers{}`; `enhanced_prompt`; `templates[]`; `rendered_prompt`; `estimates[]`; `models[]`; `entries[]`; `entry`; `server`, `storage`, `backend` |
+
+The three models above also carry `generation_id`, the ID of the call's history entry, on successes and failures alike (see [Generation history](#generation-history)).
 
 Every result has `success`, `message` and optional `warnings`; every other field is optional, so the `{"success": false, "message": ...}` failure payload also conforms, although failures are `isError` results that clients do not validate.
 
@@ -387,6 +398,23 @@ Deprecated for one minor release, kept until then: `output_path` on `transform_i
 A file the API client reported as written but that is missing on disk is reported, never dropped: single-output image and video tools fail with `Output file missing after a successful call: <path>`, a multi-image `generate_image` counts the image as failed (`errors`, `partial_failure`), and a `batch_generate` item fails with that message.
 
 Lists parsed from model-generated JSON (OCR `blocks`, `detections`, decision `answers`) and lists read from local files (history entries, templates, the model catalogue) keep lenient item schemas: the fields the skills read are declared and any other key is allowed. A bare string where an object was expected becomes `{"text": ...}` (OCR) or `{"label": ...}` (detections).
+
+### Resource links
+
+With `PIXELFORGE_RESOURCE_LINKS=1` (also `true`, `yes` or `on`; off by default), the tools that save files add one `resource_link` content block per saved file after the JSON text block: `generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit`, `batch_generate` (one per image that was saved), `generate_video` and `edit_video`. Each link carries the file's absolute `file://` URI, its file name as `name`, its `mimeType` (`image/png`, `image/jpeg`, `image/webp`, `video/mp4`) and its `size` in bytes. `structuredContent` and the advertised `outputSchema` are the same with the flag on or off, so the saved paths stay in `images[].path`, `results[].output_path` and `video_path`.
+
+Failed and refused calls, tools that save no files, and a video that went only to a `gs://` `video_uri` get no links. The server lists no MCP resources, so a host that tries to fetch a link with `resources/read` gets "Resource not found"; the links help only hosts that open local files themselves. That is why the flag is off by default: check how your host handles `file://` links before turning it on. The flag is read on every call.
+
+## Generation history
+
+Every call of a tool that writes files (`generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit`, `batch_generate`, `generate_video`, `edit_video`) is logged to `.pixelforge_history.json` in the output directory, and the result carries the entry's `generation_id`:
+
+- **What is logged.** Successes and failures alike: a failed API call, a missing output file, invalid input, a taken `output_filename`, a billed-call refusal and a tool timeout each give an entry with `success: false` and the `error`. A multi-image `generate_image` with some failed images is a success whose `error` lists them. `batch_generate` logs one entry per prompt and puts its ID on each `results[]` item; it returns a top-level `generation_id` only when it stopped before any prompt ran. A cancelled call returns no result and is not logged, except the `batch_generate` prompts that finished before the cancellation. An argument FastMCP rejects before the tool runs (wrong type, missing or unknown) and an unexpected crash, which reaches the client only as `Error calling tool '<name>'`, are logged with `success: false` and the error too, but the client gets no `generation_id` for them; find them with `list_history`.
+- **Entry fields.** `id` (32 hex characters), `timestamp` (ISO 8601 in UTC, `+00:00`), `tool`, `params` (the call's non-null arguments, prompt included), `success`, `output_paths` (saved files, or the `gs://` `video_uri` of a video stored only there), `model` and `error`.
+- **Lookup.** `get_generation_details(generation_id)` returns the entry; an unknown ID is an error result. `list_history` pages newest first: `limit` 1-100 (default 20), `offset` 0 or more, optional `tool_filter`.
+- **Retention.** Entries are kept until you delete the file; nothing expires. Analysis and utility tools are not logged.
+- **Reliability.** Each save writes a temporary file in the output directory, flushes it to disk and renames it over the history file, so a crash never leaves a truncated file. A file that is not a JSON list is renamed to `.pixelforge_history.json.corrupt-<UTC time>` and kept, and a new history starts; a list with items that are not objects is renamed the same way and its entries are carried over. A file that cannot be read for another reason (such as permissions), or a corrupt file that cannot be renamed, is left in place and never saved over: the server logs a warning, keeps new entries in memory and writes them once the file can be read again. A failed save only logs a warning: the entry stays readable in the running server and is written with the next save.
+- **Several servers.** The file is re-read when it changes, and each save merges it with the server's own new entries, so servers that share one output directory keep each other's entries. Two saves that land at the same instant can still drop one entry; give each server its own `PIXELFORGE_OUTPUT_DIR` when that matters.
 
 ## Troubleshooting
 

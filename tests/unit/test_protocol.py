@@ -4,11 +4,13 @@ The checks run in memory and over a stdio subprocess.
 """
 
 import asyncio
+import base64
 import io
 import json
 import logging
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -23,13 +25,13 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StdioTransport
 from mcp.server.session import ServerSession
 from mcp.shared.exceptions import MCPError
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, ResourceLink, TextContent
 from PIL import Image
 
 from pixelforge_mcp import config as config_module
 from pixelforge_mcp import server as server_module
-from pixelforge_mcp.catalog import TOOL_CATALOG
-from pixelforge_mcp.config import VERSION, Config
+from pixelforge_mcp.catalog import TOOL_CATALOG, file_tools
+from pixelforge_mcp.config import RESOURCE_LINKS_ENV, VERSION, Config
 from pixelforge_mcp.icons import WEBSITE_URL
 from pixelforge_mcp.server import mcp
 from pixelforge_mcp.timeouts import (
@@ -159,6 +161,148 @@ async def test_handshake_and_tool_list(mode: str, protocol: str) -> None:
     for tool in tools:
         assert tool.input_schema["type"] == "object", tool.name
         assert isinstance(tool.input_schema.get("properties", {}), dict), tool.name
+
+
+# tools/list is fetched on every session. Before tool icons were cut to one
+# 32x32 PNG it was about 675 KB, 589 KB of it repeated server icons.
+TOOLS_LIST_BUDGET = 200_000
+TOOL_ICON_BUDGET = 3_000
+
+
+def _decoded_png_size(icon: Any) -> tuple[int, int]:
+    """Decode a PNG data URI and return the IHDR width and height."""
+    prefix = "data:image/png;base64,"
+    assert icon.src.startswith(prefix), icon.src[:40]
+    raw = base64.b64decode(icon.src[len(prefix) :], validate=True)
+    assert raw.startswith(b"\x89PNG\r\n\x1a\n")
+    assert raw[12:16] == b"IHDR"
+    width, height = struct.unpack(">II", raw[16:24])
+    return width, height
+
+
+def _assert_png_matches_declared_size(icon: Any) -> None:
+    assert icon.sizes is not None and len(icon.sizes) == 1
+    width, height = _decoded_png_size(icon)
+    assert icon.sizes[0] == f"{width}x{height}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_server_icons_are_data_uris_with_declared_sizes(mode: str) -> None:
+    """serverInfo.icons: PNG 64x64, PNG 128x128, then SVG, all as data URIs."""
+    async with Client(mcp, mode=mode) as client:
+        assert client.server_info is not None
+        icons = client.server_info.icons
+    assert icons is not None
+    assert [icon.mime_type for icon in icons] == [
+        "image/png",
+        "image/png",
+        "image/svg+xml",
+    ]
+    assert [icon.sizes for icon in icons] == [["64x64"], ["128x128"], ["any"]]
+    for icon in icons[:2]:
+        _assert_png_matches_declared_size(icon)
+    assert icons[2].src.startswith("data:image/svg+xml;base64,")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_tool_icons_are_one_small_png(mode: str) -> None:
+    """Every tool carries one 32x32 PNG data URI and no SVG."""
+    async with Client(mcp, mode=mode) as client:
+        tools = await client.list_tools()
+    assert len(tools) == EXPECTED_TOOLS
+    for tool in tools:
+        assert tool.icons is not None and len(tool.icons) == 1, tool.name
+        icon = tool.icons[0]
+        assert icon.mime_type == "image/png", tool.name
+        assert icon.sizes == ["32x32"], tool.name
+        _assert_png_matches_declared_size(icon)
+        dumped = [i.model_dump(mode="json", by_alias=True) for i in tool.icons]
+        assert len(json.dumps(dumped)) < TOOL_ICON_BUDGET, tool.name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_tools_list_stays_within_payload_budget(mode: str) -> None:
+    """The serialized tools/list stays under its budget."""
+    async with Client(mcp, mode=mode) as client:
+        tools = await client.list_tools()
+    size = sum(
+        len(json.dumps(t.model_dump(mode="json", by_alias=True, exclude_none=True)))
+        for t in tools
+    )
+    assert size < TOOLS_LIST_BUDGET
+
+
+@pytest.mark.asyncio
+async def test_tools_list_carries_cache_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On 2026-07-28, tools/list may be cached privately for an hour.
+
+    Listing tools needs no credentials and never creates the API client.
+    """
+    for name in CREDENTIAL_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(server_module, "_client", None)
+    async with Client(mcp) as client:
+        assert client.protocol_version == LATEST_PROTOCOL
+        result = await client.list_tools_mcp()
+    assert server_module.CACHE_TTL_SEC == 3600
+    assert result.ttl_ms == 3_600_000
+    assert result.cache_scope == "private"
+    assert len(result.tools) == EXPECTED_TOOLS
+    assert server_module._client is None
+
+
+@pytest.mark.asyncio
+async def test_server_discover_carries_cache_hint() -> None:
+    """server/discover gets the same hint as tools/list."""
+    async with Client(mcp) as client:
+        raw = await client.session.send_discover(LATEST_PROTOCOL)
+    assert raw["ttlMs"] == 3_600_000
+    assert raw["cacheScope"] == "private"
+
+
+async def _raw_tools_list(
+    client: Client[Any], monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, dict[str, Any]]:
+    """List tools and also return the raw result as the server sent it.
+
+    The client session drops fields from later protocol revisions before it
+    parses the result, so the parsed model alone cannot show what was sent.
+    """
+    dispatcher = client.session._dispatcher
+    original = dispatcher.send_raw_request
+    seen: dict[str, dict[str, Any]] = {}
+
+    async def spy(method: str, params: Any, opts: Any = None) -> dict[str, Any]:
+        raw: dict[str, Any] = await original(method, params, opts)
+        seen[method] = dict(raw)
+        return raw
+
+    monkeypatch.setattr(dispatcher, "send_raw_request", spy)
+    parsed = await client.list_tools_mcp()
+    monkeypatch.undo()
+    return parsed, seen["tools/list"]
+
+
+@pytest.mark.asyncio
+async def test_legacy_tools_list_is_unchanged_by_cache_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 2025-11-25 connection gets no hint on the wire and the same tools."""
+    async with Client(mcp) as client:
+        modern, modern_raw = await _raw_tools_list(client, monkeypatch)
+    async with Client(mcp, mode="legacy") as client:
+        assert client.protocol_version == LEGACY_PROTOCOL
+        legacy, legacy_raw = await _raw_tools_list(client, monkeypatch)
+    # The spy sees the hint where it is sent, so its absence below is real.
+    assert modern_raw["ttlMs"] == 3_600_000
+    assert modern_raw["cacheScope"] == "private"
+    assert "ttlMs" not in legacy_raw
+    assert "cacheScope" not in legacy_raw
+    assert legacy.ttl_ms == 0
+    assert [t.name for t in legacy.tools] == [t.name for t in modern.tools]
 
 
 # (read_only, destructive, idempotent, open_world) per tool. None means the
@@ -462,7 +606,6 @@ def fake_client(monkeypatch: pytest.MonkeyPatch) -> Mock:
     """API client stand-in returned by get_api_client; no network calls."""
     client = Mock()
     monkeypatch.setattr(server_module, "get_api_client", lambda: client)
-    monkeypatch.setattr(history_module, "get_history", lambda: Mock())
     return client
 
 
@@ -1393,6 +1536,7 @@ async def test_client_timeout_cancels_every_batch_task(
     api = Mock()
     api.generate = AsyncMock(side_effect=generate)
     history = Mock()
+    history.log.return_value = "entry"
     monkeypatch.setattr(server_module, "get_api_client", lambda: api)
     monkeypatch.setattr(history_module, "get_history", lambda: history)
 
@@ -1436,6 +1580,7 @@ async def test_cancelled_batch_keeps_history_of_finished_images(
     api = Mock()
     api.generate = AsyncMock(side_effect=generate)
     history = Mock()
+    history.log.return_value = "entry"
     monkeypatch.setattr(server_module, "get_api_client", lambda: api)
     monkeypatch.setattr(history_module, "get_history", lambda: history)
 
@@ -1728,6 +1873,35 @@ async def test_tool_timeout_is_a_readable_error(
 
 
 @pytest.mark.asyncio
+async def test_tool_timeout_is_logged_to_history(
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file tool that times out is a failed history entry with an ID."""
+
+    async def stalled(**kwargs: Any) -> GenerationResult:
+        await asyncio.sleep(30)
+        raise AssertionError("not cancelled")
+
+    fake_client.generate = stalled
+    history = GenerationHistory(output_config.storage.output_dir)
+    monkeypatch.setattr(history_module, "get_history", lambda: history)
+    tool = await mcp.get_tool("generate_image")
+    assert tool is not None
+    monkeypatch.setattr(tool, "timeout", 0.2)
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "generate_image", {"prompt": "a cat"}, raise_on_error=False
+        )
+    payload = _failed(result)
+    (entry,) = history.list_entries()
+    assert entry["id"] == payload["generation_id"]
+    assert entry["success"] is False
+    assert "timed out" in entry["error"]
+
+
+@pytest.mark.asyncio
 async def test_other_tool_crashes_stay_masked_with_timeout_middleware() -> None:
     """The timeout middleware rewrites only timeouts, not other failures."""
     name = "raise_mcp_error_for_masking_test"
@@ -1849,7 +2023,6 @@ async def test_transform_runs_in_a_worker_thread(
         return original(img)
 
     monkeypatch.setattr(transforms_module, "grayscale", spy)
-    monkeypatch.setattr(history_module, "get_history", lambda: Mock())
 
     async with Client(mcp) as client:
         result = await client.call_tool(
@@ -2063,3 +2236,339 @@ async def test_server_info_reports_limits(isolated_config: Config) -> None:
     assert limits["max_concurrent_billed_calls"] == 4
     assert limits["max_billed_units_per_minute"] == 60
     assert "second of video" in limits["unit"]
+
+
+# ------------------------------------------------------------------
+# Optional resource_link blocks (PIXELFORGE_RESOURCE_LINKS)
+# ------------------------------------------------------------------
+
+FILE_TOOLS = {*OUTPUT_TOOLS, "batch_generate"}
+
+
+def test_catalog_marks_every_file_tool() -> None:
+    assert set(file_tools()) == FILE_TOOLS
+
+
+def _rendering(**data: Any) -> AsyncMock:
+    """A fake billed call that writes its output: a PNG, or bytes for video."""
+
+    async def render(**kwargs: Any) -> GenerationResult:
+        out = Path(kwargs["output_path"])
+        if out.suffix == ".png":
+            write_image(out)
+            return GenerationResult(success=True, output="ok", data={})
+        out.write_bytes(b"video bytes")
+        return GenerationResult(
+            success=True, output="ok", data={"video_path": str(out), **data}
+        )
+
+    return AsyncMock(side_effect=render)
+
+
+def _text_and_links(result: CallToolResult) -> list[ResourceLink]:
+    """Assert the JSON text block comes first and equals structuredContent."""
+    assert result.is_error is False, result.structured_content
+    first = result.content[0]
+    assert isinstance(first, TextContent)
+    assert json.loads(first.text) == result.structured_content
+    links = result.content[1:]
+    assert all(isinstance(link, ResourceLink) for link in links)
+    return [link for link in links if isinstance(link, ResourceLink)]
+
+
+def _assert_link(link: ResourceLink, mime_type: str) -> Path:
+    uri = str(link.uri)
+    assert uri.startswith("file://")
+    path = Path(uri.removeprefix("file://"))
+    assert path.is_absolute() and path.is_file()
+    assert link.name == path.name
+    assert link.mime_type == mime_type
+    assert link.size == path.stat().st_size
+    return path
+
+
+async def _generate_two(mode: str) -> CallToolResult:
+    async with Client(mcp, mode=mode) as client:
+        return await client.call_tool(
+            "generate_image", {"prompt": "a red bicycle", "number_of_images": 2}
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_resource_links_off_by_default(
+    mode: str, output_config: Config, fake_client: Mock
+) -> None:
+    """Without the flag a file tool returns only the JSON text block."""
+    fake_client.generate = _rendering()
+    result = await _generate_two(mode)
+    assert _text_and_links(result) == []
+    assert len(result.content) == 1
+    assert len(result.structured_content["images"]) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("value", ["0", "false", "", "off"])
+async def test_resource_links_stay_off_for_false_values(
+    mode: str,
+    value: str,
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, value)
+    fake_client.generate = _rendering()
+    result = await _generate_two(mode)
+    assert len(result.content) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_generate_image_links_each_saved_image(
+    mode: str,
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the flag on: [text, link, link], structuredContent unchanged."""
+    fake_client.generate = _rendering()
+    plain = (await _generate_two(mode)).structured_content
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "1")
+    result = await _generate_two(mode)
+    links = _text_and_links(result)
+    assert len(links) == 2
+    payload = result.structured_content
+    assert payload is not None
+    assert [str(_assert_link(link, "image/png")) for link in links] == [
+        image["path"] for image in payload["images"]
+    ]
+    assert plain is not None
+    without_paths = [
+        {k: v for k, v in image.items() if k != "path"} for image in payload["images"]
+    ]
+    assert without_paths == [
+        {k: v for k, v in image.items() if k != "path"} for image in plain["images"]
+    ]
+    # Only the paths and the per-call generation_id differ between the calls.
+    varying = ("images", "generation_id")
+    assert {k: v for k, v in payload.items() if k not in varying} == {
+        k: v for k, v in plain.items() if k not in varying
+    }
+    assert payload["generation_id"] != plain["generation_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_resource_links_leave_the_output_schema_alone(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with Client(mcp, mode=mode) as client:
+        before = {t.name: t.output_schema for t in await client.list_tools()}
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "true")
+    async with Client(mcp, mode=mode) as client:
+        after = {t.name: t.output_schema for t in await client.list_tools()}
+    assert before == after
+    assert all(schema is not None for schema in after.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", sorted(OUTPUT_TOOLS))
+async def test_every_output_tool_links_its_file(
+    tool: str,
+    output_config: Config,
+    fake_client: Mock,
+    input_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    method, ext = OUTPUT_TOOLS[tool]
+    if method:
+        setattr(fake_client, method, _rendering())
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "yes")
+    args = _output_tool_args(tool, input_dir)
+    for mode in MODES:
+        async with Client(mcp, mode=mode) as client:
+            result = await client.call_tool(tool, args, raise_on_error=False)
+        links = _text_and_links(result)
+        assert len(links) == 1, mode
+        mime_type = "video/mp4" if ext == ".mp4" else "image/png"
+        path = _assert_link(links[0], mime_type)
+        assert path.parent == output_config.storage.output_dir.resolve()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_batch_links_only_saved_images(
+    mode: str,
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def generate(**kwargs: Any) -> GenerationResult:
+        if kwargs["prompt"] == "fails":
+            return _quota_failure()
+        _png(Path(kwargs["output_path"]))
+        return GenerationResult(success=True, output="ok")
+
+    fake_client.generate = AsyncMock(side_effect=generate)
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "1")
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "batch_generate", {"prompts": ["one", "fails", "three"]}
+        )
+    links = _text_and_links(result)
+    payload = result.structured_content
+    assert payload is not None
+    saved = [r["output_path"] for r in payload["results"] if r["success"]]
+    assert len(saved) == 2
+    assert [str(_assert_link(link, "image/png")) for link in links] == saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_failed_call_gets_no_links(
+    mode: str,
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_client.generate = AsyncMock(return_value=_quota_failure())
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "1")
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "generate_image", {"prompt": "a red bicycle"}, raise_on_error=False
+        )
+    _failed(result)
+    assert len(result.content) == 1
+
+
+@pytest.mark.asyncio
+async def test_video_in_cloud_storage_only_gets_no_link(
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A video that only went to a gs:// URI has no local file to link."""
+    fake_client.generate_video = AsyncMock(
+        return_value=GenerationResult(
+            success=True,
+            output="ok",
+            data={
+                "video_path": str(output_config.storage.output_dir / "gone.mp4"),
+                "video_uri": "gs://bucket/clip.mp4",
+            },
+        )
+    )
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "1")
+    async with Client(mcp) as client:
+        result = await client.call_tool("generate_video", {"prompt": "a red bicycle"})
+    assert _text_and_links(result) == []
+    assert result.structured_content["video_uri"] == "gs://bucket/clip.mp4"
+
+
+@pytest.mark.asyncio
+async def test_tools_without_files_get_no_links(
+    isolated_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "1")
+    async with Client(mcp) as client:
+        result = await client.call_tool("get_server_info", {})
+    assert len(result.content) == 1
+
+
+def _closable_api_client() -> Mock:
+    """A cached API client stand-in whose aclose can be checked."""
+    api_client = Mock(spec=ImagenAPIClient)
+    api_client.aclose = AsyncMock()
+    return api_client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_lifespan_closes_cached_api_client(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Session teardown closes the cached API client and forgets it."""
+    api_client = _closable_api_client()
+    monkeypatch.setattr(server_module, "_client", api_client)
+
+    async with Client(mcp, mode=mode):
+        api_client.aclose.assert_not_awaited()
+
+    api_client.aclose.assert_awaited_once()
+    assert server_module._client is None
+
+
+@pytest.mark.asyncio
+async def test_lifespan_without_client_builds_none(
+    isolated_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no API client created, teardown creates none and needs no credentials."""
+    monkeypatch.setattr(server_module, "_client", None)
+    build = Mock(side_effect=AssertionError("get_api_client called"))
+    monkeypatch.setattr(server_module, "get_api_client", build)
+
+    async with Client(mcp) as client:
+        await client.list_tools()
+
+    build.assert_not_called()
+    assert server_module._client is None
+
+
+@pytest.mark.asyncio
+async def test_sequential_sessions_never_reuse_a_closed_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each session ends with no cached client, so the next one builds afresh."""
+    first, second = _closable_api_client(), _closable_api_client()
+    monkeypatch.setattr(server_module, "_client", first)
+
+    async with Client(mcp):
+        pass
+    assert server_module._client is None
+    first.aclose.assert_awaited_once()
+
+    async with Client(mcp):
+        monkeypatch.setattr(server_module, "_client", second)
+    assert server_module._client is None
+    second.aclose.assert_awaited_once()
+    first.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_teardown_closes_client_built_during_session(
+    isolated_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client built by get_api_client in a session is closed when it ends."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setattr(server_module, "_client", None)
+
+    async with Client(mcp):
+        built = server_module.get_api_client()
+        sdk = built._get_genai_client()
+        assert server_module.get_api_client() is built
+
+    assert server_module._client is None
+    assert built._genai_client is None
+    async with Client(mcp):
+        rebuilt = server_module.get_api_client()
+        assert rebuilt is not built
+        assert rebuilt._get_genai_client() is not sdk
+    assert server_module._client is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_get_server_info_works_without_credentials(
+    mode: str, isolated_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Startup, get_server_info and teardown need no credentials."""
+    monkeypatch.setattr(server_module, "_client", None)
+
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool("get_server_info", {})
+
+    assert result.is_error is False
+    assert result.structured_content is not None
+    assert result.structured_content["success"] is True
+    assert server_module._client is None

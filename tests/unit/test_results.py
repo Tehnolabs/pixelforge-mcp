@@ -524,7 +524,7 @@ async def test_missing_video_file_is_an_error(fake_client: Mock) -> None:
     ("tool", "method"),
     [("edit_image", "edit"), ("remove_background", "remove_background")],
 )
-async def test_missing_image_file_is_not_logged(
+async def test_missing_image_file_is_logged_as_a_failure(
     fake_client: Mock,
     history: GenerationHistory,
     tmp_path: Path,
@@ -541,11 +541,22 @@ async def test_missing_image_file_is_not_logged(
     async with Client(mcp) as client:
         result = await client.call_tool(tool, args, raise_on_error=False)
     assert result.is_error is True
-    assert history.list_entries() == []
+    _assert_logged_failure(history, result, tool, "Output file missing")
+
+
+def _assert_logged_failure(
+    history: GenerationHistory, result: Any, tool: str, error: str
+) -> None:
+    """The failed call is one history entry with no output paths."""
+    (entry,) = history.list_entries(tool_filter=tool)
+    assert entry["success"] is False
+    assert entry["output_paths"] == []
+    assert entry["error"].startswith(error)
+    assert result.structured_content["generation_id"] == entry["id"]
 
 
 @pytest.mark.asyncio
-async def test_missing_transform_file_is_not_logged(
+async def test_missing_transform_file_is_logged_as_a_failure(
     fake_client: Mock,
     history: GenerationHistory,
     tmp_path: Path,
@@ -562,7 +573,7 @@ async def test_missing_transform_file_is_not_logged(
     assert result.is_error is True
     assert result.structured_content is not None
     assert result.structured_content["message"].startswith("Output file missing")
-    assert history.list_entries() == []
+    _assert_logged_failure(history, result, "transform_image", "Output file missing")
 
 
 def _lost_video(**kwargs: Any) -> GenerationResult:
@@ -574,7 +585,7 @@ def _lost_video(**kwargs: Any) -> GenerationResult:
 
 
 @pytest.mark.asyncio
-async def test_missing_video_file_is_not_logged(
+async def test_missing_video_file_is_logged_as_a_failure(
     fake_client: Mock, history: GenerationHistory, tmp_path: Path
 ) -> None:
     video = tmp_path / "in.mp4"
@@ -592,11 +603,12 @@ async def test_missing_video_file_is_not_logged(
         )
     assert generated.is_error is True
     assert edited.is_error is True
-    assert history.list_entries() == []
+    _assert_logged_failure(history, generated, "generate_video", "Output file missing")
+    _assert_logged_failure(history, edited, "edit_video", "Output file missing")
 
 
 @pytest.mark.asyncio
-async def test_video_kept_only_at_uri_logs_no_missing_path(
+async def test_video_kept_only_at_uri_logs_the_uri(
     fake_client: Mock, history: GenerationHistory
 ) -> None:
     async def generate_video(**kwargs: Any) -> GenerationResult:
@@ -612,7 +624,10 @@ async def test_video_kept_only_at_uri_logs_no_missing_path(
     assert "video_path" not in result.structured_content
     entries = history.list_entries()
     assert len(entries) == 1
-    assert entries[0]["output_paths"] == []
+    assert entries[0]["output_paths"] == ["gs://bucket/clip.mp4"]
+    assert entries[0]["success"] is True
+    assert entries[0]["model"] == "m"
+    assert result.structured_content["generation_id"] == entries[0]["id"]
 
 
 @pytest.mark.asyncio
@@ -898,3 +913,293 @@ def test_every_skill_field_reference_is_checked() -> None:
             if (skill, ref) not in covered:
                 unchecked.append((skill, ref))
     assert not unchecked, f"add these to SKILL_FIELDS: {sorted(set(unchecked))}"
+
+
+# ------------------------------------------------------------------
+# History: every call of a tool that writes files returns generation_id
+# ------------------------------------------------------------------
+
+HISTORY_TOOLS = sorted(name for name, info in TOOL_CATALOG.items() if info.writes_files)
+
+# The client method each billed file tool calls.
+FILE_TOOL_METHODS = {
+    "generate_image": "generate",
+    "edit_image": "edit",
+    "remove_background": "remove_background",
+    "upscale_image": "upscale",
+    "advanced_edit": "advanced_edit",
+    "batch_generate": "generate",
+    "generate_video": "generate_video",
+    "edit_video": "edit_video",
+}
+
+
+def _file_tool_calls(inputs: Path) -> list[tuple[str, dict[str, Any]]]:
+    return [(n, a) for n, a in _success_calls(inputs) if n in HISTORY_TOOLS]
+
+
+def _generation_ids(payload: dict[str, Any]) -> list[str]:
+    """The IDs a result returns: one per batch item, else the top-level one."""
+    items = payload.get("results")
+    if items and all(item.get("generation_id") for item in items):
+        assert "generation_id" not in payload
+        return [item["generation_id"] for item in items]
+    return [payload["generation_id"]]
+
+
+async def _details(client: Client, generation_id: str) -> dict[str, Any]:
+    result = await client.call_tool(
+        "get_generation_details", {"generation_id": generation_id}
+    )
+    assert result.structured_content is not None
+    entry: dict[str, Any] = result.structured_content["entry"]
+    return entry
+
+
+def test_history_covers_the_nine_file_tools() -> None:
+    assert len(HISTORY_TOOLS) == 9
+    assert all(TOOL_CATALOG[name].writes_history for name in HISTORY_TOOLS)
+    assert set(FILE_TOOL_METHODS) == set(HISTORY_TOOLS) - {"transform_image"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_every_file_tool_logs_its_success(
+    mode: str, fake_client: Mock, history: GenerationHistory, tmp_path: Path
+) -> None:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    schemas = await _tool_schemas()
+    async with Client(mcp, mode=mode) as client:
+        for name, args in _file_tool_calls(inputs):
+            result = await client.call_tool(name, args)
+            payload = _assert_conforms(name, result, schemas)
+            # The JSON text copy carries the same ID.
+            text = result.content[0]
+            assert getattr(text, "type", None) == "text"
+            assert json.loads(getattr(text, "text", "")) == payload
+            ids = _generation_ids(payload)
+            assert len(ids) == (2 if name == "batch_generate" else 1), name
+            for generation_id in ids:
+                assert re.fullmatch(r"[0-9a-f]{32}", generation_id), name
+                entry = await _details(client, generation_id)
+                assert entry["tool"] == name
+                assert entry["success"] is True, name
+                assert entry["error"] is None, name
+                assert entry["output_paths"], name
+                assert entry["timestamp"].endswith("+00:00"), name
+            if "images" in payload and name != "batch_generate":
+                entry = await _details(client, ids[0])
+                assert entry["output_paths"] == [i["path"] for i in payload["images"]]
+            if name in ("generate_video", "edit_video"):
+                entry = await _details(client, ids[0])
+                assert entry["output_paths"] == [payload["video_path"]]
+                assert entry["model"] == "gemini-omni-1.2-flash"
+    edit = history.list_entries(tool_filter="edit_image")[0]
+    assert edit["params"]["prompt"] == "make it blue"
+    assert edit["model"] == "gemini-nano-banana-2.1"
+    assert history.count() == 10  # batch_generate logs each of its 2 prompts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["result", "exception"])
+async def test_every_file_tool_logs_its_failure(
+    failure: str,
+    fake_client: Mock,
+    history: GenerationHistory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed result and a raised error are both logged with the error."""
+    if failure == "result":
+        broken = AsyncMock(
+            return_value=GenerationResult(success=False, output="", error="quota")
+        )
+    else:
+        broken = AsyncMock(side_effect=RuntimeError("quota"))
+    for method in set(FILE_TOOL_METHODS.values()):
+        setattr(fake_client, method, broken)
+
+    def no_transform(*args: Any) -> None:
+        raise RuntimeError("quota")
+
+    monkeypatch.setattr(server_module, "_transform_sync", no_transform)
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    async with Client(mcp) as client:
+        for name, args in _file_tool_calls(inputs):
+            result = await client.call_tool(name, args, raise_on_error=False)
+            assert result.is_error is True, name
+            payload = result.structured_content
+            assert payload is not None and payload["success"] is False, name
+            ids = _generation_ids(payload)
+            assert len(ids) == (2 if name == "batch_generate" else 1), name
+            for generation_id in ids:
+                entry = await _details(client, generation_id)
+                assert entry["tool"] == name
+                assert entry["success"] is False, name
+                assert entry["output_paths"] == [], name
+                assert "quota" in entry["error"], name
+        page = await client.call_tool("list_history", {"limit": 100})
+    assert page.structured_content is not None
+    entries = page.structured_content["entries"]
+    assert len(entries) == 10
+    assert {e["success"] for e in entries} == {False}
+    assert {e["tool"] for e in entries} == set(HISTORY_TOOLS)
+
+
+@pytest.mark.asyncio
+async def test_an_argument_fastmcp_rejects_is_logged_without_an_id(
+    fake_client: Mock, history: GenerationHistory, tmp_path: Path
+) -> None:
+    """FastMCP's own argument errors raise through the middleware: logged, no ID."""
+    source = write_image(tmp_path / "in.png")
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "transform_image",
+            {"image_path": str(source), "operation": "grayscale", "params": {}},
+            raise_on_error=False,
+        )
+    assert result.is_error is True
+    assert result.structured_content is None
+    text = getattr(result.content[0], "text", "")
+    assert "generation_id" not in text
+    (entry,) = history.list_entries()
+    assert entry["tool"] == "transform_image"
+    assert entry["success"] is False
+    assert "params" in entry["error"]
+    assert entry["params"]["operation"] == "grayscale"
+
+
+@pytest.mark.asyncio
+async def test_list_history_shows_successes_and_failures(
+    fake_client: Mock, history: GenerationHistory
+) -> None:
+    async with Client(mcp) as client:
+        ok_result = await client.call_tool("generate_image", {"prompt": "a"})
+        fake_client.generate = AsyncMock(
+            return_value=GenerationResult(success=False, output="", error="quota")
+        )
+        failed = await client.call_tool(
+            "generate_image", {"prompt": "b"}, raise_on_error=False
+        )
+        page = await client.call_tool("list_history", {})
+    assert page.structured_content is not None
+    newest, oldest = page.structured_content["entries"]
+    assert failed.structured_content is not None
+    assert ok_result.structured_content is not None
+    assert newest["id"] == failed.structured_content["generation_id"]
+    assert newest["success"] is False
+    assert newest["error"] == "All image generations failed: quota"
+    assert oldest["id"] == ok_result.structured_content["generation_id"]
+    assert oldest["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_partial_generate_image_logs_its_errors(
+    fake_client: Mock, history: GenerationHistory
+) -> None:
+    written = _image_call("Image generated")
+    calls = 0
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            return GenerationResult(success=False, output="", error="quota")
+        result: GenerationResult = await written(**kwargs)
+        return result
+
+    fake_client.generate = AsyncMock(side_effect=generate)
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "generate_image", {"prompt": "a", "number_of_images": 2}
+        )
+    payload = result.structured_content
+    assert payload is not None and payload["partial_failure"] is True
+    (entry,) = history.list_entries()
+    assert entry["id"] == payload["generation_id"]
+    assert entry["success"] is True
+    assert entry["error"] == "quota"
+    assert entry["output_paths"] == [payload["images"][0]["path"]]
+
+
+@pytest.mark.asyncio
+async def test_invalid_input_is_logged(
+    fake_client: Mock, history: GenerationHistory
+) -> None:
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "generate_image", {"prompt": "   "}, raise_on_error=False
+        )
+    assert result.is_error is True
+    assert result.structured_content is not None
+    (entry,) = history.list_entries()
+    assert entry["id"] == result.structured_content["generation_id"]
+    assert entry["success"] is False
+    assert entry["error"].startswith("Invalid input")
+    assert entry["params"] == {"prompt": "   "}
+    fake_client.generate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_batch_rejected_before_any_prompt_gets_one_id(
+    fake_client: Mock, history: GenerationHistory
+) -> None:
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "batch_generate", {"prompts": ["a", " "]}, raise_on_error=False
+        )
+    assert result.is_error is True
+    payload = result.structured_content
+    assert payload is not None
+    (entry,) = history.list_entries()
+    assert entry["id"] == payload["generation_id"]
+    assert entry["tool"] == "batch_generate"
+    assert entry["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_billed_call_refusal_is_logged(
+    fake_client: Mock, history: GenerationHistory, output_config: Config
+) -> None:
+    output_config.limits.max_billed_units_per_minute = 1
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "generate_image",
+            {"prompt": "a", "number_of_images": 2},
+            raise_on_error=False,
+        )
+    assert result.is_error is True
+    payload = result.structured_content
+    assert payload is not None and "retry_after_seconds" in payload
+    (entry,) = history.list_entries()
+    assert entry["id"] == payload["generation_id"]
+    assert entry["success"] is False
+    assert entry["params"]["number_of_images"] == 2
+    fake_client.generate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_unknown_generation_id_is_an_error(history: GenerationHistory) -> None:
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "get_generation_details",
+            {"generation_id": "0" * 32},
+            raise_on_error=False,
+        )
+    assert result.is_error is True
+    assert result.structured_content is not None
+    assert result.structured_content["success"] is False
+    assert "not found" in result.structured_content["message"]
+
+
+@pytest.mark.asyncio
+async def test_local_tools_return_no_generation_id(
+    history: GenerationHistory,
+) -> None:
+    async with Client(mcp) as client:
+        result = await client.call_tool("list_templates", {})
+    assert result.structured_content is not None
+    assert "generation_id" not in result.structured_content
+    assert history.count() == 0

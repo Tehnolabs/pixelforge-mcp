@@ -20,7 +20,7 @@ An MCP server for AI-powered image generation, editing, analysis, and transforma
 - **Parallel multi-image generation** via asyncio.gather
 - **Image transforms** — crop, resize, rotate, flip, blur, sharpen, grayscale, watermark
 - **Prompt template library** — 24 curated templates across 10 categories
-- **Generation history** — full audit trail with search and pagination
+- **Generation history** — every call of the nine tools that write files is logged, success or failure, and returns a `generation_id`; browse with `list_history`, look one up with `get_generation_details`
 - **Batch processing** — generate up to 10 images in parallel
 - **Generative upscale and mode-driven editing** — upscale to the next 1K/2K/4K tier, inpaint, outpaint, background swap, style transfer, product shots
 - **Two backends** — Gemini API key, or Vertex AI with a service account / Application Default Credentials
@@ -218,15 +218,18 @@ Verify by asking your client for `get_server_info`: `backend.name` should be `ve
 
 `get_server_info` reports the active backend under `backend.name`.
 
+The Google client is created on the first tool call that needs it, so startup and `get_server_info` need no credentials, and it is closed when the session ends; the next session in the same process creates a new one.
+
 ### File access
 
-Generated files go to one output directory, and `get_server_info` reports it as an absolute path under `storage.output_directory`. Three optional variables control file access from the server side:
+Generated files go to one output directory, and `get_server_info` reports it as an absolute path under `storage.output_directory`. Four optional variables control file access from the server side:
 
 | Variable | Default | Effect |
 |----------|---------|--------|
 | `PIXELFORGE_OUTPUT_DIR` | `generated_images` under the server's working directory | Where every tool writes |
 | `PIXELFORGE_ALLOWED_INPUT_DIRS` | Off | Folders input images and videos must come from (`:`-separated, `;` on Windows); the output directory is always readable |
 | `PIXELFORGE_CONFIG` | `config/config.yaml` | YAML configuration file (standalone installs) |
+| `PIXELFORGE_RESOURCE_LINKS` | Off | `1` adds a `resource_link` (`file://` URI, name, MIME type, size) for each saved image or video after the JSON text of a tool result. Host support varies, so it is off by default |
 
 A tool given an `output_filename` that already exists fails before calling Google unless you pass `overwrite=true`. Input images must be real PNG, JPEG or WEBP files up to 70 MB; videos up to 70 MB, since a video is sent base64-encoded inside Google's 100 MB request limit. Details: [File access](docs/configuration.md#file-access).
 
@@ -240,7 +243,7 @@ A tool given an `output_filename` that already exists fails before calling Googl
 | `edit_image` | Modify existing images with text prompts |
 | `remove_background` | Remove image background (subject on flat white, no alpha channel) |
 | `transform_image` | Crop, resize, rotate, flip, blur, sharpen, grayscale, or watermark |
-| `batch_generate` | Generate up to 10 images in parallel from multiple prompts (all inputs checked before any call; each image logged to history) |
+| `batch_generate` | Generate up to 10 images in parallel from multiple prompts (all inputs checked before any call; each prompt logged to history with its own `generation_id`) |
 | `upscale_image` | Generative upscale to the next 1K/2K/4K tier (re-render with a Gemini image model) |
 | `advanced_edit` | Inpainting, outpainting, background swap, style transfer, product shots (prompt-driven, optional mask guidance) |
 | `generate_video` | Generate 3-15s MP4 video + stereo audio via `gemini-omni-1.2-flash` (`360p`/`720p`/`1080p`/`4K`, frame interpolation, up to 6 reference images) |
@@ -273,16 +276,18 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 
 | Tool | Description |
 |------|-------------|
-| `list_history` | Browse generation history with pagination and filtering |
-| `get_generation_details` | Get full details of a specific generation |
+| `list_history` | Browse generation history, newest first (1-100 entries per page, optional tool filter) |
+| `get_generation_details` | Get one history entry by the `generation_id` a tool returned |
+
+Every call of `generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit`, `generate_video` and `edit_video` is one history entry, and `batch_generate` logs one entry per prompt. Failures are logged too (`success: false` with the `error`), including invalid input, billed-call refusals and tool timeouts; a cancelled call returns nothing and is not logged. An argument FastMCP rejects before the tool runs (wrong type, missing or unknown) and an unexpected crash, which reaches the client only as `Error calling tool '<name>'`, are logged with `success: false` and the error too, but the client gets no `generation_id` for them; find them with `list_history`. Each of these tools returns the entry's `generation_id` (a 32-character hex ID) on success and on failure; `batch_generate` returns one per `results[]` item, and a top-level one only when it stopped before any prompt ran. Entries record the call's arguments, the saved files (or the `gs://` `video_uri`), the model, the error and a UTC timestamp. They stay in `.pixelforge_history.json` in the output directory until you delete that file. See [Generation history](docs/configuration.md#generation-history).
 
 ### Results
 
-Every tool advertises a typed `outputSchema`, and every success returns structured content that matches it, with a JSON text copy. All results carry `success` and `message` (analysis and utility tools now set `message` on success too) and an optional `warnings` list. The image tools (`generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit`) share one shape: `images[]` with the absolute `path`, `size_bytes` and `mime_type` of each saved file, so read `images[0].path` from any of them. `output_path` (on `transform_image`, `upscale_image` and `advanced_edit`) and the top-level `size_bytes` of `transform_image` are deprecated aliases kept for one minor release. `generate_video` and `edit_video` return `video_path` or `video_uri`; `batch_generate` returns `results[]` with one `output_path` or `error` per prompt; `get_generation_details` returns the history entry under `entry` (its keys are also copied to the top level for one minor release). A file the API reported as saved but that is not on disk is never dropped silently: a single-output call fails, a multi-image `generate_image` reports it in `errors` with `partial_failure`, and a `batch_generate` item fails. Model-generated lists (`extract_text` `blocks`, `detect_objects` `detections`, `evaluate_image` `answers`) declare the fields they usually carry and allow any other key. See [Result schemas](docs/configuration.md#result-schemas).
+Every tool advertises a typed `outputSchema`, and every success returns structured content that matches it, with a JSON text copy. All results carry `success` and `message` (analysis and utility tools now set `message` on success too) and an optional `warnings` list. The image tools (`generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit`) share one shape: `images[]` with the absolute `path`, `size_bytes` and `mime_type` of each saved file, so read `images[0].path` from any of them. `output_path` (on `transform_image`, `upscale_image` and `advanced_edit`) and the top-level `size_bytes` of `transform_image` are deprecated aliases kept for one minor release. `generate_video` and `edit_video` return `video_path` or `video_uri`; `batch_generate` returns `results[]` with one `output_path` or `error` per prompt; `get_generation_details` returns the history entry under `entry` (its keys are also copied to the top level for one minor release). The tools that write files also return `generation_id`, on failures too. A file the API reported as saved but that is not on disk is never dropped silently: a single-output call fails, a multi-image `generate_image` reports it in `errors` with `partial_failure`, and a `batch_generate` item fails. Model-generated lists (`extract_text` `blocks`, `detect_objects` `detections`, `evaluate_image` `answers`) declare the fields they usually carry and allow any other key. See [Result schemas](docs/configuration.md#result-schemas).
 
 ### Errors
 
-A call that fails inside a tool comes back as an MCP error result (`isError: true`). Its structured content and text block carry the same payload every tool has always used: `{"success": false, "message": "..."}`, plus tool-specific fields such as `errors` (`generate_image`), `results` (`batch_generate`) or `available_templates` (`apply_template`). Arguments that pass the type checks but fail a tool's validation rules read `Invalid input: <field>: <reason>` with that payload; a list item names its position, as in `Invalid input: prompts[1]: Prompt cannot be empty`. Arguments of the wrong type and missing required arguments are rejected by the MCP framework before the tool runs: they come back as `isError: true` with plain text from the framework, no structured content and no `success` field. Partial successes are not errors: `generate_image` with `partial_failure` and a `batch_generate` run with at least one image keep `isError: false` and `success: true`. An unexpected server bug is reported as `Error calling tool '<name>'`; the details stay in the server log on stderr.
+A call that fails inside a tool comes back as an MCP error result (`isError: true`). Its structured content and text block carry the same payload every tool has always used: `{"success": false, "message": "..."}`, plus tool-specific fields such as `errors` (`generate_image`), `results` (`batch_generate`) or `available_templates` (`apply_template`). Arguments that pass the type checks but fail a tool's validation rules read `Invalid input: <field>: <reason>` with that payload; a list item names its position, as in `Invalid input: prompts[1]: Prompt cannot be empty`. Arguments of the wrong type and missing required arguments are rejected by the MCP framework before the tool runs: they come back as `isError: true` with plain text from the framework, no structured content and no `success` field. Partial successes are not errors: `generate_image` with `partial_failure` and a `batch_generate` run with at least one image keep `isError: false` and `success: true`. An unexpected server bug is reported as `Error calling tool '<name>'`; the details stay in the server log on stderr. The log goes to stderr only, at `server.log_level` (default `INFO`), and records prompt text only at `DEBUG`; see [Logging](docs/configuration.md#optional-yaml-configuration-file).
 
 ### Progress
 
@@ -326,6 +331,10 @@ Every tool declares MCP annotations so hosts can decide when to ask for confirma
 | Can replace a file named by `output_filename` when `overwrite=true`, local | `transform_image` |
 
 Tools that call Google carry the `billed` tag, and every tool has one group tag (`generation`, `video`, `analysis`, `utility` or `history`). Read-only analysis tools may run without a confirmation prompt in some hosts even though they upload the image and are billed: see [Tool annotations](docs/configuration.md#tool-annotations).
+
+### Response caching
+
+The tool list never changes while the server runs, so on the 2026-07-28 protocol `tools/list` and `server/discover` carry a cache hint (`ttlMs` 3600000, `cacheScope` `private`): a client with response caching on may reuse the list for up to an hour. Older clients see no change. See [Response caching](docs/configuration.md#response-caching).
 
 ## Model Selection
 

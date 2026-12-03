@@ -266,7 +266,6 @@ class GenerationResult:
     success: bool
     output: str
     error: Optional[str] = None
-    images: Optional[List[Image.Image]] = None
     image_paths: Optional[List[str]] = None
     data: Optional[Dict[str, Any]] = None
 
@@ -421,6 +420,27 @@ class ImagenAPIClient:
                 )
             )
         return self._video_client
+
+    async def aclose(self) -> None:
+        """Close the google-genai clients that were created. Safe to call twice.
+
+        Each ``genai.Client`` holds an async and a sync HTTP client, and
+        neither close covers the other, so both run. A client that was never
+        created is skipped, so closing needs no credentials. A failed close is
+        logged and the remaining clients are still closed.
+        """
+        clients = [c for c in (self._genai_client, self._video_client) if c is not None]
+        self._genai_client = None
+        self._video_client = None
+        for client in clients:
+            try:
+                await client.aio.aclose()
+            except Exception as e:
+                logger.warning("Closing the async google-genai client failed: %s", e)
+            try:
+                client.close()
+            except Exception as e:
+                logger.warning("Closing the sync google-genai client failed: %s", e)
 
     # ------------------------------------------------------------------
     # Helpers
@@ -1130,7 +1150,6 @@ class ImagenAPIClient:
                 return GenerationResult(
                     success=True,
                     output=(f"Image generated successfully at {output_path}"),
-                    images=images,
                     image_paths=[str(output_path)],
                     data=data,
                 )
@@ -1280,7 +1299,6 @@ class ImagenAPIClient:
                 return GenerationResult(
                     success=True,
                     output=f"Image edited successfully at {output_path}",
-                    images=images,
                     image_paths=[str(output_path)],
                     data=edit_data,
                 )
@@ -1804,7 +1822,6 @@ class ImagenAPIClient:
                     f"Image upscaled ({upscale_factor}, {image_size}) to "
                     f"{output_path}"
                 ),
-                images=[result_img],
                 image_paths=[str(output_path)],
                 data={
                     "upscale_factor": upscale_factor,
@@ -1933,7 +1950,6 @@ class ImagenAPIClient:
             return GenerationResult(
                 success=True,
                 output=f"Advanced edit ({edit_mode}) applied to {output_path}",
-                images=[result_img],
                 image_paths=[str(output_path)],
                 data=data,
             )

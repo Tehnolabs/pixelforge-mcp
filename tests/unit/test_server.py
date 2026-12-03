@@ -1,7 +1,11 @@
 """Unit tests for MCP server handlers."""
 
 import asyncio
+import json
+import logging
 import os
+import subprocess
+import sys
 
 os.environ.setdefault("GOOGLE_API_KEY", "test-placeholder-key")
 
@@ -14,7 +18,7 @@ import pytest
 from fastmcp.tools import ToolResult
 
 from pixelforge_mcp import server as server_module
-from pixelforge_mcp.catalog import TOOL_CATALOG, history_tools
+from pixelforge_mcp.catalog import TOOL_CATALOG, file_tools, history_tools
 from pixelforge_mcp.config import (
     VERSION,
     Config,
@@ -1048,10 +1052,10 @@ class TestGetServerInfo:
         assert "no alpha" in features["background_removal"]
 
     def test_catalog_history_flags_match_history_logging(self):
-        """writes_history is true exactly for tools that log to history."""
-        source = Path(server_module.__file__).read_text()
-        logged = set(re.findall(r'\btool="(\w+)"', source))
-        assert logged == set(history_tools())
+        """Every tool that writes files logs to history, and only those."""
+        assert set(history_tools()) == set(file_tools())
+        assert server_module.HISTORY_TOOLS == frozenset(history_tools())
+        assert len(history_tools()) == 9
 
     @patch("pixelforge_mcp.server.get_config")
     def test_version_ignores_config_file_value(self, mock_config, tmp_path):
@@ -1496,7 +1500,7 @@ class TestBatchGenerateHandler:
     @pytest.mark.asyncio
     @patch("pixelforge_mcp.server.get_api_client")
     @patch("pixelforge_mcp.server.get_config")
-    async def test_each_success_is_logged_to_history(
+    async def test_each_prompt_is_logged_to_history(
         self, mock_config, mock_get_client, tmp_path
     ):
         mock_config.return_value.storage.output_dir = tmp_path
@@ -1504,7 +1508,7 @@ class TestBatchGenerateHandler:
 
         async def generate(**kwargs: Any) -> GenerationResult:
             if kwargs["prompt"] == "fails":
-                return GenerationResult(success=False, error="quota")
+                return GenerationResult(success=False, output="", error="quota")
             Path(kwargs["output_path"]).write_bytes(b"png")
             return GenerationResult(success=True, output="ok")
 
@@ -1530,13 +1534,21 @@ class TestBatchGenerateHandler:
         assert [r["prompt"] for r in result["results"]] == ["one", "fails", "three"]
 
         entries = history.list_entries(limit=10)
-        assert len(entries) == 2
+        assert len(entries) == 3
         assert {e["tool"] for e in entries} == {"batch_generate"}
-        assert sorted(e["params"]["batch_index"] for e in entries) == [0, 2]
+        assert sorted(e["params"]["batch_index"] for e in entries) == [0, 1, 2]
         assert {e["model"] for e in entries} == {"gemini-3.1-flash-lite-image"}
         logged = {p for e in entries for p in e["output_paths"]}
         returned = {r["output_path"] for r in result["results"] if r["success"]}
         assert logged == returned
+        by_id = {e["id"]: e for e in entries}
+        ids = [r["generation_id"] for r in result["results"]]
+        assert len(set(ids)) == 3 and set(ids) == set(by_id)
+        for item in result["results"]:
+            entry = by_id[item["generation_id"]]
+            assert entry["success"] is item["success"]
+            assert entry["error"] == item["error"]
+        assert by_id[ids[1]]["error"] == "quota"
 
         # The preset resolved case-insensitively and reached the client.
         kwargs = client.generate.await_args.kwargs
@@ -1664,20 +1676,23 @@ class TestToolCount:
 
     @pytest.mark.asyncio
     async def test_server_and_every_tool_expose_brand_icons(self):
-        """FastMCP server and every registered tool carry PNG and SVG data-URI icons."""
-        from pixelforge_mcp.icons import SERVER_ICONS, WEBSITE_URL
+        """The server carries PNG and SVG icons; every tool one small PNG."""
+        from pixelforge_mcp.icons import SERVER_ICONS, TOOL_ICONS, WEBSITE_URL
 
         assert server_module.mcp.website_url == WEBSITE_URL
+        assert server_module.mcp.icons == SERVER_ICONS
         assert len(SERVER_ICONS) == 3
         mime_types = [icon.mime_type for icon in SERVER_ICONS]
         assert mime_types == ["image/png", "image/png", "image/svg+xml"]
-        for icon in SERVER_ICONS:
+        for icon in SERVER_ICONS + TOOL_ICONS:
             assert icon.src.startswith(f"data:{icon.mime_type};base64,")
+        assert [icon.mime_type for icon in TOOL_ICONS] == ["image/png"]
+        assert [icon.sizes for icon in TOOL_ICONS] == [["32x32"]]
 
         tools = await server_module.mcp.list_tools()
         assert len(tools) == 22
         for tool in tools:
-            assert tool.icons is not None and len(tool.icons) == 3, tool.name
+            assert tool.icons == TOOL_ICONS, tool.name
 
     @pytest.mark.asyncio
     @patch("pixelforge_mcp.server.get_api_client")
@@ -1713,6 +1728,173 @@ class TestToolCount:
         assert [e["model"] for e in cost["estimates"]] == ["gemini-decision-1"]
 
 
+@pytest.fixture
+def restore_logging():
+    """Undo the root and HTTP logger changes main() makes in this process."""
+    root = logging.getLogger()
+    handlers = list(root.handlers)
+    level = root.level
+    http_levels = {
+        name: logging.getLogger(name).level for name in server_module.HTTP_LOGGERS
+    }
+    yield
+    for handler in root.handlers:
+        if handler not in handlers:
+            root.removeHandler(handler)
+    root.setLevel(level)
+    for name, http_level in http_levels.items():
+        logging.getLogger(name).setLevel(http_level)
+
+
+# Runs in a fresh interpreter so pytest's own root handlers stay out of the
+# count. Prints the root logger state after import, then after main().
+_LOGGING_PROBE = """
+import json, logging, sys
+from unittest import mock
+import pixelforge_mcp.server as server
+root = logging.getLogger()
+state = {"import_handlers": len(root.handlers), "import_level": root.level}
+with mock.patch.object(server.mcp, "run"):
+    server.main()
+state["handlers"] = [
+    {
+        "type": type(h).__name__,
+        "stderr": getattr(h, "stream", None) is sys.stderr,
+        "format": h.formatter._fmt if h.formatter else None,
+    }
+    for h in root.handlers
+]
+state["level"] = logging.getLevelName(root.level)
+state["httpx2"] = logging.getLogger("httpx2").getEffectiveLevel()
+state["httpx"] = logging.getLogger("httpx").getEffectiveLevel()
+print(json.dumps(state))
+"""
+
+
+def _run_logging_probe(tmp_path: Path, log_level: str) -> Dict[str, Any]:
+    """Run _LOGGING_PROBE with server.log_level from a temporary config file."""
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(f'server:\n  log_level: "{log_level}"\n')
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith(("FASTMCP_", "PIXELFORGE_"))
+    }
+    env["PIXELFORGE_CONFIG"] = str(config_file)
+    env["PIXELFORGE_OUTPUT_DIR"] = str(tmp_path / "out")
+    env["FASTMCP_CHECK_FOR_UPDATES"] = "off"
+    result = subprocess.run(
+        [sys.executable, "-c", _LOGGING_PROBE],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=60,
+        check=True,
+    )
+    state: Dict[str, Any] = json.loads(result.stdout.strip().splitlines()[-1])
+    state["stderr"] = result.stderr
+    return state
+
+
+class TestLoggingSetup:
+    """Logging is configured by main(), on stderr, never at import."""
+
+    def test_import_adds_no_root_handler(self, tmp_path):
+        state = _run_logging_probe(tmp_path, "INFO")
+        assert state["import_handlers"] == 0
+        assert state["import_level"] == logging.WARNING
+
+    def test_main_adds_one_stderr_handler_at_configured_level(self, tmp_path):
+        state = _run_logging_probe(tmp_path, "ERROR")
+        assert state["handlers"] == [
+            {
+                "type": "StreamHandler",
+                "stderr": True,
+                "format": server_module.LOG_FORMAT,
+            }
+        ]
+        assert state["level"] == "ERROR"
+        # The startup lines are INFO, so the ERROR level hides them.
+        assert "Starting pixelforge-mcp" not in state["stderr"]
+
+    def test_info_level_hides_http_request_logs(self, tmp_path):
+        state = _run_logging_probe(tmp_path, "INFO")
+        assert state["level"] == "INFO"
+        assert state["httpx2"] == logging.WARNING
+        assert state["httpx"] == logging.WARNING
+        assert f"Starting pixelforge-mcp v{VERSION}" in state["stderr"]
+
+    def test_debug_level_keeps_http_request_logs(self, tmp_path):
+        state = _run_logging_probe(tmp_path, "debug")
+        assert state["level"] == "DEBUG"
+        assert state["httpx2"] == logging.DEBUG
+        assert state["httpx"] == logging.DEBUG
+
+
+PROMPT = "a secret lighthouse prompt"
+
+
+async def _call_prompt_tool(name: str, tmp_path: Path) -> None:
+    """Call a prompt-taking tool with a mocked API client."""
+    config = Mock()
+    config.storage.output_dir = tmp_path
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        kwargs["output_path"].write_bytes(b"fake image data")
+        return GenerationResult(success=True, output="ok", data={})
+
+    client = Mock()
+    client.generate = AsyncMock(side_effect=generate)
+    client.generate_video = AsyncMock(
+        return_value=GenerationResult(success=False, output="", error="quota")
+    )
+    client.optimize_prompt = AsyncMock(
+        return_value=GenerationResult(
+            success=True,
+            output="better",
+            data={"original_prompt": PROMPT, "enhanced_prompt": "better"},
+        )
+    )
+    with (
+        patch.object(server_module, "get_config", return_value=config),
+        patch.object(server_module, "get_api_client", return_value=client),
+        patch("pixelforge_mcp.utils.history.get_history"),
+    ):
+        handler = getattr(server_module, name)
+        await handler(prompt=PROMPT)
+
+
+PROMPT_TOOLS = ["generate_image", "generate_video", "optimize_prompt"]
+
+
+class TestPromptLogging:
+    """Prompt text is logged only at DEBUG."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", PROMPT_TOOLS)
+    async def test_info_logs_omit_prompt(self, name, tmp_path, caplog):
+        with caplog.at_level(logging.INFO):
+            await _call_prompt_tool(name, tmp_path)
+        server_records = [r for r in caplog.records if r.name == server_module.__name__]
+        assert server_records, "the tool logs its start at INFO"
+        for record in caplog.records:
+            assert PROMPT not in record.getMessage()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", PROMPT_TOOLS)
+    async def test_debug_logs_include_prompt(self, name, tmp_path, caplog):
+        with caplog.at_level(logging.DEBUG, logger=server_module.__name__):
+            await _call_prompt_tool(name, tmp_path)
+        debug = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.DEBUG and r.name == server_module.__name__
+        ]
+        assert any(PROMPT in message for message in debug)
+
+
+@pytest.mark.usefixtures("restore_logging")
 class TestMain:
     """The console entry point."""
 
