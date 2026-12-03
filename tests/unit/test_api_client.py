@@ -245,7 +245,8 @@ class TestImagenAPIClient:
         # Verify generate_content was called with image + prompt
         call_kwargs = mock_client.aio.models.generate_content.call_args[1]
         assert call_kwargs["contents"][1] == "add clouds"
-        assert isinstance(call_kwargs["contents"][0], Image.Image)
+        assert isinstance(call_kwargs["contents"][0], types.Part)
+        assert call_kwargs["contents"][0].inline_data.mime_type == "image/png"
 
     @pytest.mark.asyncio
     async def test_edit_failure(self, tmp_path):
@@ -1352,7 +1353,8 @@ class TestCallTextModelWithImage:
         # Contents should be [image, prompt]
         contents = call_kwargs["contents"]
         assert len(contents) == 2
-        assert isinstance(contents[0], Image.Image)
+        assert isinstance(contents[0], types.Part)
+        assert contents[0].inline_data.data == image_path.read_bytes()
         assert contents[1] == "Describe this image"
 
     @pytest.mark.asyncio
@@ -1503,7 +1505,8 @@ class TestAdvancedEdit:
         kwargs = mock_client.aio.models.generate_content.call_args.kwargs
         assert kwargs["model"] == "gemini-nano-banana-2.1"
         source, instruction = kwargs["contents"]
-        assert isinstance(source, Image.Image)
+        assert isinstance(source, types.Part)
+        assert source.inline_data.mime_type == "image/png"
         assert instruction == EDIT_MODE_INSTRUCTIONS[mode].format(
             prompt="a red balloon"
         )
@@ -1538,8 +1541,10 @@ class TestAdvancedEdit:
         assert result.success is True
         contents = mock_client.aio.models.generate_content.call_args.kwargs["contents"]
         assert len(contents) == 4
-        assert isinstance(contents[0], Image.Image)
-        assert isinstance(contents[1], Image.Image)
+        assert isinstance(contents[0], types.Part)
+        assert isinstance(contents[1], types.Part)
+        assert contents[0].inline_data.data == image_path.read_bytes()
+        assert contents[1].inline_data.data == mask_path.read_bytes()
         assert contents[2] == MASK_INSTRUCTION
         assert contents[3] == EDIT_MODE_INSTRUCTIONS["inpaint_removal"].format(
             prompt="the object"
@@ -2097,8 +2102,9 @@ class TestUpscale:
         kwargs = mock_client.aio.models.generate_content.call_args.kwargs
         assert kwargs["model"] == "gemini-nano-banana-2.1"
         source, instruction = kwargs["contents"]
-        assert isinstance(source, Image.Image)
-        assert source.size == (1024, 1024)
+        assert isinstance(source, types.Part)
+        assert source.inline_data.data == image_path.read_bytes()
+        assert result.data["source_size"] == [1024, 1024]
         assert instruction == UPSCALE_INSTRUCTION
         config = kwargs["config"]
         assert config.response_modalities == ["IMAGE"]
