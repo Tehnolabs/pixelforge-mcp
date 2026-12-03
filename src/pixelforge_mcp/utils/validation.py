@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from typing import Annotated, Any, Dict, Iterable, List, Optional, TypedDict
 
+from PIL import Image as PILImage
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -11,6 +12,8 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+from pixelforge_mcp.config import ALLOWED_INPUT_DIRS_ENV, get_config
 
 # Supported aspect ratios
 ASPECT_RATIOS = [
@@ -377,17 +380,112 @@ QUALITY_PRESETS: Dict[str, QualityPreset] = {
 # Valid image file extensions
 VALID_IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp"]
 
+# Image formats accepted by content, as Pillow names them. Pillow opens
+# many more (GIF, BMP, TIFF, ...), so the list is checked explicitly.
+# Pillow reports a JPEG carrying an MPF (multi-picture) segment, common in
+# camera and phone photos, as "MPO"; its first frame is an ordinary JPEG.
+ALLOWED_IMAGE_FORMATS = ("PNG", "JPEG", "WEBP", "MPO")
 
-def _validate_image_path(v: str) -> str:
-    """Validate an image path exists and has a valid format."""
-    path = Path(v)
-    if not path.exists():
-        raise ValueError(f"Image not found: {v}")
+# Gemini caps an inline request at 100 MB. Files sent inline are base64
+# encoded, which adds a third, so the raw bytes of one request must stay
+# under about 75 MB.
+MAX_INLINE_REQUEST_BYTES = 100 * 1024 * 1024
+
+# Input size caps. Most image tools decode the file and send a re-encoded
+# image, so the image cap only has to admit the server's own 4K PNG output
+# (about 50 MB for a photographic 4096 x 4096 RGB image). Videos are always
+# sent inline; 70 MB encodes to about 93 MB, leaving room for the prompt.
+MAX_INPUT_IMAGE_BYTES = 70 * 1024 * 1024
+MAX_INPUT_VIDEO_BYTES = 70 * 1024 * 1024
+
+
+def _megabytes(n: int) -> str:
+    return f"{n // (1024 * 1024)} MB"
+
+
+def _base64_size(n: int) -> int:
+    return 4 * ((n + 2) // 3)
+
+
+def check_inline_request_size(paths: Iterable[Optional[str]]) -> None:
+    """Refuse files whose combined base64 encoding exceeds the request cap.
+
+    For tools that send the raw file bytes inline (evaluate_image and the
+    video tools), so an oversized request fails before any billed call.
+    """
+    total = 0
+    for p in paths:
+        if p is None:
+            continue
+        try:
+            total += _base64_size(Path(p).stat().st_size)
+        except OSError as e:
+            raise ValueError(f"Cannot read input file: {p}") from e
+    if total > MAX_INLINE_REQUEST_BYTES:
+        raise ValueError(
+            "Input files are too large to send together: encoded they come to "
+            f"{total / (1024 * 1024):.0f} MB, over the "
+            f"{_megabytes(MAX_INLINE_REQUEST_BYTES)} Gemini request limit"
+        )
+
+
+def _input_roots() -> List[Path]:
+    """Directories inputs may come from; empty when no allowlist is set.
+
+    The output directory is always included when the allowlist is set, so
+    the server can read back files it wrote (generate, then edit).
+    """
+    storage = get_config().storage
+    if not storage.allowed_input_dirs:
+        return []
+    return [*storage.allowed_input_dirs, storage.output_dir]
+
+
+def _resolve_input(v: str, kind: str) -> Path:
+    """Resolve an input path and check it against the server's allowlist.
+
+    The path is made absolute with symlinks followed, so a link inside an
+    allowed directory that points outside it is rejected. Every failure is
+    a ValueError, which pydantic reports as a validation error.
+    """
+    try:
+        path = Path(v).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError) as e:  # missing file, symlink loop
+        raise ValueError(f"{kind} not found: {v}") from e
     if not path.is_file():
         raise ValueError(f"Path is not a file: {v}")
+    allowed = _input_roots()
+    if allowed and not any(path.is_relative_to(d) for d in allowed):
+        raise ValueError(f"{v} is outside {ALLOWED_INPUT_DIRS_ENV}")
+    return path
+
+
+def _validate_image_path(v: str) -> str:
+    """Validate an input image by location, suffix, size and content.
+
+    Returns the absolute, symlink-resolved path.
+    """
+    path = _resolve_input(v, "Image")
     if path.suffix.lower() not in VALID_IMAGE_EXTENSIONS:
         raise ValueError(f"Invalid image format: {path.suffix}")
-    return str(path.absolute())
+    try:
+        size = path.stat().st_size
+    except OSError as e:
+        raise ValueError(f"Cannot read image: {v}") from e
+    if size > MAX_INPUT_IMAGE_BYTES:
+        raise ValueError(
+            f"Image is larger than {_megabytes(MAX_INPUT_IMAGE_BYTES)}: {v}"
+        )
+    try:
+        # Reads the header only; the pixels are not decoded here.
+        with PILImage.open(path) as img:
+            detected = img.format
+    except (OSError, PILImage.DecompressionBombError) as e:
+        # UnidentifiedImageError is an OSError.
+        raise ValueError(f"Not a readable PNG, JPEG or WEBP image: {v}") from e
+    if detected not in ALLOWED_IMAGE_FORMATS:
+        raise ValueError(f"{v} is a {detected} image, not PNG, JPEG or WEBP")
+    return str(path)
 
 
 def _validate_prompt_text(v: str) -> str:
@@ -405,6 +503,12 @@ def _validate_optional_prompt(v: Optional[str]) -> Optional[str]:
     if v is None:
         return v
     return _validate_prompt_text(v)
+
+
+OVERWRITE_DESCRIPTION = (
+    "Replace an existing file named output_filename in the output directory. "
+    "Default false: the call fails before any work if the file exists."
+)
 
 
 def _validate_output_filename(v: Optional[str]) -> Optional[str]:
@@ -560,21 +664,28 @@ def is_youtube_url(value: str) -> bool:
 
 
 def _validate_video_file_path(v: str) -> str:
-    """Validate an existing local video path (.mp4, .mov, .webm)."""
+    """Validate a local video by location, suffix (.mp4, .mov, .webm) and size.
+
+    Returns the absolute, symlink-resolved path.
+    """
     v = v.strip()
     if not v:
         raise ValueError("Video path cannot be empty")
-    path = Path(v)
-    if not path.exists():
-        raise ValueError(f"Video file not found: {v}")
-    if not path.is_file():
-        raise ValueError(f"Path is not a file: {v}")
+    path = _resolve_input(v, "Video file")
     if path.suffix.lower() not in VALID_VIDEO_EXTENSIONS:
         raise ValueError(
             f"Invalid video format '{path.suffix}'. "
             f"Must be one of: {', '.join(VALID_VIDEO_EXTENSIONS)}"
         )
-    return v
+    try:
+        size = path.stat().st_size
+    except OSError as e:
+        raise ValueError(f"Cannot read video: {v}") from e
+    if size > MAX_INPUT_VIDEO_BYTES:
+        raise ValueError(
+            f"Video is larger than {_megabytes(MAX_INPUT_VIDEO_BYTES)}: {v}"
+        )
+    return str(path)
 
 
 def _validate_video_reference(v: Optional[str]) -> Optional[str]:
@@ -624,6 +735,10 @@ class GenerateImageInput(BaseModel):
     prompt: str = Field(..., description="Text description of the image to generate")
     output_filename: Optional[str] = Field(
         None, description="Custom filename for the generated image"
+    )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
     )
     aspect_ratio: str = Field(
         "1:1",
@@ -888,6 +1003,10 @@ class EditImageInput(BaseModel):
     input_image_path: str = Field(..., description="Path to the image to edit")
     output_filename: Optional[str] = Field(
         None, description="Custom filename for the edited image"
+    )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
     )
     temperature: float = Field(
         0.7, description="Creativity level (0.0-2.0)", ge=0.0, le=MAX_TEMPERATURE
@@ -1335,6 +1454,11 @@ class EvaluateImageInput(BaseModel):
             )
         return stripped
 
+    @model_validator(mode="after")
+    def check_request_size(self) -> "EvaluateImageInput":
+        check_inline_request_size(self.image_paths)
+        return self
+
 
 class RemoveBackgroundInput(BaseModel):
     """Input validation for background removal."""
@@ -1344,6 +1468,10 @@ class RemoveBackgroundInput(BaseModel):
     )
     output_filename: Optional[str] = Field(
         None, description="Custom filename for the result"
+    )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
     )
     output_format: str = Field(
         "png",
@@ -1401,6 +1529,10 @@ class TransformImageInput(BaseModel):
     )
     output_filename: Optional[str] = Field(
         None, description="Custom filename for the result"
+    )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
     )
     output_format: str = Field("png", description="Output format: png, jpeg, or webp")
 
@@ -1641,6 +1773,10 @@ class UpscaleImageInput(BaseModel):
         "Must support 2K/4K output.",
     )
     output_filename: Optional[str] = Field(None, description="Custom output filename")
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
+    )
     output_format: str = Field("png", description="Output format")
 
     @field_validator("image_path")
@@ -1710,6 +1846,10 @@ class AdvancedEditInput(BaseModel):
         None, description=f"Image model to use (default: {DEFAULT_MODEL})"
     )
     output_filename: Optional[str] = Field(None, description="Custom output filename")
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
+    )
     output_format: str = Field("png", description="Output format")
     thinking_level: Optional[str] = Field(
         None,
@@ -1831,6 +1971,10 @@ class GenerateVideoInput(BaseModel):
     output_filename: Optional[str] = Field(
         None, description="Custom .mp4 filename in the output directory"
     )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
+    )
     aspect_ratio: str = Field(
         "16:9",
         description=f"Video aspect ratio: {', '.join(VIDEO_ASPECT_RATIOS)}",
@@ -1941,6 +2085,13 @@ class GenerateVideoInput(BaseModel):
                 "'reference_images' cannot be combined with "
                 "'first_frame_image' or 'last_frame_image'"
             )
+        check_inline_request_size(
+            [
+                self.first_frame_image,
+                self.last_frame_image,
+                *(self.reference_images or []),
+            ]
+        )
         return self
 
 
@@ -1959,6 +2110,10 @@ class EditVideoInput(BaseModel):
     )
     output_filename: Optional[str] = Field(
         None, description="Custom .mp4 filename in the output directory"
+    )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
     )
     aspect_ratio: Optional[str] = Field(
         None,
@@ -2058,6 +2213,7 @@ class EditVideoInput(BaseModel):
                 "duration_seconds can only be set when task='extend' "
                 "(edit and upscale preserve input clip duration)"
             )
+        check_inline_request_size([self.video_path, *(self.reference_images or [])])
         return self
 
     @field_validator("model")

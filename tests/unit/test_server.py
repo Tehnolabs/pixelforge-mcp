@@ -23,11 +23,13 @@ from pixelforge_mcp.config import (
     VertexConfig,
 )
 from pixelforge_mcp.server import (
-    estimate_cost as _estimate_cost_tool,
-)
-from pixelforge_mcp.server import (
+    OutputPathError,
     format_image_result,
     generate_output_path,
+    generate_video_output_path,
+)
+from pixelforge_mcp.server import (
+    estimate_cost as _estimate_cost_tool,
 )
 from pixelforge_mcp.server import (
     generate_image as _generate_image_tool,
@@ -39,6 +41,7 @@ from pixelforge_mcp.utils.validation import (
     COST_TABLE,
     IMAGE_MODELS,
 )
+from tests.unit.images import write_image
 
 # @mcp.tool() returns the decorated function unchanged, so tests can await
 # handlers directly. Protocol-level checks live in test_protocol.py.
@@ -237,6 +240,30 @@ class TestFormatImageResult:
 
 class TestGenerateOutputPath:
     """Tests for generate_output_path helper."""
+
+    @patch("pixelforge_mcp.server.get_config")
+    def test_existing_file_is_refused_without_overwrite(self, mock_config, tmp_path):
+        """A taken name raises before the caller does any work."""
+        mock_config.return_value.storage.output_dir = tmp_path
+        (tmp_path / "taken.png").write_bytes(b"original")
+
+        with pytest.raises(OutputPathError, match="Pass overwrite=true"):
+            generate_output_path(filename="taken.png")
+        with pytest.raises(OutputPathError, match="already exists"):
+            generate_video_output_path(filename="taken.png")
+
+    @patch("pixelforge_mcp.server.get_config")
+    def test_existing_file_is_claimed_with_overwrite(self, mock_config, tmp_path):
+        mock_config.return_value.storage.output_dir = tmp_path
+        (tmp_path / "taken.png").write_bytes(b"original")
+        (tmp_path / "clip.mp4").write_bytes(b"original")
+
+        assert generate_output_path(filename="taken.png", overwrite=True) == (
+            tmp_path / "taken.png"
+        )
+        assert generate_video_output_path(filename="clip.mp4", overwrite=True) == (
+            tmp_path / "clip.mp4"
+        )
 
     @patch("pixelforge_mcp.server.get_config")
     def test_with_custom_filename(self, mock_config, tmp_path):
@@ -874,7 +901,7 @@ class TestAnalysisHandlersForwardModel:
     ):
         """An explicit model reaches the client method as a keyword."""
         image = tmp_path / "img.png"
-        image.touch()
+        write_image(image)
         mock_client = Mock()
         setattr(mock_client, client_method, AsyncMock(return_value=client_result))
         mock_get_client.return_value = mock_client
@@ -905,7 +932,7 @@ class TestAnalysisHandlersForwardModel:
     ):
         """Without a model the client receives None and applies its default."""
         image = tmp_path / "img.png"
-        image.touch()
+        write_image(image)
         mock_client = Mock()
         setattr(mock_client, client_method, AsyncMock(return_value=client_result))
         mock_get_client.return_value = mock_client
@@ -1137,7 +1164,7 @@ class TestUpscaleImageHandler:
         mock_config.return_value.storage.output_dir = tmp_path
         mock_config.return_value.vertex.enabled = False
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = _upscale_client()
         mock_get_client.return_value = client
 
@@ -1171,7 +1198,7 @@ class TestUpscaleImageHandler:
         """The model override and factor reach the client."""
         mock_config.return_value.storage.output_dir = tmp_path
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = _upscale_client()
         mock_get_client.return_value = client
 
@@ -1199,7 +1226,7 @@ class TestUpscaleImageHandler:
         """Validation rejects a 1K-only model without calling the client."""
         mock_config.return_value.storage.output_dir = tmp_path
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = _upscale_client()
         mock_get_client.return_value = client
 
@@ -1223,7 +1250,7 @@ class TestUpscaleImageHandler:
         """A failed client result is reported verbatim."""
         mock_config.return_value.storage.output_dir = tmp_path
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = Mock()
         client.upscale = AsyncMock(
             return_value=GenerationResult(
@@ -1259,7 +1286,7 @@ class TestAdvancedEditHandler:
         mock_config.return_value.storage.output_dir = tmp_path
         mock_config.return_value.vertex.enabled = False
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = _advanced_edit_client()
         mock_get_client.return_value = client
 
@@ -1296,9 +1323,9 @@ class TestAdvancedEditHandler:
         """The mask path and model override reach the client."""
         mock_config.return_value.storage.output_dir = tmp_path
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         mask = tmp_path / "mask.png"
-        mask.touch()
+        write_image(mask)
         client = _advanced_edit_client()
         mock_get_client.return_value = client
 
@@ -1330,7 +1357,7 @@ class TestAdvancedEditHandler:
         """Validation rejects an unknown mode without calling the client."""
         mock_config.return_value.storage.output_dir = tmp_path
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = _advanced_edit_client()
         mock_get_client.return_value = client
 
@@ -1354,7 +1381,7 @@ class TestAdvancedEditHandler:
         """A failed client result is reported verbatim."""
         mock_config.return_value.storage.output_dir = tmp_path
         image = tmp_path / "photo.png"
-        image.touch()
+        write_image(image)
         client = Mock()
         client.advanced_edit = AsyncMock(
             return_value=GenerationResult(
@@ -1619,7 +1646,7 @@ class TestToolCount:
     @patch("pixelforge_mcp.server.get_api_client")
     async def test_evaluate_image_handler_and_cost(self, mock_get_client, tmp_path):
         img = tmp_path / "check.png"
-        img.write_bytes(b"fake")
+        write_image(img)
         client = Mock()
         client.evaluate_image = AsyncMock(
             return_value=GenerationResult(

@@ -66,10 +66,30 @@ class TestImagenConfig:
 class TestStorageConfig:
     """Tests for StorageConfig model."""
 
-    def test_default_values(self):
-        """Test StorageConfig uses correct defaults."""
+    def test_default_values(self, tmp_path, monkeypatch):
+        """The default output directory is generated_images, made absolute."""
+        monkeypatch.chdir(tmp_path)
         config = StorageConfig()
-        assert config.output_dir == Path("./generated_images")
+        assert config.output_dir == (tmp_path / "generated_images").resolve()
+        assert config.output_dir.is_absolute()
+        # The default directory is created on first write, not at load.
+        assert not config.output_dir.exists()
+        assert config.allowed_input_dirs == []
+
+    def test_relative_output_dir_is_resolved(self, tmp_path, monkeypatch):
+        """A relative output_dir is resolved against the working directory."""
+        monkeypatch.chdir(tmp_path)
+        config = StorageConfig(output_dir=Path("out/images"))
+        assert config.output_dir == (tmp_path / "out" / "images").resolve()
+
+    def test_home_is_expanded(self, tmp_path, monkeypatch):
+        """A leading ~ in output_dir and allowed_input_dirs is expanded."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        config = StorageConfig(
+            output_dir=Path("~/pf-out"), allowed_input_dirs=[Path("~/in")]
+        )
+        assert config.output_dir == (tmp_path / "pf-out").resolve()
+        assert config.allowed_input_dirs == [(tmp_path / "in").resolve()]
 
     def test_output_dir_creation(self, tmp_path):
         """Test output directory is created if it doesn't exist."""

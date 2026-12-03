@@ -28,6 +28,7 @@ from pixelforge_mcp.config import VERSION, Config
 from pixelforge_mcp.icons import WEBSITE_URL
 from pixelforge_mcp.server import mcp
 from pixelforge_mcp.utils import history as history_module
+from pixelforge_mcp.utils import transforms as transforms_module
 from pixelforge_mcp.utils.api_client import GenerationResult
 from pixelforge_mcp.utils.validation import (
     ADVANCED_EDIT_MODES,
@@ -70,6 +71,7 @@ from pixelforge_mcp.utils.validation import (
     VIDEO_RESOLUTIONS,
     WATERMARK_POSITIONS,
 )
+from tests.unit.images import write_image
 
 CREDENTIAL_VARS = (
     "GOOGLE_API_KEY",
@@ -462,7 +464,7 @@ async def test_api_failures_are_errors(
 ) -> None:
     """A failed client result reaches the caller verbatim with isError=true."""
     image = tmp_path / "in.png"
-    image.touch()
+    write_image(image)
     video = tmp_path / "in.mp4"
     video.touch()
     for method in ("generate", "generate_video", "edit_video", "evaluate_image"):
@@ -924,7 +926,7 @@ async def test_advertised_limits_keep_the_tool_error_payload(
     """
     if tool == "transform_image":
         image = tmp_path / "in.png"
-        image.touch()
+        write_image(image)
         arguments = {"image_path": str(image), **arguments}
     async with Client(mcp) as client:
         result = await client.call_tool(tool, arguments, raise_on_error=False)
@@ -1053,7 +1055,7 @@ async def test_unknown_watermark_position_is_rejected(
 ) -> None:
     """A watermark position outside the list is now an error, not bottom-right."""
     image = tmp_path / "in.png"
-    image.touch()
+    write_image(image)
     async with Client(mcp) as client:
         result = await client.call_tool(
             "transform_image",
@@ -1393,3 +1395,225 @@ async def test_cancelled_batch_keeps_history_of_finished_images(
             await asyncio.sleep(0.02)
     assert cancelled == 2
     assert history.log.call_count == 1
+
+
+# ------------------------------------------------------------------
+# Output files: an existing file is replaced only with overwrite=true
+# ------------------------------------------------------------------
+
+OUTPUT_TOOLS: dict[str, tuple[str | None, str]] = {
+    # tool: (client method that bills, output extension)
+    "generate_image": ("generate", ".png"),
+    "edit_image": ("edit", ".png"),
+    "remove_background": ("remove_background", ".png"),
+    "transform_image": (None, ".png"),
+    "upscale_image": ("upscale", ".png"),
+    "advanced_edit": ("advanced_edit", ".png"),
+    "generate_video": ("generate_video", ".mp4"),
+    "edit_video": ("edit_video", ".mp4"),
+}
+
+
+def _output_tool_args(tool: str, inputs: Path) -> dict[str, Any]:
+    """Minimal valid arguments for each tool that writes output_filename."""
+    image = inputs / "in.png"
+    if not image.exists():
+        write_image(image)
+    video = inputs / "in.mp4"
+    video.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    return {
+        "generate_image": {"prompt": "a red bicycle"},
+        "edit_image": {"prompt": "make it blue", "input_image_path": str(image)},
+        "remove_background": {"image_path": str(image)},
+        "transform_image": {"image_path": str(image), "operation": "grayscale"},
+        "upscale_image": {"image_path": str(image)},
+        "advanced_edit": {
+            "image_path": str(image),
+            "prompt": "watercolor",
+            "edit_mode": "style_transfer",
+        },
+        "generate_video": {"prompt": "a red bicycle"},
+        "edit_video": {"video_path": str(video), "prompt": "make it blue"},
+    }[tool]
+
+
+@pytest.fixture
+def input_dir(tmp_path: Path) -> Path:
+    """Inputs live outside the output directory."""
+    path = tmp_path / "inputs"
+    path.mkdir()
+    return path
+
+
+@pytest.mark.asyncio
+async def test_output_tools_advertise_overwrite_default_false() -> None:
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+    for name in OUTPUT_TOOLS:
+        prop = tools[name].input_schema["properties"]["overwrite"]
+        assert prop["type"] == "boolean", name
+        assert prop["default"] is False, name
+        assert "overwrite" not in tools[name].input_schema.get("required", []), name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", sorted(OUTPUT_TOOLS))
+async def test_existing_output_is_kept_without_overwrite(
+    tool: str,
+    output_config: Config,
+    fake_client: Mock,
+    tmp_path: Path,
+    input_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A taken output_filename fails before any billed call or image work."""
+    method, ext = OUTPUT_TOOLS[tool]
+    existing = tmp_path / f"taken{ext}"
+    existing.write_bytes(b"original")
+    billed = AsyncMock(side_effect=AssertionError("billed call made"))
+    if method:
+        setattr(fake_client, method, billed)
+    grayscale = Mock(side_effect=AssertionError("image work ran"))
+    monkeypatch.setattr(transforms_module, "grayscale", grayscale)
+
+    args = {**_output_tool_args(tool, input_dir), "output_filename": existing.name}
+    async with Client(mcp) as client:
+        result = await client.call_tool(tool, args, raise_on_error=False)
+
+    payload = _failed(result)
+    assert payload["message"] == (
+        f"{existing.name} already exists in {tmp_path.resolve()}. "
+        "Pass overwrite=true to replace it, or choose another output_filename."
+    )
+    assert existing.read_bytes() == b"original"
+    billed.assert_not_awaited()
+    grayscale.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", sorted(OUTPUT_TOOLS))
+async def test_overwrite_true_replaces_the_file(
+    tool: str,
+    output_config: Config,
+    fake_client: Mock,
+    tmp_path: Path,
+    input_dir: Path,
+) -> None:
+    method, ext = OUTPUT_TOOLS[tool]
+    existing = tmp_path / f"taken{ext}"
+    existing.write_bytes(b"original")
+
+    async def render(**kwargs: Any) -> GenerationResult:
+        out = Path(kwargs["output_path"])
+        if ext == ".png":
+            write_image(out)
+            return GenerationResult(success=True, output="ok", data={})
+        out.write_bytes(b"new video")
+        return GenerationResult(
+            success=True, output="ok", data={"video_path": str(out)}
+        )
+
+    if method:
+        setattr(fake_client, method, AsyncMock(side_effect=render))
+
+    args = {
+        **_output_tool_args(tool, input_dir),
+        "output_filename": existing.name,
+        "overwrite": True,
+    }
+    async with Client(mcp) as client:
+        result = await client.call_tool(tool, args, raise_on_error=False)
+
+    assert result.is_error is False, result.structured_content
+    assert existing.read_bytes() != b"original"
+
+
+@pytest.mark.asyncio
+async def test_generate_image_checks_every_numbered_name_first(
+    output_config: Config, fake_client: Mock, tmp_path: Path
+) -> None:
+    """One taken name among n outputs fails the call with no API request."""
+    (tmp_path / "pair_2.png").write_bytes(b"original")
+    fake_client.generate = AsyncMock(side_effect=AssertionError("billed call made"))
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "generate_image",
+            {
+                "prompt": "a red bicycle",
+                "output_filename": "pair.png",
+                "number_of_images": 2,
+            },
+            raise_on_error=False,
+        )
+    payload = _failed(result)
+    assert payload["message"].startswith("pair_2.png already exists")
+    fake_client.generate.assert_not_awaited()
+    assert not (tmp_path / "pair_1.png").exists()
+    assert (tmp_path / "pair_2.png").read_bytes() == b"original"
+
+
+@pytest.mark.asyncio
+async def test_symlink_in_output_dir_cannot_redirect_a_write(
+    output_config: Config, fake_client: Mock, tmp_path: Path
+) -> None:
+    """A link inside the output directory that points elsewhere is refused."""
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.png"
+    outside.write_bytes(b"original")
+    try:
+        (tmp_path / "link.png").symlink_to(outside)
+        fake_client.generate = AsyncMock(side_effect=AssertionError("billed"))
+        async with Client(mcp) as client:
+            result = await client.call_tool(
+                "generate_image",
+                {
+                    "prompt": "a red bicycle",
+                    "output_filename": "link.png",
+                    "overwrite": True,
+                },
+                raise_on_error=False,
+            )
+        payload = _failed(result)
+        assert "resolves outside the output directory" in payload["message"]
+        assert outside.read_bytes() == b"original"
+        fake_client.generate.assert_not_awaited()
+    finally:
+        outside.unlink()
+
+
+@pytest.mark.asyncio
+async def test_input_outside_allowlist_is_error(
+    output_config: Config, fake_client: Mock, tmp_path: Path
+) -> None:
+    """With PIXELFORGE_ALLOWED_INPUT_DIRS set, other inputs are refused."""
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    output_config.storage.output_dir = (tmp_path / "out").resolve()
+    output_config.storage.allowed_input_dirs = [allowed.resolve()]
+    outside = write_image(tmp_path / "outside.png")
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "analyze_image", {"image_path": str(outside)}, raise_on_error=False
+        )
+    payload = _failed(result)
+    assert "outside PIXELFORGE_ALLOWED_INPUT_DIRS" in payload["message"]
+
+
+@pytest.mark.asyncio
+async def test_output_dir_is_readable_with_allowlist(
+    output_config: Config, fake_client: Mock, tmp_path: Path
+) -> None:
+    """A result in the output directory can be the next call's input."""
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    out = (tmp_path / "out").resolve()
+    out.mkdir()
+    output_config.storage.output_dir = out
+    output_config.storage.allowed_input_dirs = [allowed.resolve()]
+    generated = write_image(out / "gen.png", size=16)
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "transform_image",
+            {"image_path": str(generated), "operation": "grayscale"},
+            raise_on_error=False,
+        )
+    assert not result.is_error, result.structured_content

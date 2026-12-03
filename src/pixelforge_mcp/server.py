@@ -160,21 +160,50 @@ def get_api_client() -> ImagenAPIClient:
     return _client
 
 
+class OutputPathError(Exception):
+    """An output path is taken, or would leave the output directory."""
+
+
+def _claim_output_path(path: Path, overwrite: bool) -> Path:
+    """Check that a tool may write ``path`` before any work is done.
+
+    Output names cannot contain separators, so the containment check only
+    catches a symlink placed inside the output directory. An existing file
+    is kept unless the caller passed overwrite=true.
+    """
+    out_dir = get_config().storage.output_dir.resolve()
+    if not path.resolve().is_relative_to(out_dir):
+        raise OutputPathError(
+            f"{path.name} resolves outside the output directory {out_dir}"
+        )
+    if path.exists() and not overwrite:
+        raise OutputPathError(
+            f"{path.name} already exists in {out_dir}. Pass overwrite=true "
+            "to replace it, or choose another output_filename."
+        )
+    return path
+
+
 def generate_output_path(
     filename: Optional[str] = None,
     prefix: str = "generated",
     output_format: str = "png",
+    overwrite: bool = False,
 ) -> Path:
-    """Generate a unique output path for an image."""
+    """Build and claim the output path for an image.
+
+    Raises OutputPathError when the file already exists and overwrite is
+    false, so callers check it before any billed call.
+    """
     config = get_config()
     output_dir = config.storage.output_dir
 
     if filename:
-        return output_dir / filename
+        return _claim_output_path(output_dir / filename, overwrite)
 
     ext = FORMAT_EXTENSIONS.get(output_format, ".png")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-    return output_dir / f"{prefix}_{timestamp}{ext}"
+    return _claim_output_path(output_dir / f"{prefix}_{timestamp}{ext}", overwrite)
 
 
 def _fail(message: str, **extra: Any) -> ToolResult:
@@ -349,6 +378,7 @@ async def _heartbeat(message: str) -> AsyncIterator[None]:
 async def generate_image(
     prompt: str,
     output_filename: Optional[str] = None,
+    overwrite: bool = False,
     aspect_ratio: AspectRatioParam = "1:1",
     temperature: TemperatureParam = 0.7,
     model: ImageModelParam = None,
@@ -374,6 +404,8 @@ async def generate_image(
         prompt: Text description of the image to generate
         output_filename: Custom filename (optional, auto-generated
             if not provided)
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         aspect_ratio: Image dimensions (1:1, 16:9, 9:16, etc.)
         temperature: Creativity level 0.0-2.0
         model: Model override. Options:
@@ -429,6 +461,7 @@ async def generate_image(
         inputs = GenerateImageInput(
             prompt=prompt,
             output_filename=output_filename,
+            overwrite=overwrite,
             aspect_ratio=aspect_ratio,
             temperature=temperature,
             model=model,
@@ -460,7 +493,7 @@ async def generate_image(
         n = inputs.number_of_images
         paths = []
 
-        # Build all paths first
+        # Claim every path before any API call: one taken name fails the call.
         for i in range(n):
             suffix = f"_{i + 1}" if n > 1 else ""
             if inputs.output_filename and n > 1:
@@ -475,6 +508,7 @@ async def generate_image(
                 filename=name,
                 prefix=f"generated{suffix}",
                 output_format=inputs.output_format,
+                overwrite=inputs.overwrite,
             )
             paths.append(path)
 
@@ -553,6 +587,8 @@ async def generate_image(
 
         return response
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         logger.error(f"Validation error: {e}")
         return _invalid(e)
@@ -570,6 +606,7 @@ async def edit_image(
     prompt: str,
     input_image_path: str,
     output_filename: Optional[str] = None,
+    overwrite: bool = False,
     temperature: TemperatureParam = 0.7,
     model: ImageModelParam = None,
     output_format: OutputFormatParam = "png",
@@ -583,6 +620,8 @@ async def edit_image(
         prompt: Description of the desired changes
         input_image_path: Path to the image to edit
         output_filename: Custom filename for edited image (optional)
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         temperature: Creativity level 0.0-2.0
         model: Model override. Default "gemini-nano-banana-2.1";
             "gemini-3-pro-image" is best for complex multi-turn edits.
@@ -609,6 +648,7 @@ async def edit_image(
             prompt=prompt,
             input_image_path=input_image_path,
             output_filename=output_filename,
+            overwrite=overwrite,
             temperature=temperature,
             model=model,
             output_format=output_format,
@@ -621,6 +661,7 @@ async def edit_image(
             filename=inputs.output_filename,
             prefix="edited",
             output_format=inputs.output_format,
+            overwrite=inputs.overwrite,
         )
 
         client = get_api_client()
@@ -659,6 +700,8 @@ async def edit_image(
             logger.error(f"Edit failed: {result.error}")
         return response
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         logger.error(f"Validation error: {e}")
         return _invalid(e)
@@ -675,6 +718,7 @@ async def edit_image(
 async def remove_background(
     image_path: str,
     output_filename: Optional[str] = None,
+    overwrite: bool = False,
     output_format: OutputFormatParam = "png",
 ) -> Dict[str, Any] | ToolResult:
     """Remove the background from an image.
@@ -685,6 +729,8 @@ async def remove_background(
     Args:
         image_path: Path to the image
         output_filename: Custom filename for result (optional)
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         output_format: "png" (default, supports transparency),
             "jpeg", or "webp"
 
@@ -700,6 +746,7 @@ async def remove_background(
         inputs = RemoveBackgroundInput(
             image_path=image_path,
             output_filename=output_filename,
+            overwrite=overwrite,
             output_format=output_format,
         )
 
@@ -707,6 +754,7 @@ async def remove_background(
             filename=inputs.output_filename,
             prefix="nobg",
             output_format=inputs.output_format,
+            overwrite=inputs.overwrite,
         )
 
         client = get_api_client()
@@ -732,6 +780,8 @@ async def remove_background(
 
         return response
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
@@ -748,6 +798,7 @@ async def transform_image(
     image_path: str,
     operation: TransformOperationParam,
     output_filename: Optional[str] = None,
+    overwrite: bool = False,
     output_format: OutputFormatParam = "png",
     x: Optional[int] = None,
     y: Optional[int] = None,
@@ -769,6 +820,8 @@ async def transform_image(
         operation: One of: crop, resize, rotate, flip, blur, sharpen,
             grayscale, watermark
         output_filename: Custom output filename (optional)
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         output_format: Output format (png, jpeg, webp)
         x: Crop: left edge of the crop box in pixels (required for crop)
         y: Crop: top edge of the crop box in pixels (required for crop)
@@ -795,6 +848,7 @@ async def transform_image(
             image_path=image_path,
             operation=operation,
             output_filename=output_filename,
+            overwrite=overwrite,
             output_format=output_format,
             x=x,
             y=y,
@@ -814,10 +868,19 @@ async def transform_image(
 
         from pixelforge_mcp.utils import transforms
 
+        op = inputs.operation
+        # Claim the output before opening the source: a taken name fails
+        # without any image work.
+        output_path = generate_output_path(
+            filename=inputs.output_filename,
+            prefix=f"transformed_{op}",
+            output_format=inputs.output_format,
+            overwrite=inputs.overwrite,
+        )
+
         img: PILImage.Image = PILImage.open(inputs.image_path)
 
         # Dispatch to the correct transform function
-        op = inputs.operation
         if op == "crop":
             if (
                 inputs.x is None
@@ -854,12 +917,6 @@ async def transform_image(
                 img, inputs.text, inputs.position, inputs.opacity
             )
 
-        # Save result
-        output_path = generate_output_path(
-            filename=inputs.output_filename,
-            prefix=f"transformed_{op}",
-            output_format=inputs.output_format,
-        )
         ImagenAPIClient._save_image(img, output_path, inputs.output_format)
 
         # Log to history
@@ -879,6 +936,8 @@ async def transform_image(
             "size_bytes": output_path.stat().st_size,
         }
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
@@ -901,6 +960,7 @@ async def upscale_image(
     upscale_factor: UpscaleFactorParam = "x2",
     model: ImageModelParam = None,
     output_filename: Optional[str] = None,
+    overwrite: bool = False,
     output_format: OutputFormatParam = "png",
 ) -> Dict[str, Any] | ToolResult:
     """Upscale an image to a higher 1K/2K/4K size tier with a Gemini image model.
@@ -916,6 +976,8 @@ async def upscale_image(
         model: Image model to use (default gemini-nano-banana-2.1).
             gemini-3-pro-image is the other 4K-capable option.
         output_filename: Custom output filename (optional)
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         output_format: Output format (png, jpeg, webp)
 
     Returns:
@@ -929,6 +991,7 @@ async def upscale_image(
             upscale_factor=upscale_factor,
             model=model,
             output_filename=output_filename,
+            overwrite=overwrite,
             output_format=output_format,
         )
 
@@ -936,6 +999,7 @@ async def upscale_image(
             filename=inputs.output_filename,
             prefix="upscaled",
             output_format=inputs.output_format,
+            overwrite=inputs.overwrite,
         )
 
         client = get_api_client()
@@ -966,6 +1030,8 @@ async def upscale_image(
         else:
             return _fail(result.error or "Upscaling failed")
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
@@ -985,6 +1051,7 @@ async def advanced_edit(
     mask_path: Optional[str] = None,
     model: ImageModelParam = None,
     output_filename: Optional[str] = None,
+    overwrite: bool = False,
     output_format: OutputFormatParam = "png",
     thinking_level: ThinkingLevelParam = None,
 ) -> Dict[str, Any] | ToolResult:
@@ -1002,6 +1069,8 @@ async def advanced_edit(
         mask_path: Optional mask image for the inpainting modes
         model: Image model to use (default gemini-nano-banana-2.1)
         output_filename: Custom output filename (optional)
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         output_format: Output format (png, jpeg, webp)
         thinking_level: Native thinking level: "minimal", "medium", or "high"
             (gemini-nano-banana-2.1 and gemini-3.1-flash-image).
@@ -1019,6 +1088,7 @@ async def advanced_edit(
             mask_path=mask_path,
             model=model,
             output_filename=output_filename,
+            overwrite=overwrite,
             output_format=output_format,
             thinking_level=thinking_level,
         )
@@ -1027,6 +1097,7 @@ async def advanced_edit(
             filename=inputs.output_filename,
             prefix=f"advanced_{inputs.edit_mode}",
             output_format=inputs.output_format,
+            overwrite=inputs.overwrite,
         )
 
         client = get_api_client()
@@ -1061,6 +1132,8 @@ async def advanced_edit(
         else:
             return _fail(result.error or "Edit failed")
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
@@ -1071,14 +1144,15 @@ async def advanced_edit(
 def generate_video_output_path(
     filename: Optional[str] = None,
     prefix: str = "video",
+    overwrite: bool = False,
 ) -> Path:
-    """Generate an output path for a generated or edited MP4 video."""
+    """Build and claim the output path for a generated or edited MP4 video."""
     config = get_config()
     output_dir = config.storage.output_dir
     if filename:
-        return output_dir / filename
+        return _claim_output_path(output_dir / filename, overwrite)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-    return output_dir / f"{prefix}_{timestamp}.mp4"
+    return _claim_output_path(output_dir / f"{prefix}_{timestamp}.mp4", overwrite)
 
 
 @mcp.tool(
@@ -1089,6 +1163,7 @@ def generate_video_output_path(
 async def generate_video(
     prompt: str,
     output_filename: Optional[str] = None,
+    overwrite: bool = False,
     aspect_ratio: VideoAspectRatioParam = "16:9",
     resolution: VideoResolutionParam = "720p",
     duration_seconds: VideoDurationParam = 5,
@@ -1107,6 +1182,8 @@ async def generate_video(
     Args:
         prompt: Scene, motion, camera, and sound description
         output_filename: Optional custom .mp4 filename in the output directory
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         aspect_ratio: "16:9" (default) or "9:16"
         resolution: "360p", "720p" (default), "1080p", or "4K"
         duration_seconds: Clip length in seconds, 3-15 (default: 5)
@@ -1125,6 +1202,7 @@ async def generate_video(
         inputs = GenerateVideoInput(
             prompt=prompt,
             output_filename=output_filename,
+            overwrite=overwrite,
             aspect_ratio=aspect_ratio,
             resolution=resolution,
             duration_seconds=duration_seconds,
@@ -1138,6 +1216,7 @@ async def generate_video(
         output_path = generate_video_output_path(
             filename=inputs.output_filename,
             prefix="generated_video",
+            overwrite=inputs.overwrite,
         )
 
         client = get_api_client()
@@ -1188,6 +1267,8 @@ async def generate_video(
         else:
             return _fail(result.error or "Video generation failed")
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
@@ -1205,6 +1286,7 @@ async def edit_video(
     prompt: str,
     task: VideoEditTaskParam = "edit",
     output_filename: Optional[str] = None,
+    overwrite: bool = False,
     aspect_ratio: OptionalVideoAspectRatioParam = None,
     resolution: OptionalVideoResolutionParam = None,
     duration_seconds: VideoExtendDurationParam = None,
@@ -1219,6 +1301,8 @@ async def edit_video(
         prompt: Instruction describing the edit, continuation, or upscale
         task: "edit" (default), "extend", or "upscale"
         output_filename: Optional custom .mp4 filename in the output directory
+        overwrite: Replace an existing output_filename (default false: the
+            call fails before any work when the file exists)
         aspect_ratio: Optional target aspect ratio ("16:9" or "9:16")
         resolution: Optional target resolution ("360p", "720p", "1080p", "4K")
         duration_seconds: Optional 3-10s extension length when task="extend"
@@ -1237,6 +1321,7 @@ async def edit_video(
             prompt=prompt,
             task=task,
             output_filename=output_filename,
+            overwrite=overwrite,
             aspect_ratio=aspect_ratio,
             resolution=resolution,
             duration_seconds=duration_seconds,
@@ -1248,6 +1333,7 @@ async def edit_video(
         output_path = generate_video_output_path(
             filename=inputs.output_filename,
             prefix=f"{inputs.task}_video",
+            overwrite=inputs.overwrite,
         )
 
         client = get_api_client()
@@ -1288,6 +1374,8 @@ async def edit_video(
         else:
             return _fail(result.error or "Video edit failed")
 
+    except OutputPathError as e:
+        return _fail(str(e))
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
@@ -2270,6 +2358,8 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
         },
         "storage": {
             "output_directory": str(config.storage.output_dir),
+            # Empty: input files may come from any readable path.
+            "allowed_input_dirs": [str(d) for d in config.storage.allowed_input_dirs],
         },
         "imagen": {
             "default_model": config.imagen.default_model,
