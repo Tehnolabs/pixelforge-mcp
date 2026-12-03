@@ -4,12 +4,14 @@ The checks run in memory and over a stdio subprocess.
 """
 
 import asyncio
+import io
 import json
 import logging
 import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
@@ -36,7 +38,8 @@ from pixelforge_mcp.timeouts import (
 )
 from pixelforge_mcp.utils import history as history_module
 from pixelforge_mcp.utils import transforms as transforms_module
-from pixelforge_mcp.utils.api_client import GenerationResult
+from pixelforge_mcp.utils.api_client import GenerationResult, ImagenAPIClient
+from pixelforge_mcp.utils.history import GenerationHistory
 from pixelforge_mcp.utils.validation import (
     ADVANCED_EDIT_MODES,
     ANALYSIS_MODELS,
@@ -1757,3 +1760,100 @@ async def test_server_info_reports_timeouts(isolated_config: Config) -> None:
         "tool_timeout_sec": settings.api_tool_timeout_sec,
         "video_tool_timeout_sec": settings.video_tool_timeout_sec,
     }
+
+
+# ------------------------------------------------------------------
+# Blocking work runs in worker threads
+# ------------------------------------------------------------------
+
+
+def _png_response() -> Mock:
+    """A generate_content response carrying one PNG."""
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 16), "teal").save(buf, format="PNG")
+    part = Mock()
+    part.inline_data = Mock(data=buf.getvalue())
+    candidate = Mock()
+    candidate.content.parts = [part]
+    response = Mock(candidates=[candidate])
+    response.prompt_feedback = None
+    return response
+
+
+@pytest.mark.asyncio
+async def test_concurrent_generations_overlap_saves_and_local_tools_answer(
+    output_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two generations save at the same time and list_templates still answers.
+
+    Each save waits until both saves and the test have reached a barrier,
+    then until the test releases it. Saves run on the event loop would never
+    reach the barrier together, and list_templates could not answer while
+    they are held.
+    """
+    api = ImagenAPIClient(api_key="test-key")
+    sdk = Mock()
+    sdk.aio.models.generate_content = AsyncMock(return_value=_png_response())
+    api._genai_client = sdk
+    history = GenerationHistory(output_config.storage.output_dir)
+    monkeypatch.setattr(server_module, "get_api_client", lambda: api)
+    monkeypatch.setattr(history_module, "get_history", lambda: history)
+
+    both_saving = threading.Barrier(3, timeout=5)
+    release = threading.Event()
+    original = ImagenAPIClient._save_image
+
+    def held_save(*args: Any, **kwargs: Any) -> None:
+        both_saving.wait()
+        assert release.wait(5)
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(ImagenAPIClient, "_save_image", staticmethod(held_save))
+
+    async with Client(mcp) as client:
+        generations = [
+            asyncio.create_task(
+                client.call_tool(
+                    "generate_image",
+                    {"prompt": f"tile {name}", "output_filename": f"{name}.png"},
+                )
+            )
+            for name in ("a", "b")
+        ]
+        await asyncio.to_thread(both_saving.wait)
+        templates = await client.call_tool("list_templates", {})
+        assert templates.structured_content["success"] is True
+        assert not any(task.done() for task in generations)
+        release.set()
+        results = await asyncio.gather(*generations)
+
+    for result in results:
+        assert result.is_error is False
+    out_dir = output_config.storage.output_dir
+    assert (out_dir / "a.png").is_file() and (out_dir / "b.png").is_file()
+    assert history.count(tool_filter="generate_image") == 2
+
+
+@pytest.mark.asyncio
+async def test_transform_runs_in_a_worker_thread(
+    output_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """transform_image decodes, transforms and encodes off the event loop."""
+    source = _png(output_config.storage.output_dir / "src.png")
+    threads: list[int] = []
+    original = transforms_module.grayscale
+
+    def spy(img: Image.Image) -> Image.Image:
+        threads.append(threading.get_ident())
+        return original(img)
+
+    monkeypatch.setattr(transforms_module, "grayscale", spy)
+    monkeypatch.setattr(history_module, "get_history", lambda: Mock())
+
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "transform_image", {"image_path": str(source), "operation": "grayscale"}
+        )
+
+    assert result.is_error is False
+    assert threads and threading.get_ident() not in threads

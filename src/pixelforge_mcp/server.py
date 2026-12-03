@@ -342,6 +342,15 @@ _IMAGE_MIME_TYPES = {
 }
 
 
+async def _log_history(**fields: Any) -> None:
+    """Append a history entry in a worker thread.
+
+    The history log rewrites its JSON file on every entry; the write stays
+    off the event loop, and GenerationHistory serialises concurrent writers.
+    """
+    await asyncio.to_thread(history_module.get_history().log, **fields)
+
+
 def _missing_output(path: Path) -> str:
     """Message for an output file the API client reported but did not leave."""
     return f"Output file missing after a successful call: {path.absolute()}"
@@ -741,8 +750,7 @@ async def generate_image(
         response = _image_payload(succeeded[0], successful_paths, **partial)
 
         # Log to history
-        history = history_module.get_history()
-        history.log(
+        await _log_history(
             tool="generate_image",
             params={"prompt": prompt, "model": resolved_model},
             success=True,
@@ -855,8 +863,7 @@ async def edit_image(
             logger.info(f"Image edited: {output_path}")
 
             # Log to history
-            history = history_module.get_history()
-            history.log(
+            await _log_history(
                 tool="edit_image",
                 params={"prompt": prompt, "input_image_path": input_image_path},
                 success=True,
@@ -940,8 +947,7 @@ async def remove_background(
 
         if not isinstance(response, ToolResult):
             # Log to history
-            history = history_module.get_history()
-            history.log(
+            await _log_history(
                 tool="remove_background",
                 params={"image_path": image_path},
                 success=True,
@@ -957,6 +963,77 @@ async def remove_background(
     except Exception as e:
         logger.error(f"Unexpected error: {e}", exc_info=True)
         return _fail(f"Error removing background: {str(e)}")
+
+
+# Required arguments per transform operation, and the error when one is
+# missing.
+_TRANSFORM_REQUIRED: Dict[str, tuple[tuple[str, ...], str]] = {
+    "crop": (("x", "y", "width", "height"), "crop requires x, y, width, height"),
+    "resize": (("width", "height"), "resize requires width and height"),
+    "rotate": (("degrees",), "rotate requires degrees"),
+    "flip": (("direction",), "flip requires direction"),
+    "watermark": (("text",), "watermark requires text"),
+}
+
+
+def _missing_transform_args(inputs: TransformImageInput) -> Optional[str]:
+    """The error for an operation called without its required arguments."""
+    required, message = _TRANSFORM_REQUIRED.get(inputs.operation, ((), ""))
+    if any(getattr(inputs, name) is None for name in required):
+        return message
+    return None
+
+
+def _need(value: Optional[_T], name: str) -> _T:
+    """A required transform argument; checked before the worker thread starts."""
+    if value is None:
+        raise ValueError(f"{name} is required")
+    return value
+
+
+def _transform_sync(inputs: TransformImageInput, output_path: Path) -> None:
+    """Open, transform and save an image. Blocking: runs in a worker thread.
+
+    The caller has already checked the operation's required arguments with
+    ``_missing_transform_args``.
+    """
+    from PIL import Image as PILImage
+
+    from pixelforge_mcp.utils import transforms
+
+    op = inputs.operation
+    with PILImage.open(inputs.image_path) as source:
+        img: PILImage.Image = source
+        if op == "crop":
+            img = transforms.crop(
+                img,
+                _need(inputs.x, "x"),
+                _need(inputs.y, "y"),
+                _need(inputs.width, "width"),
+                _need(inputs.height, "height"),
+            )
+        elif op == "resize":
+            img = transforms.resize(
+                img,
+                _need(inputs.width, "width"),
+                _need(inputs.height, "height"),
+                inputs.maintain_aspect,
+            )
+        elif op == "rotate":
+            img = transforms.rotate(img, _need(inputs.degrees, "degrees"))
+        elif op == "flip":
+            img = transforms.flip(img, _need(inputs.direction, "direction"))
+        elif op == "blur":
+            img = transforms.blur(img, inputs.radius)
+        elif op == "sharpen":
+            img = transforms.sharpen(img, inputs.factor)
+        elif op == "grayscale":
+            img = transforms.grayscale(img)
+        elif op == "watermark":
+            img = transforms.watermark(
+                img, _need(inputs.text, "text"), inputs.position, inputs.opacity
+            )
+        ImagenAPIClient._save_image(img, output_path, inputs.output_format)
 
 
 @mcp.tool(
@@ -1035,11 +1112,10 @@ async def transform_image(
             opacity=opacity,
         )
 
-        from PIL import Image as PILImage
-
-        from pixelforge_mcp.utils import transforms
-
         op = inputs.operation
+        missing = _missing_transform_args(inputs)
+        if missing:
+            return _fail(missing)
         # Claim the output before opening the source: a taken name fails
         # without any image work.
         output_path = generate_output_path(
@@ -1049,54 +1125,15 @@ async def transform_image(
             overwrite=inputs.overwrite,
         )
 
-        img: PILImage.Image = PILImage.open(inputs.image_path)
-
-        # Dispatch to the correct transform function
-        if op == "crop":
-            if (
-                inputs.x is None
-                or inputs.y is None
-                or inputs.width is None
-                or inputs.height is None
-            ):
-                return _fail("crop requires x, y, width, height")
-            img = transforms.crop(img, inputs.x, inputs.y, inputs.width, inputs.height)
-        elif op == "resize":
-            if inputs.width is None or inputs.height is None:
-                return _fail("resize requires width and height")
-            img = transforms.resize(
-                img, inputs.width, inputs.height, inputs.maintain_aspect
-            )
-        elif op == "rotate":
-            if inputs.degrees is None:
-                return _fail("rotate requires degrees")
-            img = transforms.rotate(img, inputs.degrees)
-        elif op == "flip":
-            if inputs.direction is None:
-                return _fail("flip requires direction")
-            img = transforms.flip(img, inputs.direction)
-        elif op == "blur":
-            img = transforms.blur(img, inputs.radius)
-        elif op == "sharpen":
-            img = transforms.sharpen(img, inputs.factor)
-        elif op == "grayscale":
-            img = transforms.grayscale(img)
-        elif op == "watermark":
-            if inputs.text is None:
-                return _fail("watermark requires text")
-            img = transforms.watermark(
-                img, inputs.text, inputs.position, inputs.opacity
-            )
-
-        ImagenAPIClient._save_image(img, output_path, inputs.output_format)
+        # Decoding, the transform and the encode run in a worker thread.
+        await asyncio.to_thread(_transform_sync, inputs, output_path)
 
         saved = _saved_image(output_path)
         if saved is None:
             return _fail(_missing_output(output_path))
 
         # Log to history
-        history = history_module.get_history()
-        history.log(
+        await _log_history(
             tool="transform_image",
             params={"image_path": image_path, "operation": operation},
             success=True,
@@ -1469,7 +1506,7 @@ async def generate_video(
                 return response
             saved = data.get("video_path")
             out_paths = [saved] if saved and Path(saved).is_file() else []
-            history_module.get_history().log(
+            await _log_history(
                 tool="generate_video",
                 params={
                     "prompt": prompt,
@@ -1582,7 +1619,7 @@ async def edit_video(
                 return response
             saved = data.get("video_path")
             out_paths = [saved] if saved and Path(saved).is_file() else []
-            history_module.get_history().log(
+            await _log_history(
                 tool="edit_video",
                 params={"video_path": video_path, "task": inputs.task},
                 success=True,
@@ -2358,10 +2395,15 @@ async def list_history(
     """
     try:
         history = history_module.get_history()
-        entries = history.list_entries(
-            limit=limit, offset=offset, tool_filter=tool_filter
-        )
-        total = history.count(tool_filter=tool_filter)
+
+        def read_page() -> tuple[List[Dict[str, Any]], int]:
+            entries = history.list_entries(
+                limit=limit, offset=offset, tool_filter=tool_filter
+            )
+            return entries, history.count(tool_filter=tool_filter)
+
+        # The first read loads the history file from disk.
+        entries, total = await asyncio.to_thread(read_page)
         return ok(
             HistoryPageResult(
                 success=True,
@@ -2396,7 +2438,9 @@ async def get_generation_details(
         Dictionary with generation details
     """
     try:
-        entry = history_module.get_history().get_entry(generation_id)
+        entry = await asyncio.to_thread(
+            history_module.get_history().get_entry, generation_id
+        )
         if not entry:
             return _fail(f"Generation '{generation_id}' not found")
         # The entry's own "success" stays under "entry"; the other keys are
@@ -2487,7 +2531,7 @@ async def batch_generate(
             )
         )
         if result.success and path.is_file():
-            history_module.get_history().log(
+            await _log_history(
                 tool="batch_generate",
                 params={
                     "prompt": prompt,

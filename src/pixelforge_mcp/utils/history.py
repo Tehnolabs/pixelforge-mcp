@@ -2,6 +2,7 @@
 
 import json
 import logging
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -12,14 +13,23 @@ logger = logging.getLogger(__name__)
 
 class GenerationHistory:
     """JSON history of generate, edit, background-removal, transform, batch
-    and video runs. Every save rewrites the whole file."""
+    and video runs. Every save rewrites the whole file.
+
+    The server calls these methods from worker threads, so every read and
+    write holds one re-entrant lock.
+    """
 
     def __init__(self, output_dir: Path):
         self._log_path = output_dir / ".pixelforge_history.json"
         self._entries: Optional[List[Dict[str, Any]]] = None
+        self._lock = threading.RLock()
 
     def _ensure_loaded(self) -> List[Dict[str, Any]]:
-        """Load history from disk on first access."""
+        """A snapshot of the entries, loaded from disk on first access."""
+        with self._lock:
+            return list(self._load_locked())
+
+    def _load_locked(self) -> List[Dict[str, Any]]:
         if self._entries is None:
             if self._log_path.exists():
                 try:
@@ -33,10 +43,11 @@ class GenerationHistory:
 
     def _save(self) -> None:
         """Persist history to disk."""
-        entries = self._ensure_loaded()
-        self._log_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self._log_path, "w") as f:
-            json.dump(entries, f, indent=2, default=str)
+        with self._lock:
+            entries = self._load_locked()
+            self._log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self._log_path, "w") as f:
+                json.dump(entries, f, indent=2, default=str)
 
     def log(
         self,
@@ -59,12 +70,12 @@ class GenerationHistory:
             "model": model,
             "error": error,
         }
-        entries = self._ensure_loaded()
-        entries.append(entry)
-        try:
-            self._save()
-        except OSError as e:
-            logger.warning(f"Failed to save history: {e}")
+        with self._lock:
+            self._load_locked().append(entry)
+            try:
+                self._save()
+            except OSError as e:
+                logger.warning(f"Failed to save history: {e}")
         return entry_id
 
     def list_entries(

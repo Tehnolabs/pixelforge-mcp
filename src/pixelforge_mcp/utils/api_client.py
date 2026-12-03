@@ -1,17 +1,22 @@
 """API client for Google Gemini image generation via google-genai SDK."""
 
+import asyncio
 import base64
 import json
 import logging
 import math
 import os
+import secrets
+import stat
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import IO, TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from PIL import Image, UnidentifiedImageError
+from PIL.PngImagePlugin import PngInfo
 
 from pixelforge_mcp.config import prefer_vertex_from_env
 from pixelforge_mcp.timeouts import (
@@ -187,8 +192,71 @@ PILLOW_FORMAT_MAP = {
     "webp": "WEBP",
 }
 
+# MIME type for each input format Pillow detects. A camera JPEG that Pillow
+# reports as MPO is sent as JPEG.
+DETECTED_IMAGE_MIME_TYPES = {
+    "PNG": "image/png",
+    "JPEG": "image/jpeg",
+    "MPO": "image/jpeg",
+    "WEBP": "image/webp",
+}
+
+# JPEG output quality.
+JPEG_QUALITY = 95
+
 # Default text model for analysis and prompt optimization (not an image model)
 TEXT_MODEL = DEFAULT_ANALYSIS_MODEL
+
+
+def write_atomically(path: Path, write: Callable[[IO[bytes]], object]) -> None:
+    """Write ``path`` through a temporary file in the same directory.
+
+    The file appears under its final name only once ``write`` has finished,
+    so a failed or abandoned write never leaves a partial file that looks
+    complete. The result has the mode a plain write would give it: the mode
+    of the file it replaces, otherwise 0o666 less the umask. The temporary
+    name has a fixed length, so any output name that fits the file system
+    can be written. Runs blocking I/O: call it from a worker thread.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    while True:
+        tmp_path = path.parent / f".pixelforge-{secrets.token_hex(8)}.part"
+        try:
+            fd = os.open(
+                tmp_path,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                0o666,
+            )
+        except FileExistsError:
+            continue
+        break
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            write(handle)
+        try:
+            existing_mode = stat.S_IMODE(path.stat().st_mode)
+        except FileNotFoundError:
+            pass
+        else:
+            os.chmod(tmp_path, existing_mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def detected_image_mime_type(data: bytes) -> Tuple[str, Tuple[int, int]]:
+    """MIME type and size of an encoded image, from its content.
+
+    Pillow reads only the header here; nothing is decoded.
+    """
+    with Image.open(BytesIO(data)) as im:
+        fmt = im.format or ""
+        size = im.size
+    mime = DETECTED_IMAGE_MIME_TYPES.get(fmt) or Image.MIME.get(fmt)
+    if mime is None:
+        raise ValueError(f"Unsupported image format: {fmt or 'unknown'}")
+    return mime, size
 
 
 @dataclass
@@ -502,7 +570,10 @@ class ImagenAPIClient:
 
     @staticmethod
     def _build_video_part(reference_video: str) -> Any:
-        """Build a Part for a local video file or YouTube https URL."""
+        """Build a Part for a local video file or YouTube https URL.
+
+        Reads the whole file: call it from a worker thread.
+        """
         from google.genai import types
 
         if is_youtube_url(reference_video):
@@ -734,44 +805,20 @@ class ImagenAPIClient:
         return "4K"
 
     @staticmethod
-    def _embed_metadata(
-        image_path: Path,
-        output_format: str,
-        metadata: Dict[str, Any],
-    ) -> None:
-        """Embed generation metadata into the saved image."""
-        try:
-            if output_format == "png":
-                from PIL.PngImagePlugin import PngInfo
-
-                img = Image.open(str(image_path))
-                png_info = PngInfo()
-                for key, value in metadata.items():
-                    if value is not None:
-                        png_info.add_text(f"pixelforge:{key}", str(value))
-                img.save(str(image_path), pnginfo=png_info)
-            elif output_format in ("jpeg", "webp"):
-                # EXIF metadata for JPEG/WebP
-                img = Image.open(str(image_path))
-                exif = img.getexif()
-                # Use ImageDescription (tag 270) for prompt
-                if "prompt" in metadata:
-                    exif[270] = metadata["prompt"]
-                # Use Software (tag 305) for model info
-                if "model" in metadata:
-                    exif[305] = f"PixelForge MCP ({metadata['model']})"
-                img.save(str(image_path), exif=exif)
-        except Exception:
-            pass  # Don't fail the generation if metadata embedding fails
-
-    @staticmethod
     def _save_image(
         image: Image.Image,
         output_path: Path,
         output_format: str = "png",
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Save a PIL Image in the specified format."""
-        output_path.parent.mkdir(parents=True, exist_ok=True)
+        """Encode a PIL Image once, with its metadata, and write it.
+
+        PNG carries each metadata value as a ``pixelforge:<key>`` text
+        chunk; JPEG and WEBP carry the prompt as EXIF ImageDescription (270)
+        and the model as Software (305). JPEG is saved at quality 95. The
+        file is written atomically. Encoding is CPU-bound: call this from a
+        worker thread.
+        """
         pillow_format = PILLOW_FORMAT_MAP.get(output_format, "PNG")
 
         save_kwargs: Dict[str, Any] = {"format": pillow_format}
@@ -780,9 +827,50 @@ class ImagenAPIClient:
                 bg = Image.new("RGB", image.size, (255, 255, 255))
                 bg.paste(image, mask=image.split()[-1])
                 image = bg
-            save_kwargs["quality"] = 95
+            elif image.mode not in ("RGB", "L", "CMYK"):
+                image = image.convert("RGB")
+            save_kwargs["quality"] = JPEG_QUALITY
+        if metadata:
+            if pillow_format == "PNG":
+                png_info = PngInfo()
+                for key, value in metadata.items():
+                    if value is not None:
+                        png_info.add_text(f"pixelforge:{key}", str(value))
+                save_kwargs["pnginfo"] = png_info
+            else:
+                exif = Image.Exif()
+                if metadata.get("prompt") is not None:
+                    exif[270] = str(metadata["prompt"])
+                if metadata.get("model") is not None:
+                    exif[305] = f"PixelForge MCP ({metadata['model']})"
+                save_kwargs["exif"] = exif
 
-        image.save(str(output_path), **save_kwargs)
+        write_atomically(output_path, lambda fh: image.save(fh, **save_kwargs))
+
+    @staticmethod
+    def _load_image_part(path: Path | str) -> Tuple[Any, Tuple[int, int]]:
+        """Read a local image as an SDK Part, with its size in pixels.
+
+        The original bytes are sent; the MIME type comes from the format
+        Pillow detects, not the file suffix. Reads the whole file: call it
+        from a worker thread.
+        """
+        from google.genai import types
+
+        data = Path(path).read_bytes()
+        mime_type, size = detected_image_mime_type(data)
+        return types.Part.from_bytes(data=data, mime_type=mime_type), size
+
+    @classmethod
+    async def _image_parts(
+        cls, paths: Sequence[Path | str]
+    ) -> List[Tuple[Any, Tuple[int, int]]]:
+        """Load several images as SDK Parts in one worker thread."""
+        if not paths:
+            return []
+        return await asyncio.to_thread(
+            lambda: [cls._load_image_part(path) for path in paths]
+        )
 
     async def _call_text_model(
         self,
@@ -829,10 +917,9 @@ class ImagenAPIClient:
             client = self._get_genai_client()
 
             # Build content: images + prompt
-            content: List[Any] = []
-            for img_path in image_paths:
-                img = Image.open(str(img_path))
-                content.append(img)
+            content: List[Any] = [
+                part for part, _ in await self._image_parts(image_paths)
+            ]
             content.append(prompt)
 
             config_params: Dict[str, Any] = {
@@ -973,13 +1060,13 @@ class ImagenAPIClient:
             config = types.GenerateContentConfig(**config_params)
 
             # Build content with reference images / video
-            contents: List[Any] = []
-            if reference_images:
-                for ref_path in reference_images:
-                    ref_img = Image.open(ref_path)
-                    contents.append(ref_img)
+            contents: List[Any] = [
+                part for part, _ in await self._image_parts(reference_images or [])
+            ]
             if reference_video:
-                contents.append(self._build_video_part(reference_video))
+                contents.append(
+                    await asyncio.to_thread(self._build_video_part, reference_video)
+                )
             contents.append(prompt)
 
             # Call Gemini API
@@ -995,8 +1082,9 @@ class ImagenAPIClient:
             images, no_image_reason = self._extract_images(response)
 
             if images:
-                self._save_image(images[0], output_path, output_format)
-                self._embed_metadata(
+                await asyncio.to_thread(
+                    self._save_image,
+                    images[0],
                     output_path,
                     output_format or "png",
                     {
@@ -1133,10 +1221,12 @@ class ImagenAPIClient:
             client = self._get_genai_client()
 
             # Load input image
-            input_img = Image.open(str(input_path))
-            contents: List[Any] = [input_img]
+            input_part, _ = await asyncio.to_thread(self._load_image_part, input_path)
+            contents: List[Any] = [input_part]
             if reference_video:
-                contents.append(self._build_video_part(reference_video))
+                contents.append(
+                    await asyncio.to_thread(self._build_video_part, reference_video)
+                )
             contents.append(prompt)
 
             # Build config
@@ -1168,7 +1258,9 @@ class ImagenAPIClient:
             images, no_image_reason = self._extract_images(response)
 
             if images:
-                self._save_image(images[0], output_path, output_format)
+                await asyncio.to_thread(
+                    self._save_image, images[0], output_path, output_format
+                )
                 edit_data: Dict[str, Any] = {
                     "model": use_model,
                     "temperature": temperature,
@@ -1374,16 +1466,6 @@ class ImagenAPIClient:
         )
 
     @staticmethod
-    def _image_mime_type(path: Path) -> str:
-        """Map an image file suffix to its MIME type."""
-        ext = path.suffix.lower()
-        if ext in (".jpg", ".jpeg"):
-            return "image/jpeg"
-        if ext == ".webp":
-            return "image/webp"
-        return "image/png"
-
-    @staticmethod
     def _serialize_decision_answer(answer: Any) -> Dict[str, Any]:
         """Convert an SDK Decision Answer model or dict into a clean dict."""
         if isinstance(answer, dict):
@@ -1429,16 +1511,7 @@ class ImagenAPIClient:
 
         try:
             client = self._get_genai_client()
-            input_blocks: List[Dict[str, Any]] = []
-            for img_path in image_paths:
-                b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
-                input_blocks.append(
-                    {
-                        "type": "image",
-                        "data": b64,
-                        "mime_type": self._image_mime_type(img_path),
-                    }
-                )
+            input_blocks = await self._image_content_blocks(image_paths)
             if context:
                 input_blocks.append({"type": "text", "text": context})
 
@@ -1580,7 +1653,7 @@ class ImagenAPIClient:
 
         resolved_model, _ = self._resolve_analysis_alias(model)
         client = self._get_genai_client()
-        img = Image.open(str(image_path))
+        img, _ = await asyncio.to_thread(self._load_image_part, image_path)
 
         config_params: Dict[str, Any] = {
             "response_modalities": ["TEXT"],
@@ -1664,8 +1737,9 @@ class ImagenAPIClient:
         try:
             from google.genai import types
 
-            source = Image.open(str(image_path))
-            width, height = source.size
+            source, (width, height) = await asyncio.to_thread(
+                self._load_image_part, image_path
+            )
             image_size, cap_warning, error = self._upscale_target(
                 width, height, upscale_factor
             )
@@ -1714,7 +1788,9 @@ class ImagenAPIClient:
                 )
 
             result_img = images[0]
-            self._save_image(result_img, output_path, output_format)
+            await asyncio.to_thread(
+                self._save_image, result_img, output_path, output_format
+            )
             warnings: List[str] = [GENERATIVE_UPSCALE_WARNING]
             if cap_warning:
                 warnings.append(cap_warning)
@@ -1780,8 +1856,10 @@ class ImagenAPIClient:
         try:
             from google.genai import types
 
-            source = Image.open(str(image_path))
-            width, height = source.size
+            loaded = await self._image_parts(
+                [image_path, mask_path] if mask_path else [image_path]
+            )
+            source, (width, height) = loaded[0]
 
             # Match the source resolution where the model allows it.
             image_size = self._size_tier_for_edge(max(width, height))
@@ -1802,7 +1880,7 @@ class ImagenAPIClient:
 
             contents: List[Any] = [source]
             if mask_path:
-                contents.append(Image.open(str(mask_path)))
+                contents.append(loaded[1][0])
                 contents.append(MASK_INSTRUCTION)
             contents.append(template.format(prompt=prompt))
 
@@ -1832,7 +1910,9 @@ class ImagenAPIClient:
                 )
 
             result_img = images[0]
-            self._save_image(result_img, output_path, output_format)
+            await asyncio.to_thread(
+                self._save_image, result_img, output_path, output_format
+            )
             warnings: List[str] = []
             if mask_path:
                 warnings.append(MASK_GUIDANCE_WARNING)
@@ -1867,19 +1947,39 @@ class ImagenAPIClient:
     # Video generation and editing (gemini-omni-1.2-flash Interactions API)
     # ------------------------------------------------------------------
 
-    @classmethod
-    def _image_content_block(cls, image_path: Path) -> Dict[str, Any]:
-        """Encode a local image into an Interactions ImageContentParam dict."""
-        b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
+    @staticmethod
+    def _image_content_block(image_path: Path) -> Dict[str, Any]:
+        """Encode a local image into an Interactions ImageContentParam dict.
+
+        The MIME type comes from the format Pillow detects. Reads and
+        base64-encodes the whole file: call it from a worker thread.
+        """
+        data = image_path.read_bytes()
+        mime_type, _ = detected_image_mime_type(data)
         return {
             "type": "image",
-            "data": b64,
-            "mime_type": cls._image_mime_type(image_path),
+            "data": base64.b64encode(data).decode("ascii"),
+            "mime_type": mime_type,
         }
+
+    @classmethod
+    async def _image_content_blocks(
+        cls, image_paths: Sequence[Path]
+    ) -> List[Dict[str, Any]]:
+        """Encode several local images as content blocks in one worker thread."""
+        if not image_paths:
+            return []
+        return await asyncio.to_thread(
+            lambda: [cls._image_content_block(path) for path in image_paths]
+        )
 
     @staticmethod
     def _video_content_block(video_path: Path) -> Dict[str, Any]:
-        """Encode a local video into an Interactions VideoContentParam dict."""
+        """Encode a local video into an Interactions VideoContentParam dict.
+
+        Reads and base64-encodes the whole file: call it from a worker
+        thread.
+        """
         ext = video_path.suffix.lower()
         mime_type = "video/mov" if ext == ".mov" else VIDEO_MIME_TYPES.get(ext)
         b64 = base64.b64encode(video_path.read_bytes()).decode("ascii")
@@ -1893,7 +1993,11 @@ class ImagenAPIClient:
     def _extract_interaction_video(
         interaction: Any,
     ) -> Tuple[Optional[bytes], Optional[str], Optional[str]]:
-        """Extract (video_bytes, video_uri, error_reason) from an Interaction."""
+        """Extract (video_bytes, video_uri, error_reason) from an Interaction.
+
+        Inline video arrives base64-encoded and is decoded here: call it
+        from a worker thread.
+        """
         status = getattr(interaction, "status", None)
         errors = getattr(interaction, "errors", None)
         if status == "failed" or (isinstance(errors, (list, tuple)) and errors):
@@ -1943,6 +2047,23 @@ class ImagenAPIClient:
             f"No video returned by interaction (status={status or 'unknown'})",
         )
 
+    @classmethod
+    def _save_interaction_video(
+        cls, interaction: Any, output_path: Path
+    ) -> Tuple[Optional[int], Optional[str], Optional[str]]:
+        """Decode an Interaction's inline video and write it atomically.
+
+        Returns (size_bytes, video_uri, error_reason); size_bytes is None
+        when no inline video was returned. Blocking: call it from a worker
+        thread.
+        """
+        video_bytes, video_uri, err_reason = cls._extract_interaction_video(interaction)
+        if err_reason or video_bytes is None:
+            return None, video_uri, err_reason
+        payload = video_bytes
+        write_atomically(output_path, lambda fh: fh.write(payload))
+        return len(payload), video_uri, None
+
     async def generate_video(
         self,
         prompt: str,
@@ -1979,13 +2100,13 @@ class ImagenAPIClient:
             input_blocks: List[Dict[str, Any]] = []
             if reference_images:
                 task = "reference_to_video"
-                for ref_path in reference_images:
-                    input_blocks.append(self._image_content_block(ref_path))
+                input_blocks.extend(await self._image_content_blocks(reference_images))
             elif first_frame_image:
                 task = "image_to_video"
-                input_blocks.append(self._image_content_block(first_frame_image))
+                frames = [first_frame_image]
                 if last_frame_image:
-                    input_blocks.append(self._image_content_block(last_frame_image))
+                    frames.append(last_frame_image)
+                input_blocks.extend(await self._image_content_blocks(frames))
             else:
                 task = "text_to_video"
             input_blocks.append({"type": "text", "text": prompt})
@@ -2011,17 +2132,13 @@ class ImagenAPIClient:
                 timeout=self.video_http_timeout_sec,
             )
 
-            video_bytes, video_uri, err_reason = self._extract_interaction_video(
-                interaction
+            size_bytes, video_uri, err_reason = await asyncio.to_thread(
+                self._save_interaction_video, interaction, output_path
             )
             if err_reason:
                 return GenerationResult(success=False, output="", error=err_reason)
 
-            saved_path: Optional[str] = None
-            if video_bytes is not None:
-                output_path.parent.mkdir(parents=True, exist_ok=True)
-                output_path.write_bytes(video_bytes)
-                saved_path = str(output_path)
+            saved_path = str(output_path) if size_bytes is not None else None
 
             data: Dict[str, Any] = {
                 "model": use_model,
@@ -2032,7 +2149,7 @@ class ImagenAPIClient:
             }
             if saved_path:
                 data["video_path"] = saved_path
-                data["size_bytes"] = len(video_bytes or b"")
+                data["size_bytes"] = size_bytes
             if video_uri:
                 data["video_uri"] = video_uri
             if alias_warning:
@@ -2084,11 +2201,10 @@ class ImagenAPIClient:
         try:
             client = self._get_video_client()
             input_blocks: List[Dict[str, Any]] = [
-                self._video_content_block(video_path),
+                await asyncio.to_thread(self._video_content_block, video_path),
             ]
             if reference_images:
-                for ref_path in reference_images:
-                    input_blocks.append(self._image_content_block(ref_path))
+                input_blocks.extend(await self._image_content_blocks(reference_images))
             input_blocks.append({"type": "text", "text": prompt})
 
             response_format: Dict[str, Any] = {
@@ -2116,17 +2232,13 @@ class ImagenAPIClient:
                 timeout=self.video_http_timeout_sec,
             )
 
-            video_bytes, video_uri, err_reason = self._extract_interaction_video(
-                interaction
+            size_bytes, video_uri, err_reason = await asyncio.to_thread(
+                self._save_interaction_video, interaction, output_path
             )
             if err_reason:
                 return GenerationResult(success=False, output="", error=err_reason)
 
-            saved_path: Optional[str] = None
-            if video_bytes is not None:
-                output_path.parent.mkdir(parents=True, exist_ok=True)
-                output_path.write_bytes(video_bytes)
-                saved_path = str(output_path)
+            saved_path = str(output_path) if size_bytes is not None else None
 
             data: Dict[str, Any] = {
                 "model": use_model,
@@ -2141,7 +2253,7 @@ class ImagenAPIClient:
                 data["duration_seconds"] = duration_seconds
             if saved_path:
                 data["video_path"] = saved_path
-                data["size_bytes"] = len(video_bytes or b"")
+                data["size_bytes"] = size_bytes
             if video_uri:
                 data["video_uri"] = video_uri
             if alias_warning:
