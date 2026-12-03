@@ -28,7 +28,7 @@ from .guard import (
     Refusal,
     billed_units,
 )
-from .icons import SERVER_ICONS, WEBSITE_URL
+from .icons import SERVER_ICONS, TOOL_ICONS, WEBSITE_URL
 from .instructions import SERVER_INSTRUCTIONS
 from .results import (
     AnalyzeImageResult,
@@ -621,7 +621,7 @@ async def _heartbeat(message: str) -> AsyncIterator[None]:
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("generate_image"),
     timeout=tool_timeout("generate_image"),
@@ -853,7 +853,7 @@ async def generate_image(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("edit_image"),
     timeout=tool_timeout("edit_image"),
@@ -967,7 +967,7 @@ async def edit_image(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("remove_background"),
     timeout=tool_timeout("remove_background"),
@@ -1119,7 +1119,7 @@ def _transform_sync(inputs: TransformImageInput, output_path: Path) -> None:
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_OVERWRITE,
     tags=tool_tags("transform_image"),
     output_schema=result_schema("transform_image"),
@@ -1247,7 +1247,7 @@ async def transform_image(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("upscale_image"),
     timeout=tool_timeout("upscale_image"),
@@ -1339,7 +1339,7 @@ async def upscale_image(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("advanced_edit"),
     timeout=tool_timeout("advanced_edit"),
@@ -1493,7 +1493,7 @@ def generate_video_output_path(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("generate_video"),
     timeout=tool_timeout("generate_video"),
@@ -1614,7 +1614,7 @@ async def generate_video(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("edit_video"),
     timeout=tool_timeout("edit_video"),
@@ -1727,7 +1727,7 @@ async def edit_video(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("analyze_image"),
     timeout=tool_timeout("analyze_image"),
@@ -1808,7 +1808,7 @@ async def analyze_image(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("extract_text"),
     timeout=tool_timeout("extract_text"),
@@ -1887,7 +1887,7 @@ async def extract_text(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("detect_objects"),
     timeout=tool_timeout("detect_objects"),
@@ -1977,7 +1977,7 @@ async def detect_objects(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("compare_images"),
     timeout=tool_timeout("compare_images"),
@@ -2065,7 +2065,7 @@ async def compare_images(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("evaluate_image"),
     timeout=tool_timeout("evaluate_image"),
@@ -2147,7 +2147,7 @@ async def evaluate_image(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("optimize_prompt"),
     timeout=tool_timeout("optimize_prompt"),
@@ -2228,7 +2228,7 @@ async def optimize_prompt(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("list_templates"),
     output_schema=result_schema("list_templates"),
@@ -2274,7 +2274,7 @@ async def list_templates(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("apply_template"),
     output_schema=result_schema("apply_template"),
@@ -2341,7 +2341,7 @@ async def apply_template(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("estimate_cost"),
     output_schema=result_schema("estimate_cost"),
@@ -2455,7 +2455,7 @@ async def estimate_cost(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("list_history"),
     output_schema=result_schema("list_history"),
@@ -2503,7 +2503,7 @@ async def list_history(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("get_generation_details"),
     output_schema=result_schema("get_generation_details"),
@@ -2542,7 +2542,7 @@ async def get_generation_details(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=BILLED_WRITE,
     tags=tool_tags("batch_generate"),
     timeout=tool_timeout("batch_generate"),
@@ -2692,7 +2692,7 @@ async def batch_generate(
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("list_available_models"),
     output_schema=result_schema("list_available_models"),
@@ -2769,7 +2769,7 @@ async def list_available_models() -> Dict[str, Any] | ToolResult:
 
 
 @mcp.tool(
-    icons=SERVER_ICONS,
+    icons=TOOL_ICONS,
     annotations=LOCAL_READ,
     tags=tool_tags("get_server_info"),
     output_schema=result_schema("get_server_info"),

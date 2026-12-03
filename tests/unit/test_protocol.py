@@ -4,11 +4,13 @@ The checks run in memory and over a stdio subprocess.
 """
 
 import asyncio
+import base64
 import io
 import json
 import logging
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -159,6 +161,78 @@ async def test_handshake_and_tool_list(mode: str, protocol: str) -> None:
     for tool in tools:
         assert tool.input_schema["type"] == "object", tool.name
         assert isinstance(tool.input_schema.get("properties", {}), dict), tool.name
+
+
+# tools/list is fetched on every session. Before tool icons were cut to one
+# 32x32 PNG it was about 675 KB, 589 KB of it repeated server icons.
+TOOLS_LIST_BUDGET = 200_000
+TOOL_ICON_BUDGET = 3_000
+
+
+def _decoded_png_size(icon: Any) -> tuple[int, int]:
+    """Decode a PNG data URI and return the IHDR width and height."""
+    prefix = "data:image/png;base64,"
+    assert icon.src.startswith(prefix), icon.src[:40]
+    raw = base64.b64decode(icon.src[len(prefix) :], validate=True)
+    assert raw.startswith(b"\x89PNG\r\n\x1a\n")
+    assert raw[12:16] == b"IHDR"
+    width, height = struct.unpack(">II", raw[16:24])
+    return width, height
+
+
+def _assert_png_matches_declared_size(icon: Any) -> None:
+    assert icon.sizes is not None and len(icon.sizes) == 1
+    width, height = _decoded_png_size(icon)
+    assert icon.sizes[0] == f"{width}x{height}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_server_icons_are_data_uris_with_declared_sizes(mode: str) -> None:
+    """serverInfo.icons: PNG 64x64, PNG 128x128, then SVG, all as data URIs."""
+    async with Client(mcp, mode=mode) as client:
+        assert client.server_info is not None
+        icons = client.server_info.icons
+    assert icons is not None
+    assert [icon.mime_type for icon in icons] == [
+        "image/png",
+        "image/png",
+        "image/svg+xml",
+    ]
+    assert [icon.sizes for icon in icons] == [["64x64"], ["128x128"], ["any"]]
+    for icon in icons[:2]:
+        _assert_png_matches_declared_size(icon)
+    assert icons[2].src.startswith("data:image/svg+xml;base64,")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_tool_icons_are_one_small_png(mode: str) -> None:
+    """Every tool carries one 32x32 PNG data URI and no SVG."""
+    async with Client(mcp, mode=mode) as client:
+        tools = await client.list_tools()
+    assert len(tools) == EXPECTED_TOOLS
+    for tool in tools:
+        assert tool.icons is not None and len(tool.icons) == 1, tool.name
+        icon = tool.icons[0]
+        assert icon.mime_type == "image/png", tool.name
+        assert icon.sizes == ["32x32"], tool.name
+        _assert_png_matches_declared_size(icon)
+        dumped = [i.model_dump(mode="json", by_alias=True) for i in tool.icons]
+        assert len(json.dumps(dumped)) < TOOL_ICON_BUDGET, tool.name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_tools_list_stays_within_payload_budget(mode: str) -> None:
+    """The serialized tools/list stays under its budget."""
+    async with Client(mcp, mode=mode) as client:
+        tools = await client.list_tools()
+    size = sum(
+        len(json.dumps(t.model_dump(mode="json", by_alias=True, exclude_none=True)))
+        for t in tools
+    )
+    assert size < TOOLS_LIST_BUDGET
 
 
 # (read_only, destructive, idempotent, open_world) per tool. None means the
