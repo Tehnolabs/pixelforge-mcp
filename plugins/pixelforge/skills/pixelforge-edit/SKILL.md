@@ -107,9 +107,9 @@ Facts the server enforces:
 
 ## Real cutouts
 
-`remove_background` is `edit_image` with a fixed prompt that asks for a transparent or
-pure white background. The model paints pixels, so the result is the subject on flat
-white, or a drawn checkerboard, and saving as png does not add alpha. Use it when a white
+`remove_background` is `edit_image` with a fixed prompt that asks for the unchanged
+subject on a plain pure-white background. The model paints pixels, so the result is the
+subject on flat white, and saving as png does not add alpha. Use it when a white
 backdrop is the deliverable (catalogue shots), then stage with `advanced_edit`
 `product_image` or `background_swap`. For a transparent PNG:
 

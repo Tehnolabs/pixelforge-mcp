@@ -236,7 +236,7 @@ A tool given an `output_filename` that already exists fails before calling Googl
 |------|-------------|
 | `generate_image` | Generate images from text (4 models, 14 aspect ratios, quality presets, parallel multi-image) |
 | `edit_image` | Modify existing images with text prompts |
-| `remove_background` | Remove image background (transparent or white) |
+| `remove_background` | Remove image background (subject on flat white, no alpha channel) |
 | `transform_image` | Crop, resize, rotate, flip, blur, sharpen, grayscale, or watermark |
 | `batch_generate` | Generate up to 10 images in parallel from multiple prompts (all inputs checked before any call; each image logged to history) |
 | `upscale_image` | Generative upscale to the next 1K/2K/4K tier (re-render with a Gemini image model) |
@@ -261,7 +261,7 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 | Tool | Description |
 |------|-------------|
 | `optimize_prompt` | Enhance prompts for better image generation (14 styles) |
-| `estimate_cost` | Calculate generation costs per model/operation |
+| `estimate_cost` | Calculate costs per model for generate, edit, analyze, evaluate or video (video per default 5 s 720p clip) |
 | `list_templates` | Browse 24 curated prompt templates across 10 categories |
 | `apply_template` | Fill a template with your subject for a ready-to-use prompt |
 | `list_available_models` | Model capabilities, speed, quality, and selection guidance |
