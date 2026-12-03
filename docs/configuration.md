@@ -132,6 +132,8 @@ PixelForge checks these variables for your Google API key (in order):
 
 Get a key at [Google AI Studio](https://aistudio.google.com/apikey). Ensure the key has Gemini API access enabled.
 
+Billed-call limits: `PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS` (default 4) and `PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE` (default 60); `0` turns a limit off. See [Billed-call limits](#billed-call-limits).
+
 ### Vertex AI backend
 
 Every tool can also run through Vertex AI. Use a Google Cloud project with the Vertex AI API enabled and provide [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials): a service account key file, `gcloud auth application-default login`, or the attached identity when running on Google Cloud. The identity needs the Vertex AI User role (`roles/aiplatform.user`). No extra packages are required.
@@ -324,6 +326,37 @@ Both are read once at startup and the tool timeouts follow them. A value that is
 A timed-out call returns an error result. When every attempt timed out, the message reads `Request to Google timed out: every attempt reached the per-attempt limit ...`; when the tool limit fires first, it reads `<tool> timed out after <n> s, the server's limit for this tool.` Both say that the request may still have been processed and billed: check the output directory before retrying. A file can still appear in the output directory after a tool timeout, because local work already running in a thread finishes on its own.
 
 **Host timeouts.** A client's own tool timeout must be longer than the server's, or the client gives up first and cancels the call. The plugin sets 960 seconds, above the largest default tool timeout (720 s): `tool_timeout_sec: 960` for Codex (whose default is 300 seconds, shorter than one video attempt) and `timeout: 960000` (milliseconds) for Claude Code. The timeout variables are not passed through the plugin, so plugin installs use the defaults. In a manual configuration that raises the timeouts, raise the client's tool timeout to match, for example `tool_timeout_sec` in `~/.codex/config.toml` or `MCP_TOOL_TIMEOUT` (milliseconds) for Claude Code.
+
+## Billed-call limits
+
+The MCP specification asks servers to rate-limit tool invocations. PixelForge puts two limits on the 14 tools that call Google and are billed (`generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `batch_generate`, `generate_video`, `edit_video`, `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt`). Local tools and requests such as `tools/list` are never limited.
+
+| Setting | Variable | Default | Effect |
+|---------|----------|---------|--------|
+| `limits.max_concurrent_billed_calls` | `PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS` | `4` | Billed tool calls that run at once. A call that finds every slot taken waits up to 30 seconds for one, then fails |
+| `limits.max_billed_units_per_minute` | `PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE` | `60` | Billed units admitted in any 60-second window |
+
+`0` turns a limit off. Codex plugin installs forward both variables from the launching shell (`env_vars`); Claude Code and Cursor plugin installs use the defaults. The environment variables override the YAML file; a value that is not a whole number, or is negative, is ignored with a warning in the server log. The limits are read on every call. `get_server_info` reports them under `limits`.
+
+A billed unit is one image, one analysis, evaluation or prompt call, or one second of video:
+
+| Tool | Units per call |
+|------|----------------|
+| `generate_image` | `number_of_images` (1-4) |
+| `batch_generate` | Number of prompts (1-10) |
+| `generate_video` | `duration_seconds` (default 5) |
+| `edit_video` | `duration_seconds` for `task="extend"`; 10 when not given (`edit` and `upscale` bill on the source clip, whose length is not known up front) |
+| Every other billed tool | 1 |
+
+Units are charged when a call is admitted, so a call that later fails validation or at Google still counts; a call that never runs because no slot came free gets its units back. The concurrency limit counts tool calls, not requests to Google: one `batch_generate` holds one slot while its images render in parallel, and its prompt count is what the unit budget sees. A long video render holds its slot for minutes, so several concurrent videos make other billed calls wait.
+
+A refused call makes no request to Google and returns an error result (`isError: true`) with the usual payload plus a hint:
+
+```json
+{"success": false, "message": "Billed-unit limit reached: 58 of 60 units used in the last minute and generate_image needs 4. Retry in 23 s, or raise PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE.", "retry_after_seconds": 23}
+```
+
+The concurrency refusal reads `Concurrent billed-call limit reached: ...` with `retry_after_seconds: 30`. A single call that needs more units than the whole per-minute budget is refused with `retry_after_seconds: null`, since waiting cannot help; the key is present on every refusal. FastMCP's built-in rate-limiting middleware is not used: it fails every request type, `tools/list` included, with a JSON-RPC error rather than a tool result.
 
 ## Parameter schemas
 
