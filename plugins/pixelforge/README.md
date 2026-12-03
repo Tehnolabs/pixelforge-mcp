@@ -54,7 +54,7 @@ Two optional settings, passed through in every host the same way as the credenti
 | `PIXELFORGE_OUTPUT_DIR` | Absolute folder for generated files. Default: `generated_images` under the folder the server starts in |
 | `PIXELFORGE_ALLOWED_INPUT_DIRS` | Folders input images and videos must come from (`:`-separated, `;` on Windows); the output directory is always readable. Default: any readable file |
 
-A tool given an `output_filename` that already exists fails unless the call passes `overwrite=true`. See [File access](https://github.com/Tehnolabs/pixelforge-mcp/blob/main/docs/configuration.md#file-access).
+A tool given an `output_filename` that already exists fails unless the call passes `overwrite=true`. The plugin sets the Codex and Claude Code tool timeouts to 960 seconds, above the server's own limits (600 seconds, 720 for video), so a long render is not cut off by the host. See [File access](https://github.com/Tehnolabs/pixelforge-mcp/blob/main/docs/configuration.md#file-access).
 
 ## Skills
 
