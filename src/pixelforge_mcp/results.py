@@ -451,6 +451,23 @@ class BackendSection(_Strict):
     location: str = Field(description="Vertex AI location")
 
 
+class TimeoutsSection(_Strict):
+    http_timeout_sec: float = Field(
+        description="Per-attempt limit for image, analysis and prompt requests"
+    )
+    video_http_timeout_sec: float = Field(
+        description="Per-attempt limit for video requests"
+    )
+    retry_attempts: int = Field(description="Attempts per image or analysis call")
+    video_retry_attempts: int = Field(description="Attempts per video call")
+    tool_timeout_sec: float = Field(
+        description="Tool limit for image, analysis and prompt tools"
+    )
+    video_tool_timeout_sec: float = Field(
+        description="Tool limit for generate_video and edit_video"
+    )
+
+
 class VertexSection(_Strict):
     enabled: bool = Field(description="A Vertex AI project is configured")
     active: bool = Field(description="Vertex AI is the active backend")
@@ -470,6 +487,7 @@ class ServerInfoResult(ToolResultBase):
         default=None, description="Tool names by group"
     )
     vertex_ai: Optional[VertexSection] = None
+    timeouts: Optional[TimeoutsSection] = None
     features: Optional[Dict[str, str]] = Field(
         default=None, description="Feature overview"
     )

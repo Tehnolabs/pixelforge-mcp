@@ -14,6 +14,19 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from PIL import Image, UnidentifiedImageError
 
 from pixelforge_mcp.config import prefer_vertex_from_env
+from pixelforge_mcp.timeouts import (
+    DEFAULT_HTTP_TIMEOUT_SEC,
+    DEFAULT_VIDEO_HTTP_TIMEOUT_SEC,
+    HTTP_TIMEOUT_ENV,
+    RETRY_ATTEMPTS,
+    RETRY_EXP_BASE,
+    RETRY_INITIAL_DELAY,
+    RETRY_JITTER,
+    RETRY_MAX_DELAY,
+    RETRY_STATUS_CODES,
+    VIDEO_HTTP_TIMEOUT_ENV,
+    VIDEO_RETRY_ATTEMPTS,
+)
 
 from .validation import (
     DEFAULT_ANALYSIS_MODEL,
@@ -51,13 +64,8 @@ BACKEND_VERTEX_AI = "vertex_ai"
 # location. Regional endpoints return 404 for them.
 DEFAULT_VERTEX_LOCATION = "global"
 
-# Retry policy for transient API errors. google-genai only retries when
-# retry options are set; image models on a fresh project return 429 on
-# short bursts.
-RETRY_ATTEMPTS = 5
-RETRY_INITIAL_DELAY = 2.0
-RETRY_MAX_DELAY = 60.0
-RETRY_STATUS_CODES = [408, 429, 500, 502, 503, 504]
+# The retry policy and the per-attempt HTTP timeouts live in
+# pixelforge_mcp.timeouts, next to the tool timeouts derived from them.
 
 # A chosen aspect ratio within this factor of the source shape needs no warning.
 ASPECT_RATIO_TOLERANCE = 1.05
@@ -212,6 +220,8 @@ class ImagenAPIClient:
         backend: Optional[str] = None,
         project_id: Optional[str] = None,
         location: Optional[str] = None,
+        http_timeout_sec: float = DEFAULT_HTTP_TIMEOUT_SEC,
+        video_http_timeout_sec: float = DEFAULT_VIDEO_HTTP_TIMEOUT_SEC,
     ):
         self.model_name = model_name
         self.api_key = api_key
@@ -221,7 +231,10 @@ class ImagenAPIClient:
             location or os.getenv("GOOGLE_CLOUD_LOCATION") or DEFAULT_VERTEX_LOCATION
         )
         self.backend = backend or self._detect_backend()
+        self.http_timeout_sec = http_timeout_sec
+        self.video_http_timeout_sec = video_http_timeout_sec
         self._genai_client: Optional[Any] = None
+        self._video_client: Optional[Any] = None
 
     def _resolved_api_key(self) -> Optional[str]:
         return (
@@ -244,19 +257,30 @@ class ImagenAPIClient:
         return BACKEND_GEMINI_API
 
     @staticmethod
-    def _http_options(api_version: Optional[str] = None) -> Any:
-        """Retry transient errors (rate limits, 5xx) with backoff."""
+    def _http_options(
+        api_version: Optional[str] = None,
+        *,
+        timeout_sec: float = DEFAULT_HTTP_TIMEOUT_SEC,
+        attempts: int = RETRY_ATTEMPTS,
+    ) -> Any:
+        """Bound each attempt and retry transient errors with backoff.
+
+        ``HttpOptions.timeout`` is in milliseconds and applies to each
+        attempt; a timed-out attempt is retried like a 5xx, so one call
+        takes at most ``attempts`` timeouts plus the backoff between them.
+        """
         from google.genai import types
 
         kwargs: Dict[str, Any] = {
+            "timeout": int(timeout_sec * 1000),
             "retry_options": types.HttpRetryOptions(
-                attempts=RETRY_ATTEMPTS,
+                attempts=attempts,
                 initial_delay=RETRY_INITIAL_DELAY,
                 max_delay=RETRY_MAX_DELAY,
-                exp_base=2.0,
-                jitter=1.0,
+                exp_base=RETRY_EXP_BASE,
+                jitter=RETRY_JITTER,
                 http_status_codes=RETRY_STATUS_CODES,
-            )
+            ),
         }
         if api_version is not None:
             kwargs["api_version"] = api_version
@@ -273,41 +297,62 @@ class ImagenAPIClient:
             return "v1beta"
         return None
 
-    def _get_genai_client(self) -> Any:
-        """Get or create the google-genai client for the active backend."""
-        if self._genai_client is None:
-            from google import genai
+    def _build_genai_client(self, http_options: Any) -> Any:
+        """Create a google-genai client for the active backend."""
+        from google import genai
 
-            if self.backend == BACKEND_VERTEX_AI:
-                if not self.project_id:
-                    raise ValueError(
-                        "Vertex AI backend selected but no project is "
-                        "configured. Set GOOGLE_CLOUD_PROJECT, and "
-                        "GOOGLE_APPLICATION_CREDENTIALS for a service account."
-                    )
-                self._genai_client = genai.Client(
-                    vertexai=True,
-                    project=self.project_id,
-                    location=self.location,
-                    http_options=self._http_options(),
+        if self.backend == BACKEND_VERTEX_AI:
+            if not self.project_id:
+                raise ValueError(
+                    "Vertex AI backend selected but no project is "
+                    "configured. Set GOOGLE_CLOUD_PROJECT, and "
+                    "GOOGLE_APPLICATION_CREDENTIALS for a service account."
                 )
-            else:
-                api_key = self._resolved_api_key()
-                if not api_key:
-                    raise ValueError(
-                        "No credentials found. Set GOOGLE_API_KEY for the "
-                        "Gemini API, or GOOGLE_CLOUD_PROJECT with Application "
-                        "Default Credentials for Vertex AI."
-                    )
-                # vertexai=False pins the Gemini API. Left unset, the SDK
-                # reads GOOGLE_GENAI_USE_VERTEXAI / GOOGLE_GENAI_USE_ENTERPRISE
-                # and would send the API key to Vertex AI instead.
-                self._genai_client = genai.Client(
-                    vertexai=False,
-                    api_key=api_key,
-                    http_options=self._http_options(),
-                )
+            return genai.Client(
+                vertexai=True,
+                project=self.project_id,
+                location=self.location,
+                http_options=http_options,
+            )
+        api_key = self._resolved_api_key()
+        if not api_key:
+            raise ValueError(
+                "No credentials found. Set GOOGLE_API_KEY for the "
+                "Gemini API, or GOOGLE_CLOUD_PROJECT with Application "
+                "Default Credentials for Vertex AI."
+            )
+        # vertexai=False pins the Gemini API. Left unset, the SDK
+        # reads GOOGLE_GENAI_USE_VERTEXAI / GOOGLE_GENAI_USE_ENTERPRISE
+        # and would send the API key to Vertex AI instead.
+        return genai.Client(
+            vertexai=False,
+            api_key=api_key,
+            http_options=http_options,
+        )
+
+    def _get_genai_client(self) -> Any:
+        """Get or create the client for image, text and decision requests."""
+        if self._genai_client is None:
+            self._genai_client = self._build_genai_client(
+                self._http_options(timeout_sec=self.http_timeout_sec)
+            )
         return self._genai_client
+
+    def _get_video_client(self) -> Any:
+        """Get or create the client for video (Interactions) requests.
+
+        A separate client because ``interactions.create`` takes no per-call
+        retry setting: video attempts run for minutes and each may be
+        billed, so this client tries at most VIDEO_RETRY_ATTEMPTS times.
+        """
+        if self._video_client is None:
+            self._video_client = self._build_genai_client(
+                self._http_options(
+                    timeout_sec=self.video_http_timeout_sec,
+                    attempts=VIDEO_RETRY_ATTEMPTS,
+                )
+            )
+        return self._video_client
 
     # ------------------------------------------------------------------
     # Helpers
@@ -520,22 +565,44 @@ class ImagenAPIClient:
             return None
 
     @staticmethod
-    def _classify_error(e: Exception) -> str:
+    def _is_timeout(e: BaseException) -> bool:
+        """True for an HTTP timeout from the SDK's transport, or TimeoutError.
+
+        Matched by class name, as google-genai's own retry code does, so the
+        check covers httpx2 (what google-genai 3.x uses) and httpx without
+        importing either.
+        """
+        if isinstance(e, TimeoutError):
+            return True
+        return "TimeoutException" in {c.__name__ for c in type(e).__mro__}
+
+    @staticmethod
+    def _classify_error(e: Exception, attempts: int = RETRY_ATTEMPTS) -> str:
         """Return a user-friendly error message for common API errors.
 
         google-genai raises ClientError/ServerError carrying ``code`` (HTTP
         status), ``status`` (API status name) and ``message`` (the API's
         own text); plain exceptions are matched on their text. The original
         text is kept so a quota or permission problem stays visible.
+        ``attempts`` is how many times the failed call was tried, which
+        differs for video requests (VIDEO_RETRY_ATTEMPTS).
         """
         code = getattr(e, "code", None)
         status = str(getattr(e, "status", None) or "")
         detail = str(getattr(e, "message", None) or e).strip()
         lower = f"{status} {detail}".lower()
 
+        if ImagenAPIClient._is_timeout(e):
+            return (
+                "Request to Google timed out: every attempt reached the "
+                f"per-attempt limit ({HTTP_TIMEOUT_ENV}, or "
+                f"{VIDEO_HTTP_TIMEOUT_ENV} for video) and the retries ran out. "
+                "The request may still have been processed and billed; check "
+                "the output directory before retrying."
+            )
         if code == 429 or "resource_exhausted" in lower:
             return (
-                f"Rate limit exceeded after {RETRY_ATTEMPTS} attempts "
+                f"Rate limit exceeded after {attempts} attempts "
                 f"({status or 'RESOURCE_EXHAUSTED'}): {detail[:300]} If this "
                 "persists or the quota limit is 0, the project needs a quota "
                 "increase; retrying will not help."
@@ -1800,8 +1867,6 @@ class ImagenAPIClient:
     # Video generation and editing (gemini-omni-1.2-flash Interactions API)
     # ------------------------------------------------------------------
 
-    VIDEO_INTERACTION_TIMEOUT_SEC = 300.0
-
     @classmethod
     def _image_content_block(cls, image_path: Path) -> Dict[str, Any]:
         """Encode a local image into an Interactions ImageContentParam dict."""
@@ -1910,7 +1975,7 @@ class ImagenAPIClient:
             )
 
         try:
-            client = self._get_genai_client()
+            client = self._get_video_client()
             input_blocks: List[Dict[str, Any]] = []
             if reference_images:
                 task = "reference_to_video"
@@ -1943,7 +2008,7 @@ class ImagenAPIClient:
                 response_format=response_format,
                 store=False,
                 api_version=self._beta_api_version(),
-                timeout=self.VIDEO_INTERACTION_TIMEOUT_SEC,
+                timeout=self.video_http_timeout_sec,
             )
 
             video_bytes, video_uri, err_reason = self._extract_interaction_video(
@@ -1981,7 +2046,7 @@ class ImagenAPIClient:
             )
 
         except Exception as e:
-            error_msg = self._classify_error(e)
+            error_msg = self._classify_error(e, attempts=VIDEO_RETRY_ATTEMPTS)
             logger.error(f"Video generation failed: {error_msg}", exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
 
@@ -2017,7 +2082,7 @@ class ImagenAPIClient:
             )
 
         try:
-            client = self._get_genai_client()
+            client = self._get_video_client()
             input_blocks: List[Dict[str, Any]] = [
                 self._video_content_block(video_path),
             ]
@@ -2048,7 +2113,7 @@ class ImagenAPIClient:
                 response_format=response_format,
                 store=False,
                 api_version=self._beta_api_version(),
-                timeout=self.VIDEO_INTERACTION_TIMEOUT_SEC,
+                timeout=self.video_http_timeout_sec,
             )
 
             video_bytes, video_uri, err_reason = self._extract_interaction_video(
@@ -2090,7 +2155,7 @@ class ImagenAPIClient:
             )
 
         except Exception as e:
-            error_msg = self._classify_error(e)
+            error_msg = self._classify_error(e, attempts=VIDEO_RETRY_ATTEMPTS)
             logger.error(f"Video edit failed: {error_msg}", exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
 

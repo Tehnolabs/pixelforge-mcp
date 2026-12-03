@@ -8,6 +8,7 @@ import pytest
 from google.genai import errors, types
 from PIL import Image
 
+from pixelforge_mcp.timeouts import DEFAULT_HTTP_TIMEOUT_SEC, VIDEO_RETRY_ATTEMPTS
 from pixelforge_mcp.utils.api_client import (
     BACKEND_GEMINI_API,
     BACKEND_VERTEX_AI,
@@ -2706,6 +2707,23 @@ class TestGeometryHelpers:
         assert "4K (4096px)" in error
 
 
+class TimeoutException(Exception):  # noqa: N818 - mirrors the transport's name
+    """Stand-in for the HTTP transport's timeout base class.
+
+    google-genai's transport (httpx2) is a transitive dependency, so the
+    tests build timeouts that ``_is_timeout`` matches by class name instead
+    of importing it.
+    """
+
+
+class ReadTimeout(TimeoutException):
+    """Stand-in for a read timeout."""
+
+
+class ConnectTimeout(TimeoutException):
+    """Stand-in for a connect timeout."""
+
+
 class TestClassifyError:
     """Tests for _classify_error messages."""
 
@@ -3103,7 +3121,7 @@ class TestOmniVideoClient:
         mock_sdk.aio.interactions.create = AsyncMock(return_value=interaction)
 
         client = ImagenAPIClient(api_key="test-key", backend=BACKEND_GEMINI_API)
-        client._genai_client = mock_sdk
+        client._video_client = mock_sdk
 
         out = tmp_path / "clip.mp4"
         result = await client.generate_video(
@@ -3165,7 +3183,7 @@ class TestOmniVideoClient:
         mock_sdk.aio.interactions.create = AsyncMock(return_value=interaction)
 
         client = ImagenAPIClient(backend=BACKEND_VERTEX_AI, project_id="demo-proj")
-        client._genai_client = mock_sdk
+        client._video_client = mock_sdk
 
         result = await client.edit_video(
             video_path=src,
@@ -3182,3 +3200,207 @@ class TestOmniVideoClient:
         assert "response_modalities" not in call_kwargs
         assert call_kwargs["response_format"]["delivery"] == "uri"
         assert result.data["video_uri"] == "gs://demo-bucket/extended.mp4"
+
+
+class TestTimeouts:
+    """Per-attempt HTTP timeouts, the video retry budget and timeout errors."""
+
+    def test_http_options_set_per_attempt_timeout_in_ms(self):
+        opts = ImagenAPIClient._http_options()
+
+        assert opts.timeout == int(DEFAULT_HTTP_TIMEOUT_SEC * 1000) == 90_000
+        assert opts.retry_options.attempts == RETRY_ATTEMPTS
+
+    def test_http_options_accept_timeout_and_attempts(self):
+        opts = ImagenAPIClient._http_options(timeout_sec=12.5, attempts=2)
+
+        assert opts.timeout == 12_500
+        assert opts.retry_options.attempts == 2
+
+    @patch("google.genai.Client")
+    def test_main_client_uses_configured_http_timeout(self, mock_client_cls):
+        client = ImagenAPIClient(api_key="test-key", http_timeout_sec=45)
+
+        client._get_genai_client()
+
+        opts = mock_client_cls.call_args.kwargs["http_options"]
+        assert opts.timeout == 45_000
+        assert opts.retry_options.attempts == RETRY_ATTEMPTS
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{"api_key": "test-key"}, {"project_id": "my-project"}],
+        ids=["gemini_api", "vertex_ai"],
+    )
+    @patch("google.genai.Client")
+    def test_video_client_has_its_own_retry_budget(self, mock_client_cls, kwargs):
+        client = ImagenAPIClient(video_http_timeout_sec=200, **kwargs)
+
+        video = client._get_video_client()
+
+        opts = mock_client_cls.call_args.kwargs["http_options"]
+        assert opts.timeout == 200_000
+        assert opts.retry_options.attempts == VIDEO_RETRY_ATTEMPTS == 2
+        assert opts.retry_options.http_status_codes == RETRY_STATUS_CODES
+        # Cached, and separate from the image and text client.
+        assert client._get_video_client() is video
+        client._get_genai_client()
+        assert mock_client_cls.call_count == 2
+
+    @patch("google.genai.Client")
+    def test_video_client_without_credentials_raises(
+        self, mock_client_cls, monkeypatch
+    ):
+        for name in CREDENTIAL_ENV_VARS:
+            monkeypatch.delenv(name, raising=False)
+        client = ImagenAPIClient()
+
+        with pytest.raises(ValueError, match="No credentials found"):
+            client._get_video_client()
+
+        mock_client_cls.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ReadTimeout(""),
+            ConnectTimeout("connect"),
+            TimeoutError(),
+        ],
+        ids=["read", "connect", "builtin"],
+    )
+    def test_classify_error_names_the_timeout_and_billing(self, error):
+        message = ImagenAPIClient._classify_error(error)
+
+        assert "timed out" in message
+        assert "billed" in message
+        assert "PIXELFORGE_HTTP_TIMEOUT_SEC" in message
+
+    def test_classify_error_matches_the_real_transport_timeouts(self):
+        httpx2 = pytest.importorskip("httpx2")
+
+        for error in (httpx2.ReadTimeout(""), httpx2.ConnectTimeout("connect")):
+            assert "timed out" in ImagenAPIClient._classify_error(error)
+
+    def test_classify_error_leaves_other_errors_alone(self):
+        assert "timed out" not in ImagenAPIClient._classify_error(ValueError("x"))
+
+    @pytest.mark.asyncio
+    async def test_generate_reports_timeout(self, tmp_path):
+        client = ImagenAPIClient(api_key="test-key")
+        sdk = Mock()
+        sdk.aio.models.generate_content = AsyncMock(side_effect=ReadTimeout(""))
+        client._genai_client = sdk
+
+        result = await client.generate(prompt="a cat", output_path=tmp_path / "o.png")
+
+        assert result.success is False
+        assert "timed out" in result.error and "billed" in result.error
+
+    @pytest.mark.asyncio
+    async def test_analyze_reports_timeout(self, tmp_path):
+        img = tmp_path / "in.png"
+        Image.new("RGB", (8, 8), "red").save(img)
+        client = ImagenAPIClient(api_key="test-key")
+        sdk = Mock()
+        sdk.aio.models.generate_content = AsyncMock(side_effect=ReadTimeout(""))
+        client._genai_client = sdk
+
+        result = await client.analyze(img)
+
+        assert result.success is False
+        assert "timed out" in result.error and "billed" in result.error
+
+    @pytest.mark.asyncio
+    async def test_evaluate_image_reports_timeout(self, tmp_path):
+        img = tmp_path / "in.png"
+        Image.new("RGB", (8, 8), "red").save(img)
+        client = ImagenAPIClient(api_key="test-key", backend=BACKEND_GEMINI_API)
+        sdk = Mock()
+        sdk.aio.decisions.create = AsyncMock(side_effect=ReadTimeout(""))
+        client._genai_client = sdk
+
+        result = await client.evaluate_image(
+            image_paths=[img],
+            questions={"red": {"type": "noul", "instructions": "Is it red?"}},
+        )
+
+        assert result.success is False
+        assert "timed out" in result.error and "billed" in result.error
+
+    @pytest.mark.asyncio
+    async def test_generate_video_rate_limit_reports_video_attempts(self, tmp_path):
+        body = {
+            "error": {
+                "code": 429,
+                "message": "quota",
+                "status": "RESOURCE_EXHAUSTED",
+            }
+        }
+        client = ImagenAPIClient(api_key="test-key", backend=BACKEND_GEMINI_API)
+        video_sdk = Mock()
+        video_sdk.aio.interactions.create = AsyncMock(
+            side_effect=errors.ClientError(429, body)
+        )
+        client._video_client = video_sdk
+
+        result = await client.generate_video(
+            prompt="waves", output_path=tmp_path / "o.mp4"
+        )
+
+        assert result.success is False
+        assert f"after {VIDEO_RETRY_ATTEMPTS} attempts" in result.error
+
+    @pytest.mark.asyncio
+    async def test_edit_video_rate_limit_reports_video_attempts(self, tmp_path):
+        src = tmp_path / "in.mp4"
+        src.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+        body = {
+            "error": {
+                "code": 429,
+                "message": "quota",
+                "status": "RESOURCE_EXHAUSTED",
+            }
+        }
+        client = ImagenAPIClient(api_key="test-key", backend=BACKEND_GEMINI_API)
+        video_sdk = Mock()
+        video_sdk.aio.interactions.create = AsyncMock(
+            side_effect=errors.ClientError(429, body)
+        )
+        client._video_client = video_sdk
+
+        result = await client.edit_video(
+            video_path=src, prompt="brighter", output_path=tmp_path / "o.mp4"
+        )
+
+        assert result.success is False
+        assert f"after {VIDEO_RETRY_ATTEMPTS} attempts" in result.error
+
+    def test_image_rate_limit_reports_image_attempts(self):
+        body = {
+            "error": {
+                "code": 429,
+                "message": "quota",
+                "status": "RESOURCE_EXHAUSTED",
+            }
+        }
+        message = ImagenAPIClient._classify_error(errors.ClientError(429, body))
+
+        assert f"after {RETRY_ATTEMPTS} attempts" in message
+
+    @pytest.mark.asyncio
+    async def test_generate_video_reports_timeout_on_video_client(self, tmp_path):
+        client = ImagenAPIClient(api_key="test-key", backend=BACKEND_GEMINI_API)
+        video_sdk = Mock()
+        video_sdk.aio.interactions.create = AsyncMock(side_effect=ReadTimeout(""))
+        client._video_client = video_sdk
+        client._genai_client = Mock(side_effect=AssertionError("wrong client"))
+
+        result = await client.generate_video(
+            prompt="waves", output_path=tmp_path / "o.mp4"
+        )
+
+        assert result.success is False
+        assert "timed out" in result.error and "billed" in result.error
+        kwargs = video_sdk.aio.interactions.create.call_args.kwargs
+        assert kwargs["timeout"] == client.video_http_timeout_sec

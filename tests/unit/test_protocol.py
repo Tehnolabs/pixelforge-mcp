@@ -19,6 +19,7 @@ import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StdioTransport
 from mcp.server.session import ServerSession
+from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, TextContent
 from PIL import Image
 
@@ -28,6 +29,11 @@ from pixelforge_mcp.catalog import TOOL_CATALOG
 from pixelforge_mcp.config import VERSION, Config
 from pixelforge_mcp.icons import WEBSITE_URL
 from pixelforge_mcp.server import mcp
+from pixelforge_mcp.timeouts import (
+    RETRY_ATTEMPTS,
+    VIDEO_RETRY_ATTEMPTS,
+    worst_case_seconds,
+)
 from pixelforge_mcp.utils import history as history_module
 from pixelforge_mcp.utils import transforms as transforms_module
 from pixelforge_mcp.utils.api_client import GenerationResult
@@ -1662,3 +1668,92 @@ async def test_output_dir_is_readable_with_allowlist(
             raise_on_error=False,
         )
     assert not result.is_error, result.structured_content
+
+
+# ------------------------------------------------------------------
+# Execution time limits
+# ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_every_billed_tool_has_a_timeout_above_its_retry_budget() -> None:
+    """Billed tools outlast their retry sequence; local tools have no limit."""
+    settings = server_module.TIMEOUTS
+    api_worst = worst_case_seconds(settings.http_timeout_sec, RETRY_ATTEMPTS)
+    video_worst = worst_case_seconds(
+        settings.video_http_timeout_sec, VIDEO_RETRY_ATTEMPTS
+    )
+    tools = {tool.name: tool for tool in await mcp.list_tools()}
+    assert set(tools) == set(TOOL_CATALOG)
+    for name, tool in tools.items():
+        info = TOOL_CATALOG[name]
+        if not info.billed:
+            assert tool.timeout is None, name
+            continue
+        worst = video_worst if info.group == "video" else api_worst
+        assert tool.timeout is not None, name
+        assert tool.timeout > worst, name
+    assert {name for name, t in tools.items() if t.timeout} == BILLED_TOOLS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_tool_timeout_is_a_readable_error(
+    mode: str,
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call past the tool limit fails with a message that mentions billing."""
+
+    async def stalled(**kwargs: Any) -> GenerationResult:
+        await asyncio.sleep(30)
+        raise AssertionError("not cancelled")
+
+    fake_client.optimize_prompt = stalled
+    tool = await mcp.get_tool("optimize_prompt")
+    assert tool is not None
+    monkeypatch.setattr(tool, "timeout", 0.2)
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool(
+            "optimize_prompt", {"prompt": "a cat"}, raise_on_error=False
+        )
+    payload = _failed(result)
+    assert "optimize_prompt timed out after 0.2 s" in payload["message"]
+    assert "billed" in payload["message"]
+
+
+@pytest.mark.asyncio
+async def test_other_tool_crashes_stay_masked_with_timeout_middleware() -> None:
+    """The timeout middleware rewrites only timeouts, not other failures."""
+    name = "raise_mcp_error_for_masking_test"
+
+    def raise_mcp_error_for_masking_test() -> None:
+        raise MCPError(code=-32000, message="upstream proxy said no")
+
+    mcp.tool(name=name)(raise_mcp_error_for_masking_test)
+    try:
+        async with Client(mcp) as client:
+            result = await client.call_tool(name, {}, raise_on_error=False)
+    finally:
+        mcp.local_provider.remove_tool(name)
+    assert result.is_error is True
+    assert isinstance(result.content[0], TextContent)
+    assert result.content[0].text == f"Error calling tool {name!r}"
+
+
+@pytest.mark.asyncio
+async def test_server_info_reports_timeouts(isolated_config: Config) -> None:
+    async with Client(mcp) as client:
+        result = await client.call_tool("get_server_info", {})
+    assert result.structured_content is not None
+    timeouts = result.structured_content["timeouts"]
+    settings = server_module.TIMEOUTS
+    assert timeouts == {
+        "http_timeout_sec": settings.http_timeout_sec,
+        "video_http_timeout_sec": settings.video_http_timeout_sec,
+        "retry_attempts": RETRY_ATTEMPTS,
+        "video_retry_attempts": VIDEO_RETRY_ATTEMPTS,
+        "tool_timeout_sec": settings.api_tool_timeout_sec,
+        "video_tool_timeout_sec": settings.video_tool_timeout_sec,
+    }
