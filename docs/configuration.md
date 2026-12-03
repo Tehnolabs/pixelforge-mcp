@@ -264,6 +264,22 @@ Every tool publishes MCP annotations (`readOnlyHint`, `destructiveHint`, `idempo
 
 **Tags.** Every tool that calls Google carries the `billed` tag, and each tool has one group tag: `generation`, `video`, `analysis`, `utility` or `history`. Code that embeds the server can hide all billed tools with `mcp.disable(tags={"billed"})`.
 
+## Progress notifications
+
+Long-running tools report progress through MCP `notifications/progress`, but only when the client sends a `progressToken` with the call. Clients that show progress display it; clients whose request timeout resets on progress keep waiting instead of giving up on a call that is still working.
+
+| Tool | Progress |
+|------|----------|
+| `batch_generate`, `generate_image` with `number_of_images` > 1 | One step per finished image, failed ones included, with the image count as the total. The message reads `<done>/<total> images generated` |
+| `generate_image` with one image, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit` | A start step (`0` of `1`) before the request and an end step (`1` of `1`, `Finished`) when it returns. The start step reads `Rendering with <model>`, naming the model that runs even when the call omits `model`; for `remove_background` it reads `Removing background` |
+| `generate_video`, `edit_video` | Elapsed seconds every 10 seconds while the request is pending, with no total (`Rendering video (20s)`). The value always increases and stops before the result is sent |
+
+Progress is best effort: a notification that cannot be sent is logged at debug level and never fails the tool. Tool results are the same with or without progress.
+
+Cancellation: when the client cancels a call, or gives up on it after its own timeout and sends `notifications/cancelled`, the server cancels the tool and every request to Google it has in flight. A cancelled `batch_generate` writes no history entries for images that had not finished; images that finished before the cancellation stay in history. Requests that Google already received may still be billed.
+
+In Claude Code, progress resets the stdio idle window but not the per-server wall-clock timeout, so a very long video render can still hit that limit.
+
 ## Parameter schemas
 
 The `inputSchema` of every tool is built from the lists and limits in `src/pixelforge_mcp/utils/validation.py`, so the advertised values and the runtime checks cannot drift apart.
