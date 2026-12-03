@@ -288,7 +288,7 @@ Long-running tools report progress through MCP `notifications/progress`, but onl
 | Tool | Progress |
 |------|----------|
 | `batch_generate`, `generate_image` with `number_of_images` > 1 | One step per finished image, failed ones included, with the image count as the total. The message reads `<done>/<total> images generated` |
-| `generate_image` with one image, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit` | A start step (`0` of `1`) before the request and an end step (`1` of `1`, `Finished`) when it returns. The start step reads `Rendering with <model>`, naming the model that runs even when the call omits `model`; for `remove_background` it reads `Removing background` |
+| `generate_image` with one image, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit` | A start step (`0` of `1`) before the request and an end step (`1` of `1`, `1/1 images generated` for `generate_image` and `Finished` for the others) when it returns. The start step reads `Rendering with <model>`, naming the model that runs even when the call omits `model`; for `remove_background` it reads `Removing background` |
 | `generate_video`, `edit_video` | Elapsed seconds every 10 seconds while the request is pending, with no total (`Rendering video (20s)`). The value always increases and stops before the result is sent |
 
 Progress is best effort: a notification that cannot be sent is logged at debug level and never fails the tool. Tool results are the same with or without progress.
