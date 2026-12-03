@@ -286,14 +286,18 @@ src/pixelforge_mcp/
 
 ### Commit conventions
 
-Use conventional commit prefixes:
+Commit subjects and PR titles use `type(scope): action`, for example `fix(server): report the package version in serverInfo`. The action is imperative and lower case, with no trailing period. The scope names the area changed (`server`, `api-client`, `validation`, `history`, `plugin`, `registry`, `deps`, `ci`); leave it out only when a change spans several areas (`docs: ...`). Keep the subject to about 50 characters (70 at most), then a blank line and two or three plain sentences on what changed and why.
 
-- `feat:` — new feature
-- `fix:` — bug fix
-- `chore:` — maintenance, version bumps
-- `docs:` — documentation changes
-- `test:` — adding or updating tests
-- `refactor:` — code restructuring without behavior change
+Types:
+
+- `feat` — new feature
+- `fix` — bug fix
+- `chore` — maintenance, version bumps
+- `docs` — documentation changes
+- `test` — adding or updating tests
+- `refactor` — code restructuring without behavior change
+- `ci` — workflows and CI configuration
+- `perf` — performance improvement
 
 ### PR process
 
