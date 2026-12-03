@@ -63,7 +63,12 @@ def test_gemini_review_workflow_uses_modern_model_and_read_only_tools() -> None:
 
     settings = json.loads(with_cfg["settings"])
     core_tools = set(settings["tools"]["core"])
-    assert core_tools == ALLOWED_READ_ONLY_CORE_TOOLS
+    # Gemini CLI turns a non-empty tools.core into an allowlist policy: every
+    # tool not listed, MCP tools included, is denied. The GitHub MCP tools
+    # must therefore appear under their fully qualified mcp_<server>_<tool>
+    # names, or the reviewer cannot read the PR or post its review.
+    github_mcp_core = {f"mcp_github_{name}" for name in ALLOWED_GITHUB_MCP_TOOLS}
+    assert core_tools == ALLOWED_READ_ONLY_CORE_TOOLS | github_mcp_core
     assert "run_shell_command" not in core_tools
     assert "write_file" not in core_tools
 
