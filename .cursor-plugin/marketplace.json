@@ -4,13 +4,13 @@
     "name": "Tehnolabs"
   },
   "metadata": {
-    "description": "Plugins for the PixelForge image MCP server"
+    "description": "Plugins for the PixelForge image and video MCP server"
   },
   "plugins": [
     {
       "name": "pixelforge",
       "source": "./plugins/pixelforge",
-      "description": "Image generation, editing and analysis with Google Gemini image models, plus workflow skills."
+      "description": "Image and video generation, editing and analysis with Google Gemini models, plus workflow skills."
     }
   ]
 }

@@ -8,8 +8,8 @@ and enum values here are checked against ``validation`` by the unit tests.
 """
 
 SERVER_INSTRUCTIONS = """\
-PixelForge generates, edits, analyzes and transforms images with Google \
-Gemini image models. Tools write files to the output directory and return \
+PixelForge generates, edits, analyzes and transforms images and video with \
+Google Gemini models. Tools write files to the output directory and return \
 their paths; work with the saved paths rather than inline image data.
 
 Tool selection:
