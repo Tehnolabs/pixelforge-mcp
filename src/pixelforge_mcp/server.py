@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import logging
+import sys
 from collections.abc import AsyncIterator, Awaitable
 from datetime import datetime
 from pathlib import Path
@@ -125,11 +126,14 @@ from .utils.validation import (
     WatermarkPositionParam,
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
+# Logging is configured in main(), never at import, so code that imports or
+# embeds the server keeps its own logging setup. Logs go to stderr: on the
+# stdio transport, stdout carries JSON-RPC only.
+LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+# HTTP client loggers that write every request URL at INFO (on Vertex AI the
+# URL names the project and location). Kept at WARNING unless the server runs
+# at DEBUG.
+HTTP_LOGGERS = ("httpx", "httpx2")
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
@@ -716,7 +720,14 @@ async def generate_image(
             thinking_level="high"
         )
     """
-    logger.info(f"Generating image: {prompt[:50]}...")
+    logger.info(
+        "Generating image: model=%s quality=%s image_size=%s count=%s",
+        model or "default",
+        quality or "none",
+        image_size or "default",
+        number_of_images,
+    )
+    logger.debug("Image prompt: %s", prompt[:50])
 
     try:
         inputs = GenerateImageInput(
@@ -1544,7 +1555,13 @@ async def generate_video(
     Returns:
         Dictionary with video path or GCS URI and metadata
     """
-    logger.info(f"Generating video: {prompt[:50]}...")
+    logger.info(
+        "Generating video: model=%s resolution=%s duration=%ss",
+        model or "default",
+        resolution,
+        duration_seconds,
+    )
+    logger.debug("Video prompt: %s", prompt[:50])
 
     try:
         inputs = GenerateVideoInput(
@@ -2195,7 +2212,10 @@ async def optimize_prompt(
             style="cinematic"
         )
     """
-    logger.info(f"Optimizing prompt: {prompt[:50]}...")
+    logger.info(
+        "Optimizing prompt: style=%s model=%s", style or "none", model or "default"
+    )
+    logger.debug("Prompt to optimize: %s", prompt[:50])
 
     try:
         inputs = OptimizePromptInput(
@@ -2878,13 +2898,30 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
         return _fail(f"Error building server info: {e}")
 
 
+def configure_logging(level: str) -> None:
+    """Send log records to stderr at ``level``.
+
+    Adds one stderr handler to the root logger unless it already has one, and
+    keeps the HTTP client request logs off unless ``level`` is DEBUG.
+    """
+    root = logging.getLogger()
+    logging.basicConfig(stream=sys.stderr, format=LOG_FORMAT)
+    root.setLevel(level.upper())
+    http_level = logging.NOTSET if root.level <= logging.DEBUG else logging.WARNING
+    for name in HTTP_LOGGERS:
+        logging.getLogger(name).setLevel(http_level)
+
+
 def main() -> None:
     """Main entry point for the MCP server."""
+    # Configure before loading the config, so a load failure is logged in the
+    # usual format; the configured level is applied once the config is read.
+    configure_logging("INFO")
     try:
         config = get_config()
-        logging.getLogger().setLevel(config.server.log_level)
-        logger.info(f"Starting {config.server.name} v{VERSION}")
-        logger.info(f"Output directory: {config.storage.output_dir}")
+        configure_logging(config.server.log_level)
+        logger.info("Starting %s v%s", config.server.name, VERSION)
+        logger.info("Output directory: %s", config.storage.output_dir)
         # The FastMCP banner is noise on stderr, and showing it also runs a
         # PyPI version check that contacts pypi.org and suggests
         # "pip install --upgrade fastmcp", which is wrong for pipx and uvx.
