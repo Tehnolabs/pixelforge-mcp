@@ -157,6 +157,13 @@ def tool_timeout(name: str) -> Optional[float]:
     return TIMEOUTS.api_tool_timeout_sec
 
 
+# How long a client on the 2026-07-28 protocol may reuse a cacheable result
+# (SEP-2549). The tool list and instructions are fixed at import, so a new tool
+# set only arrives with a new process. FastMCP applies the hint to every
+# cacheable method, resources/read included: if resources are ever added,
+# return per-read hints from them or lower this value.
+CACHE_TTL_SEC = 3600
+
 # Initialize FastMCP server
 mcp = FastMCP(
     "pixelforge-mcp",
@@ -164,6 +171,8 @@ mcp = FastMCP(
     instructions=SERVER_INSTRUCTIONS,
     website_url=WEBSITE_URL,
     icons=SERVER_ICONS,
+    cache_ttl=CACHE_TTL_SEC,
+    cache_scope="private",
     # Every tool reports its own failures through _fail(); anything that
     # still escapes a handler is a bug, and its text stays in the logs.
     mask_error_details=True,

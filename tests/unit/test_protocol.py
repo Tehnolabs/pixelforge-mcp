@@ -235,6 +235,76 @@ async def test_tools_list_stays_within_payload_budget(mode: str) -> None:
     assert size < TOOLS_LIST_BUDGET
 
 
+@pytest.mark.asyncio
+async def test_tools_list_carries_cache_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On 2026-07-28, tools/list may be cached privately for an hour.
+
+    Listing tools needs no credentials and never creates the API client.
+    """
+    for name in CREDENTIAL_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(server_module, "_client", None)
+    async with Client(mcp) as client:
+        assert client.protocol_version == LATEST_PROTOCOL
+        result = await client.list_tools_mcp()
+    assert server_module.CACHE_TTL_SEC == 3600
+    assert result.ttl_ms == 3_600_000
+    assert result.cache_scope == "private"
+    assert len(result.tools) == EXPECTED_TOOLS
+    assert server_module._client is None
+
+
+@pytest.mark.asyncio
+async def test_server_discover_carries_cache_hint() -> None:
+    """server/discover gets the same hint as tools/list."""
+    async with Client(mcp) as client:
+        raw = await client.session.send_discover(LATEST_PROTOCOL)
+    assert raw["ttlMs"] == 3_600_000
+    assert raw["cacheScope"] == "private"
+
+
+async def _raw_tools_list(
+    client: Client[Any], monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, dict[str, Any]]:
+    """List tools and also return the raw result as the server sent it.
+
+    The client session drops fields from later protocol revisions before it
+    parses the result, so the parsed model alone cannot show what was sent.
+    """
+    dispatcher = client.session._dispatcher
+    original = dispatcher.send_raw_request
+    seen: dict[str, dict[str, Any]] = {}
+
+    async def spy(method: str, params: Any, opts: Any = None) -> dict[str, Any]:
+        raw: dict[str, Any] = await original(method, params, opts)
+        seen[method] = dict(raw)
+        return raw
+
+    monkeypatch.setattr(dispatcher, "send_raw_request", spy)
+    parsed = await client.list_tools_mcp()
+    monkeypatch.undo()
+    return parsed, seen["tools/list"]
+
+
+@pytest.mark.asyncio
+async def test_legacy_tools_list_is_unchanged_by_cache_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 2025-11-25 connection gets no hint on the wire and the same tools."""
+    async with Client(mcp) as client:
+        modern, modern_raw = await _raw_tools_list(client, monkeypatch)
+    async with Client(mcp, mode="legacy") as client:
+        assert client.protocol_version == LEGACY_PROTOCOL
+        legacy, legacy_raw = await _raw_tools_list(client, monkeypatch)
+    # The spy sees the hint where it is sent, so its absence below is real.
+    assert modern_raw["ttlMs"] == 3_600_000
+    assert modern_raw["cacheScope"] == "private"
+    assert "ttlMs" not in legacy_raw
+    assert "cacheScope" not in legacy_raw
+    assert legacy.ttl_ms == 0
+    assert [t.name for t in legacy.tools] == [t.name for t in modern.tools]
+
+
 # (read_only, destructive, idempotent, open_world) per tool. None means the
 # hint is not set and the spec default applies. Tools whose output_filename can
 # replace an existing file stay destructive until overwriting becomes opt-in.
