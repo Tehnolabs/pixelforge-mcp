@@ -237,6 +237,8 @@ The plugin passes `PIXELFORGE_OUTPUT_DIR` and `PIXELFORGE_ALLOWED_INPUT_DIRS` th
 
 **Input files.** Every input path is resolved to an absolute path and must be a regular file. Images (`.png`, `.jpg`, `.jpeg`, `.webp`) are checked by content as well as name: the file must be a PNG, JPEG or WEBP image (a GIF or text file renamed `.png` is refused; a camera JPEG with a multi-picture segment, which Pillow reports as MPO, is accepted) and at most 70 MB, enough for the server's own 4K PNG output. Videos (`.mp4`, `.mov`, `.webm`) must be at most 70 MB: they are read whole and sent base64-encoded with the request, which adds a third, and Gemini caps a request at 100 MB. `evaluate_image`, `generate_video` and `edit_video` send their image and video files the same way and refuse inputs whose combined encoded size exceeds 100 MB. Failures come back as `Invalid input: <field>: <reason>`.
 
+Input images are sent as their original bytes, with the MIME type of the format Pillow detects rather than the file name (a JPEG named `.png` is sent as `image/jpeg`, an MPO camera JPEG as `image/jpeg`). Reading and encoding inputs, decoding and encoding images, `transform_image` operations, decoding returned videos and writing history all run in worker threads, so a large file or a 4K encode does not hold up other calls, progress notifications or cancellation. One step stays on the event loop and is outside the server's control: the google-genai SDK base64-encodes the request payload while it builds the request. Saved images and videos are written to a temporary file in the output directory and renamed into place when complete, so an interrupted or timed-out call never leaves a partial file under the output name. The saved file gets the permissions a plain write would give it: those of the file it replaces, otherwise the usual defaults under the umask.
+
 ## Optional: YAML Configuration File
 
 For advanced settings, create `config/config.yaml` (or point `PIXELFORGE_CONFIG` at another file):
@@ -293,7 +295,7 @@ Long-running tools report progress through MCP `notifications/progress`, but onl
 
 Progress is best effort: a notification that cannot be sent is logged at debug level and never fails the tool. Tool results are the same with or without progress.
 
-Cancellation: when the client cancels a call, or gives up on it after its own timeout and sends `notifications/cancelled`, the server cancels the tool and every request to Google it has in flight. A cancelled `batch_generate` writes no history entries for images that had not finished; images that finished before the cancellation stay in history. Requests that Google already received may still be billed.
+Cancellation: when the client cancels a call, or gives up on it after its own timeout and sends `notifications/cancelled`, the server cancels the tool and every request to Google it has in flight. A cancelled `batch_generate` writes no history entries for images that had not finished; images that finished before the cancellation stay in history. Requests that Google already received may still be billed. A file write already running in a worker thread when the call is cancelled or times out finishes in the background; the file appears under its output name only once it is complete.
 
 In Claude Code, progress resets the stdio idle window but not the per-server wall-clock timeout, so a very long video render can still hit that limit. The plugin sets that timeout above the server's own limits; see [Time limits](#time-limits).
 

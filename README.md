@@ -24,8 +24,8 @@ An MCP server for AI-powered image generation, editing, analysis, and transforma
 - **Two backends** — Gemini API key, or Vertex AI with a service account / Application Default Credentials
 - **Thinking mode & grounding** — extended reasoning and Google Search for analysis
 - 14 aspect ratios (including panoramic) and temperature control
-- Async-first architecture with full Pydantic validation
-- EXIF metadata embedding (prompt, model, timestamp)
+- Async-first architecture with full Pydantic validation; image encoding, transforms, file reads and history writes run in worker threads, so other calls keep answering
+- Generation metadata in each saved image: PNG text chunks (prompt, model, aspect ratio, temperature, timestamp) or EXIF in JPEG/WEBP (prompt, model); JPEG saved at quality 95
 
 ## Quick Start
 
