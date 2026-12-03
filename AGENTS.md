@@ -160,7 +160,7 @@ An `output_filename` that already exists fails before any API call unless the ca
 |------|-------------|
 | `generate_image` | Generate images from text (4 models, quality presets, parallel multi-image, thinking mode) |
 | `edit_image` | Modify existing images with text prompts |
-| `remove_background` | Remove image background |
+| `remove_background` | Remove image background (subject on flat white, no alpha channel) |
 | `transform_image` | Crop, resize, rotate, flip, blur, sharpen, grayscale, watermark |
 | `batch_generate` | Generate up to 10 images in parallel (validated by `BatchGenerateInput` before any call; each image logged to history) |
 | `upscale_image` | Generative upscale to the next 1K/2K/4K tier (re-render with a Gemini image model) |
@@ -183,7 +183,7 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 | Tool | Description |
 |------|-------------|
 | `optimize_prompt` | Enhance prompts for better generation (14 styles) |
-| `estimate_cost` | Calculate costs per model/operation |
+| `estimate_cost` | Calculate costs per model for generate, edit, analyze, evaluate or video (video per default 5 s 720p clip) |
 | `list_templates` | Browse 24 curated prompt templates |
 | `apply_template` | Fill template with subject for ready-to-use prompt |
 | `list_available_models` | Model capabilities and selection guidance |
@@ -268,6 +268,7 @@ export PATH="$HOME/.local/bin:$PATH"
 ```
 src/pixelforge_mcp/
 ├── __init__.py          # Package init
+├── catalog.py           # TOOL_CATALOG — each tool's group, billing and history flag
 ├── config.py            # Pydantic config, YAML loading, VERSION, VertexConfig
 ├── server.py            # FastMCP server — 22 async tool definitions + helpers
 ├── templates/
@@ -275,7 +276,7 @@ src/pixelforge_mcp/
 │   └── prompts.yaml     # 24 curated prompt templates
 └── utils/
     ├── api_client.py    # ImagenAPIClient — google-genai SDK (Gemini API or Vertex AI)
-    ├── history.py       # GenerationHistory — JSON append-only log
+    ├── history.py       # GenerationHistory — JSON history file, rewritten on each save
     ├── templates.py     # TemplateLibrary — load, list, apply templates
     ├── transforms.py    # Image transforms — crop, resize, rotate, etc.
     └── validation.py    # Pydantic input models with validation rules
@@ -322,7 +323,7 @@ Every tool change touches 3 files in order:
 
 1. **`validation.py`** — Add or update the Pydantic input model (e.g., `AnalyzeImageInput`). This defines parameters, types, defaults, and validation rules. Keep every allowed-value list and limit as a module constant, and add a parameter type for it in the "Tool parameter types" section at the end of the file (`one_of(LIST)` for closed sets, `model_examples(...)` for `model`, and `limits(minimum=..., maximum=...)` or `limits(minItems=..., maxItems=...)` for bounds the input model or handler already checks, so the tool keeps answering with its own `Invalid input` payload; a real `Field(ge=..., le=...)` only where no input model checks the value, as for the `list_history` page bounds).
 2. **`api_client.py`** — Add or update the corresponding method on `ImagenAPIClient` (e.g., `analyze_image()`). This handles the actual API call.
-3. **`server.py`** — Add or update the `@mcp.tool()` handler. This wires validation → API client → response formatting. Annotate parameters with the types from `validation.py` (`OutputFormatParam`, `ThinkingLevelParam`, `ImageCountParam` and so on) so the advertised `inputSchema` carries the same enums and bounds as the input model. Use `one_of`, not `Literal`, where the validator normalises letter case, and keep `Optional[...]` outside `Annotated[...]` so `null` stays valid. Never give `model` an enum. Every parameter needs a description: one `Args:` docstring entry per parameter (never `x, y:`), or `Field(description=...)`, which wins over the docstring. Every registration passes `icons=SERVER_ICONS`, one annotation preset (`LOCAL_READ`, `REMOTE_READ`, `BILLED_WRITE`, `BILLED_OVERWRITE` or `LOCAL_OVERWRITE`) and its tags: `billed` when the tool calls Google, plus one group tag (`generation`, `video`, `analysis`, `utility` or `history`). Add the tool to `EXPECTED_ANNOTATIONS`, `EXPECTED_GROUPS` and, when billed, `BILLED_TOOLS` in `tests/unit/test_protocol.py`.
+3. **`server.py`** — Add or update the `@mcp.tool()` handler. This wires validation → API client → response formatting. Annotate parameters with the types from `validation.py` (`OutputFormatParam`, `ThinkingLevelParam`, `ImageCountParam` and so on) so the advertised `inputSchema` carries the same enums and bounds as the input model. Use `one_of`, not `Literal`, where the validator normalises letter case, and keep `Optional[...]` outside `Annotated[...]` so `null` stays valid. Never give `model` an enum. Every parameter needs a description: one `Args:` docstring entry per parameter (never `x, y:`), or `Field(description=...)`, which wins over the docstring. Every registration passes `icons=SERVER_ICONS`, one annotation preset (`LOCAL_READ`, `REMOTE_READ`, `BILLED_WRITE`, `BILLED_OVERWRITE` or `LOCAL_OVERWRITE`) and `tags=tool_tags("<name>")`. Register the tool in `TOOL_CATALOG` (`src/pixelforge_mcp/catalog.py`) with its group (`generation`, `video`, `analysis`, `utility` or `history`), whether it is billed (calls Google) and whether it writes history; the tags (`billed` plus the group) and the `get_server_info` tool listing come from that table, and a test fails when a registered tool is missing from it. Add the tool to `EXPECTED_ANNOTATIONS`, `EXPECTED_GROUPS` and, when billed, `BILLED_TOOLS` in `tests/unit/test_protocol.py`.
 
 Then add tests in `tests/unit/` covering the new validation rules and API client behavior.
 

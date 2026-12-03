@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New `lower-bounds` CI job installs the declared minimum versions from `ci/constraints-min.txt` on Python 3.11 and runs the unit tests
 - Protocol tests in `tests/unit/test_protocol.py` go through `fastmcp.Client` on both protocol eras (2026-07-28 and legacy 2025-11-25): negotiated version, serverInfo name and version, all 22 tools with object input schemas, and `isError` for wrong-type and missing arguments. A stdio smoke test starts the real server with no credentials, lists the tools and calls `estimate_cost`, and fails on stray stdout output, a leftover server process, or files written to its working directory. Both run in the existing CI unit test step
 
+### Fixed
+
+- Tool descriptions, parameter text and instructions match what the tools do. `remove_background` no longer promises transparency anywhere: its description says the subject ends up on flat white with no alpha channel, `output_format` says every output is opaque, and the fixed prompt asks only for "the main subject, unchanged, on a plain pure-white background" (it used to ask for "transparent or pure white", which could produce a painted checkerboard). `estimate_cost` describes all five operations (`generate`, `edit`, `analyze`, `evaluate`, `video`) and says `number_of_images` counts images, calls or clips, with video priced per default 5 s 720p clip. The instructions call `list_available_models` "current" rather than "live", since it returns a fixed table, and their docstring and ADR-004 say they arrive in the `server/discover` result (2026-07-28) or the `initialize` result (earlier revisions)
+- `get_server_info` lists `batch_generate` under `generation` instead of `history`, puts `generate_video` and `edit_video` under `video`, and describes the history as a JSON history of the tools that write it, not an "append-only log of all operations". The listing and every tool's tags come from one table, `TOOL_CATALOG` in `src/pixelforge_mcp/catalog.py` (group, billed, writes history); tests fail when a registered tool is missing from it, when its history flag disagrees with the handlers that log history, or when `get_server_info` lists a tool twice
+
 ## [0.11.1] - 2026-11-29
 
 ### Fixed
