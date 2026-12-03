@@ -1,6 +1,6 @@
 ---
 name: pixelforge-setup
-description: Sets up and troubleshoots the PixelForge MCP server (Google Gemini image tools). Use it on first install and whenever the user asks to set up, configure or verify PixelForge, add a Google or Gemini API key, switch to a service account or Vertex AI, check which backend is active, or onboard PixelForge in Claude Code, Codex or Cursor. Also use it the moment any PixelForge tool fails with No credentials found, Invalid API key, Rate limit exceeded, Permission denied, Publisher model was not found, quota limit 0, a 429, 403 or 404, or the server will not start.
+description: Sets up and troubleshoots the PixelForge MCP server (Google Gemini image and video tools). Use it on first install and whenever the user asks to set up, configure or verify PixelForge, add a Google or Gemini API key, switch to a service account or Vertex AI, check which backend is active, or onboard PixelForge in Claude Code, Codex or Cursor. Also use it the moment any PixelForge tool fails with No credentials found, Invalid API key, Rate limit exceeded, Permission denied, Publisher model was not found, quota limit 0, a 429, 403 or 404, or the server will not start.
 allowed-tools: mcp__plugin_pixelforge_pixelforge__get_server_info mcp__plugin_pixelforge_pixelforge__list_available_models mcp__plugin_pixelforge_pixelforge__estimate_cost mcp__plugin_pixelforge_pixelforge__optimize_prompt
 ---
 

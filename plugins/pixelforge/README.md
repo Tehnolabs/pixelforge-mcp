@@ -1,6 +1,6 @@
 # PixelForge plugin
 
-Image generation, editing, analysis and transformation for coding agents, backed by Google's Gemini image models. The plugin bundles the [pixelforge-mcp](https://github.com/Tehnolabs/pixelforge-mcp) server (22 tools) and seven skills that teach the agent proven workflows: README hero images, Open Graph cards, icon and favicon sets, diagrams and infographics, consistent characters, editing and upscaling, image analysis, and first-run setup.
+Image and video generation, editing, analysis and transformation for coding agents, backed by Google's Gemini models. The plugin bundles the [pixelforge-mcp](https://github.com/Tehnolabs/pixelforge-mcp) server and skills that teach the agent proven workflows: README hero images, Open Graph cards, icon and favicon sets, diagrams and infographics, consistent characters, editing and upscaling, image analysis, and first-run setup.
 
 The server starts with `uvx pixelforge-mcp@latest`, so each new session runs the current release from PyPI. The only prerequisite is [uv](https://docs.astral.sh/uv/getting-started/installation/) on your PATH.
 
@@ -62,7 +62,7 @@ A tool given an `output_filename` that already exists fails unless the call pass
 |-------|-----------|
 | `pixelforge-setup` | First run, credentials, backend precedence, decoding 403/404/429 errors |
 | `pixelforge-generate` | New images from text: presets, ratios and sizes, cost gate, prompt structure, verification loop |
-| `pixelforge-edit` | Editing existing images: transform, prompt edits, the six advanced modes, masks, upscaling |
+| `pixelforge-edit` | Editing existing images: transform, prompt edits, the advanced modes, masks, upscaling |
 | `pixelforge-analyze` | Descriptions, alt text, OCR, object detection, screenshot-versus-mockup comparison |
 | `pixelforge-web-assets` | README hero images, Open Graph cards at 1200x630, icon and favicon families |
 | `pixelforge-diagrams` | Diagrams, infographics and slide visuals with an OCR round-trip on every label |

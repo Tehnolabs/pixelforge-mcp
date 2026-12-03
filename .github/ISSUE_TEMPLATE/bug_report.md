@@ -27,4 +27,4 @@ What actually happened. Include error messages or logs if available.
 - Python version: (`python --version`)
 - pixelforge-mcp version: (`pipx list | grep pixelforge`)
 - OS:
-- MCP client (Claude Code, Cursor, VS Code, etc.):
+- MCP client (Claude Code, Codex, Cursor, VS Code, etc.):

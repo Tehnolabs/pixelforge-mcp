@@ -1,7 +1,7 @@
 {
   "name": "pixelforge",
   "version": "0.11.1",
-  "description": "Generate, edit, analyze and transform images with Google Gemini image models through the pixelforge-mcp server, with skills for hero images, social cards, icon sets, diagrams, consistent characters and setup.",
+  "description": "Generate, edit, analyze and transform images and video with Google Gemini models through the pixelforge-mcp server, with skills for hero images, social cards, icon sets, diagrams, consistent characters and setup.",
   "author": {
     "name": "Tehnolabs",
     "url": "https://github.com/Tehnolabs"
@@ -21,7 +21,7 @@
   "interface": {
     "displayName": "PixelForge",
     "shortDescription": "Gemini image generation",
-    "longDescription": "Generate, edit, analyze and transform images with Google Gemini image models through the pixelforge-mcp server, with skills for hero images, social cards, icon sets, diagrams, consistent characters and setup. Needs GOOGLE_API_KEY, or GOOGLE_CLOUD_PROJECT plus GOOGLE_APPLICATION_CREDENTIALS, exported in the shell that launches Codex.",
+    "longDescription": "Generate, edit, analyze and transform images and video with Google Gemini models through the pixelforge-mcp server, with skills for hero images, social cards, icon sets, diagrams, consistent characters and setup. Needs GOOGLE_API_KEY, or GOOGLE_CLOUD_PROJECT plus GOOGLE_APPLICATION_CREDENTIALS, exported in the shell that launches Codex.",
     "developerName": "Tehnolabs",
     "category": "Creativity",
     "capabilities": [

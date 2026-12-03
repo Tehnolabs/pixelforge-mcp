@@ -15,7 +15,7 @@ which pixelforge-mcp
 
 ## Plugin Install (Claude Code, Codex, Cursor)
 
-The plugin bundles the server and seven workflow skills and starts the server with `uvx pixelforge-mcp@latest`, so it needs [uv](https://docs.astral.sh/uv/getting-started/installation/) rather than pipx.
+The plugin bundles the server and workflow skills and starts the server with `uvx pixelforge-mcp@latest`, so it needs [uv](https://docs.astral.sh/uv/getting-started/installation/) rather than pipx.
 
 | Client | Install | Credentials |
 |--------|---------|-------------|
@@ -27,9 +27,9 @@ Details, including how to migrate from a `claude mcp add` setup, are in [plugins
 
 ## Client Configuration
 
-The examples below use a Gemini API key. To use a Google Cloud service account instead, replace `GOOGLE_API_KEY` with `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS` as shown in [Use a service account instead of an API key](#use-a-service-account-instead-of-an-api-key).
+PixelForge is a stdio MCP server, so any MCP client can run it with the `pixelforge-mcp` command. The examples below use a Gemini API key. To use a Google Cloud service account instead, replace `GOOGLE_API_KEY` with `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS` as shown in [Use a service account instead of an API key](#use-a-service-account-instead-of-an-api-key).
 
-### Claude Code (Recommended)
+### Claude Code
 
 ```bash
 claude mcp add pixelforge --scope user \
@@ -38,6 +38,33 @@ claude mcp add pixelforge --scope user \
 ```
 
 This adds PixelForge to `~/.claude.json`, making it available in all your projects.
+
+### Claude Desktop
+
+Edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "pixelforge": {
+      "command": "pixelforge-mcp",
+      "env": {
+        "GOOGLE_API_KEY": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+
+Quit and restart Claude Desktop for changes to take effect.
+
+### Codex
+
+```bash
+codex mcp add pixelforge --env GOOGLE_API_KEY="your-api-key-here" -- pixelforge-mcp
+```
+
+This adds PixelForge to `~/.codex/config.toml`.
 
 ### Cursor
 
@@ -54,6 +81,12 @@ Add to `.cursor/mcp.json` in your project root (or global config):
     }
   }
 }
+```
+
+### Kiro
+
+```bash
+kiro-cli mcp add --name pixelforge --scope global --command pixelforge-mcp --env "GOOGLE_API_KEY=your-api-key-here"
 ```
 
 ### VS Code
@@ -80,31 +113,6 @@ Add to `~/.codeium/windsurf/mcp_config.json`:
   }
 }
 ```
-
-### Kiro
-
-```bash
-kiro-cli mcp add --name pixelforge --scope global --command pixelforge-mcp --env "GOOGLE_API_KEY=your-api-key-here"
-```
-
-### Claude Desktop
-
-Edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "pixelforge": {
-      "command": "pixelforge-mcp",
-      "env": {
-        "GOOGLE_API_KEY": "your-api-key-here"
-      }
-    }
-  }
-}
-```
-
-Quit and restart Claude Desktop for changes to take effect.
 
 ### Other MCP Clients
 
@@ -178,7 +186,16 @@ claude mcp add pixelforge --scope user \
   -- pixelforge-mcp
 ```
 
-**Cursor, Windsurf, Claude Desktop and other JSON clients**
+**Codex**
+
+```bash
+codex mcp add pixelforge \
+  --env GOOGLE_CLOUD_PROJECT="YOUR_PROJECT_ID" \
+  --env GOOGLE_APPLICATION_CREDENTIALS="$HOME/.config/pixelforge/service-account.json" \
+  -- pixelforge-mcp
+```
+
+**Claude Desktop, Cursor, Windsurf and other JSON clients**
 
 ```json
 {
@@ -304,7 +321,7 @@ Progress is best effort: a notification that cannot be sent is logged at debug l
 
 Cancellation: when the client cancels a call, or gives up on it after its own timeout and sends `notifications/cancelled`, the server cancels the tool and every request to Google it has in flight. A cancelled `batch_generate` writes no history entries for images that had not finished; images that finished before the cancellation stay in history. Requests that Google already received may still be billed. A file write already running in a worker thread when the call is cancelled or times out finishes in the background; the file appears under its output name only once it is complete.
 
-In Claude Code, progress resets the stdio idle window but not the per-server wall-clock timeout, so a very long video render can still hit that limit. The plugin sets that timeout above the server's own limits; see [Time limits](#time-limits).
+Hosts differ in how progress interacts with their own timeouts. Some reset an idle window on each notification but keep a wall-clock timeout per server (Claude Code does this on stdio), so a very long video render can still hit that limit. The plugin sets that timeout above the server's own limits; see [Time limits](#time-limits).
 
 ## Time limits
 
@@ -334,7 +351,7 @@ A timed-out call returns an error result. When every attempt timed out, the mess
 
 ## Billed-call limits
 
-The MCP specification asks servers to rate-limit tool invocations. PixelForge puts two limits on the 14 tools that call Google and are billed (`generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `batch_generate`, `generate_video`, `edit_video`, `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt`). Local tools and requests such as `tools/list` are never limited.
+The MCP specification asks servers to rate-limit tool invocations. PixelForge puts two limits on the tools that call Google and are billed (`generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `batch_generate`, `generate_video`, `edit_video`, `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt`). Local tools and requests such as `tools/list` are never limited.
 
 | Setting | Variable | Default | Effect |
 |---------|----------|---------|--------|
@@ -389,7 +406,7 @@ Each tool registers `output_schema=result_schema("<tool>")`, built from its pyda
 | `VideoToolResult` | `generate_video`, `edit_video` | `video_path`, `video_uri`, `size_bytes`, `model`, `task`, `aspect_ratio`, `resolution`, `duration_seconds`, `source_video` |
 | one model per tool | analysis, utility and history tools | `analysis`; `text`, `blocks[]`; `detections[]`, `count`; `comparison`; `answers{}`; `enhanced_prompt`; `templates[]`; `rendered_prompt`; `estimates[]`; `models[]`; `entries[]`; `entry`; `server`, `storage`, `backend` |
 
-The three models above also carry `generation_id`, the ID of the call's history entry, on successes and failures alike (see [Generation history](#generation-history)).
+The image, batch and video models above also carry `generation_id`, the ID of the call's history entry, on successes and failures alike (see [Generation history](#generation-history)).
 
 Every result has `success`, `message` and optional `warnings`; every other field is optional, so the `{"success": false, "message": ...}` failure payload also conforms, although failures are `isError` results that clients do not validate.
 
@@ -454,10 +471,11 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
 **MCP server not connecting**
 
 - Claude Code: Check `~/.claude.json` for correct configuration
+- Claude Desktop: Check `~/Library/Application Support/Claude/claude_desktop_config.json`
+- Codex: Check `~/.codex/config.toml` for correct configuration
 - Cursor: Check `.cursor/mcp.json` for correct configuration
 - VS Code: Verify MCP settings via `code --list-mcp`
 - Windsurf: Check `~/.codeium/windsurf/mcp_config.json` for correct configuration
-- Claude Desktop: Check `~/Library/Application Support/Claude/claude_desktop_config.json`
 - Verify installation: `pipx list | grep pixelforge`
 
 **Updating to a new version**
