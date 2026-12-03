@@ -208,6 +208,136 @@ mcp = FastMCP(
 )
 
 
+# Tools whose calls are logged to the generation history, success or failure.
+HISTORY_TOOLS = frozenset(history_tools())
+
+
+async def _log_history(**fields: Any) -> Optional[str]:
+    """Append a history entry in a worker thread and return its ID.
+
+    The history log rewrites its JSON file on every entry; the write stays
+    off the event loop, and GenerationHistory serialises concurrent writers.
+    A history that cannot be reached (for example a config that fails to
+    load) only logs a warning and returns None: the tool result stands.
+    """
+    try:
+        history = history_module.get_history()
+        return await asyncio.to_thread(history.log, **fields)
+    except Exception as e:
+        logger.warning("Could not log %s to history: %s", fields.get("tool"), e)
+        return None
+
+
+def _history_model(payload: Dict[str, Any], arguments: Dict[str, Any]) -> Any:
+    """The model a call used: from its result, else its arguments or preset."""
+    details = payload.get("details")
+    for value in (
+        payload.get("model"),
+        details.get("model") if isinstance(details, dict) else None,
+        arguments.get("model"),
+    ):
+        if isinstance(value, str) and value:
+            return value
+    quality = arguments.get("quality")
+    if isinstance(quality, str):
+        preset = QUALITY_PRESETS.get(quality.strip().lower())
+        if preset:
+            return preset["model"]
+    return None
+
+
+def _history_error(payload: Dict[str, Any], success: bool) -> Optional[str]:
+    """The failure reason, with per-image errors; None for a clean success."""
+    errors = payload.get("errors")
+    joined = "; ".join(str(e) for e in errors) if isinstance(errors, list) else ""
+    if success:
+        return joined or None
+    message = str(payload.get("message") or payload.get("error") or "Unknown error")
+    return f"{message}: {joined}" if joined else message
+
+
+def _with_generation_id(result: ToolResult, generation_id: str) -> ToolResult:
+    """``result`` with ``generation_id`` in structured content and its JSON copy.
+
+    The first content block is the JSON text of the structured content; any
+    blocks after it (resource links) are kept.
+    """
+    payload = {**(result.structured_content or {}), "generation_id": generation_id}
+    text = ToolResult(structured_content=payload).content
+    return ToolResult(
+        content=[*text, *result.content[1:]],
+        structured_content=payload,
+        meta=result.meta,
+        is_error=result.is_error,
+    )
+
+
+class HistoryMiddleware(Middleware):
+    """Log every call of a tool that writes files and return its generation_id.
+
+    It runs outside every other middleware, so successes, failures,
+    validation errors, billed-call refusals and tool timeouts are all
+    logged: ``success`` and ``error`` follow the result, the parameters are
+    the call's non-null arguments, and the output paths are the saved files
+    (or ``video_uri``) the result lists. ``generation_id`` is added to the
+    structured content and its JSON text copy. batch_generate logs one
+    entry per prompt itself; this only logs a batch that never reached its
+    prompts. A cancelled call returns nothing and is not logged here. An
+    exception that raises through (an argument FastMCP rejects before the
+    handler runs, or a crash that mask_error_details hides) is logged and
+    re-raised, so the client gets FastMCP's error without a generation_id.
+    """
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[mt.CallToolRequestParams],
+        call_next: CallNext[mt.CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        name = context.message.name
+        if name not in HISTORY_TOOLS:
+            return await call_next(context)
+        arguments = dict(context.message.arguments or {})
+        params = {k: v for k, v in arguments.items() if v is not None}
+        try:
+            result = await call_next(context)
+        except Exception as e:
+            # The client gets FastMCP's own error; the history keeps the call.
+            await _log_history(
+                tool=name,
+                params=params,
+                success=False,
+                model=_history_model({}, arguments),
+                error=str(e) or type(e).__name__,
+            )
+            raise
+        payload = result.structured_content
+        if payload is None:
+            return result
+        items = payload.get("results")
+        if isinstance(items, list) and any(
+            isinstance(item, dict) and item.get("generation_id") for item in items
+        ):
+            return result
+        success = not result.is_error and payload.get("success") is True
+        output_paths = _saved_file_paths(payload)
+        if payload.get("video_uri") and not payload.get("video_path"):
+            output_paths.append(str(payload["video_uri"]))
+        generation_id = await _log_history(
+            tool=name,
+            params=params,
+            success=success,
+            output_paths=output_paths,
+            model=_history_model(payload, arguments),
+            error=_history_error(payload, success),
+        )
+        if generation_id is None:
+            return result
+        return _with_generation_id(result, generation_id)
+
+
+mcp.add_middleware(HistoryMiddleware())
+
+
 def _tool_timeout_message(name: str, seconds: Optional[float]) -> str:
     limit = f" after {seconds:g} s" if seconds else ""
     return (
@@ -554,15 +684,6 @@ _IMAGE_MIME_TYPES = {
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
 }
-
-
-async def _log_history(**fields: Any) -> None:
-    """Append a history entry in a worker thread.
-
-    The history log rewrites its JSON file on every entry; the write stays
-    off the event loop, and GenerationHistory serialises concurrent writers.
-    """
-    await asyncio.to_thread(history_module.get_history().log, **fields)
 
 
 def _missing_output(path: Path) -> str:
@@ -968,18 +1089,7 @@ async def generate_image(
                 "errors": errors,
                 "message": f"{len(succeeded)}/{n} images generated successfully",
             }
-        response = _image_payload(succeeded[0], successful_paths, **partial)
-
-        # Log to history
-        await _log_history(
-            tool="generate_image",
-            params={"prompt": prompt, "model": resolved_model},
-            success=True,
-            output_paths=[str(p) for p in successful_paths],
-            model=resolved_model,
-        )
-
-        return response
+        return _image_payload(succeeded[0], successful_paths, **partial)
 
     except OutputPathError as e:
         return _fail(str(e))
@@ -1082,15 +1192,6 @@ async def edit_image(
         response = format_image_result(result, [output_path])
         if not isinstance(response, ToolResult):
             logger.info(f"Image edited: {output_path}")
-
-            # Log to history
-            await _log_history(
-                tool="edit_image",
-                params={"prompt": prompt, "input_image_path": input_image_path},
-                success=True,
-                output_paths=[str(output_path)],
-                model=inputs.model,
-            )
         else:
             logger.error(f"Edit failed: {result.error}")
         return response
@@ -1164,18 +1265,7 @@ async def remove_background(
         )
         await _progress(1, 1, "Finished")
 
-        response = format_image_result(result, [output_path])
-
-        if not isinstance(response, ToolResult):
-            # Log to history
-            await _log_history(
-                tool="remove_background",
-                params={"image_path": image_path},
-                success=True,
-                output_paths=[str(output_path)],
-            )
-
-        return response
+        return format_image_result(result, [output_path])
 
     except OutputPathError as e:
         return _fail(str(e))
@@ -1353,13 +1443,6 @@ async def transform_image(
         if saved is None:
             return _fail(_missing_output(output_path))
 
-        # Log to history
-        await _log_history(
-            tool="transform_image",
-            params={"image_path": image_path, "operation": operation},
-            success=True,
-            output_paths=[saved.path],
-        )
         return ok(
             ImageToolResult(
                 success=True,
@@ -1727,25 +1810,7 @@ async def generate_video(
             )
 
         if result.success and result.data:
-            data = result.data
-            response = _video_payload(result.output, data)
-            if isinstance(response, ToolResult):
-                return response
-            saved = data.get("video_path")
-            out_paths = [saved] if saved and Path(saved).is_file() else []
-            await _log_history(
-                tool="generate_video",
-                params={
-                    "prompt": prompt,
-                    "aspect_ratio": inputs.aspect_ratio,
-                    "resolution": inputs.resolution,
-                    "duration_seconds": inputs.duration_seconds,
-                },
-                success=True,
-                output_paths=out_paths,
-                model=data.get("model"),
-            )
-            return response
+            return _video_payload(result.output, result.data)
         else:
             return _fail(result.error or "Video generation failed")
 
@@ -1840,20 +1905,7 @@ async def edit_video(
             )
 
         if result.success and result.data:
-            data = result.data
-            response = _video_payload(result.output, data)
-            if isinstance(response, ToolResult):
-                return response
-            saved = data.get("video_path")
-            out_paths = [saved] if saved and Path(saved).is_file() else []
-            await _log_history(
-                tool="edit_video",
-                params={"video_path": video_path, "task": inputs.task},
-                success=True,
-                output_paths=out_paths,
-                model=data.get("model"),
-            )
-            return response
+            return _video_payload(result.output, result.data)
         else:
             return _fail(result.error or "Video edit failed")
 
@@ -2613,7 +2665,12 @@ async def list_history(
     offset: HistoryOffsetParam = 0,
     tool_filter: Optional[str] = None,
 ) -> Dict[str, Any] | ToolResult:
-    """List recent generation history.
+    """List the generation history, newest first.
+
+    Every call of generate_image, edit_image, remove_background,
+    transform_image, upscale_image, advanced_edit, generate_video and
+    edit_video is one entry, and batch_generate logs one entry per prompt.
+    Failures are logged too, with success false and the error.
 
     Args:
         limit: Maximum entries to return, 1-100 (default: 20)
@@ -2659,10 +2716,18 @@ async def list_history(
 async def get_generation_details(
     generation_id: str,
 ) -> Dict[str, Any] | ToolResult:
-    """Get details of a specific generation by ID.
+    """Get one history entry by its generation ID.
+
+    Every tool that writes files returns a generation_id on success and on
+    failure (batch_generate gives one per results[] item). Arguments the
+    server rejects before the tool runs, and internal errors, are logged
+    without returning an ID; list_history lists every entry. Entries are
+    kept in .pixelforge_history.json in the output directory until that
+    file is deleted. An unknown ID is an error result.
 
     Args:
-        generation_id: The generation ID (from list_history)
+        generation_id: The generation_id a tool returned, or an entry id
+            from list_history
 
     Returns:
         Dictionary with generation details
@@ -2745,6 +2810,37 @@ async def batch_generate(
         logger.error(f"Batch setup failed: {e}", exc_info=True)
         return _fail(f"Error generating batch: {e}")
 
+    async def _logged_item(
+        i: int,
+        prompt: str,
+        output_path: Optional[str],
+        error: Optional[str],
+    ) -> BatchItem:
+        """Log one prompt's outcome and return its item with the entry ID."""
+        generation_id = await _log_history(
+            tool="batch_generate",
+            params={
+                "prompt": prompt,
+                "model": resolved_model,
+                "aspect_ratio": inputs.aspect_ratio,
+                "output_format": inputs.output_format,
+                "quality": inputs.quality,
+                "batch_index": i,
+            },
+            success=error is None,
+            output_paths=[output_path] if output_path else [],
+            model=resolved_model,
+            error=error,
+        )
+        return BatchItem(
+            index=i,
+            prompt=prompt[:100],
+            success=error is None,
+            output_path=output_path,
+            error=error,
+            generation_id=generation_id,
+        )
+
     async def _gen_one(i: int, prompt: str) -> BatchItem:
         path = generate_output_path(
             prefix=f"batch_{i + 1}",
@@ -2761,34 +2857,9 @@ async def batch_generate(
             )
         )
         if result.success and path.is_file():
-            await _log_history(
-                tool="batch_generate",
-                params={
-                    "prompt": prompt,
-                    "model": resolved_model,
-                    "aspect_ratio": inputs.aspect_ratio,
-                    "batch_index": i,
-                },
-                success=True,
-                output_paths=[str(path.absolute())],
-                model=resolved_model,
-            )
-        if result.success and path.is_file():
-            return BatchItem(
-                index=i,
-                prompt=prompt[:100],
-                success=True,
-                output_path=str(path.absolute()),
-                error=None,
-            )
+            return await _logged_item(i, prompt, str(path.absolute()), None)
         error = result.error if not result.success else _missing_output(path)
-        return BatchItem(
-            index=i,
-            prompt=prompt[:100],
-            success=False,
-            output_path=None,
-            error=error or "Unknown error",
-        )
+        return await _logged_item(i, prompt, None, error or "Unknown error")
 
     progress = _ImageProgress(len(prompts))
     results = await asyncio.gather(
@@ -2796,18 +2867,12 @@ async def batch_generate(
         return_exceptions=True,
     )
 
-    # Handle exceptions
+    # A prompt whose call raised is logged here, as a failure.
     processed: List[BatchItem] = []
     for i, r in enumerate(results):
         if isinstance(r, BaseException):
             processed.append(
-                BatchItem(
-                    index=i,
-                    prompt=prompts[i][:100],
-                    success=False,
-                    output_path=None,
-                    error=str(r),
-                )
+                await _logged_item(i, prompts[i], None, str(r) or type(r).__name__)
             )
         else:
             processed.append(r)
@@ -3004,9 +3069,12 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
             ),
             "cost_estimation": "Per-operation pricing",
             "prompt_templates": "Curated templates with " "model/ratio recommendations",
-            "generation_history": "JSON history of "
+            "generation_history": "Every call of "
             + ", ".join(history_tools())
-            + " runs; browse with list_history",
+            + " is logged, success or failure (batch_generate per prompt), "
+            "and returns a generation_id; browse with list_history, look up "
+            "with get_generation_details. Kept in .pixelforge_history.json in "
+            "the output directory until it is deleted",
             "batch_generation": "Parallel generation of up to 10 images",
         },
     }

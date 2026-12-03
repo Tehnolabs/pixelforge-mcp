@@ -18,7 +18,7 @@ import pytest
 from fastmcp.tools import ToolResult
 
 from pixelforge_mcp import server as server_module
-from pixelforge_mcp.catalog import TOOL_CATALOG, history_tools
+from pixelforge_mcp.catalog import TOOL_CATALOG, file_tools, history_tools
 from pixelforge_mcp.config import (
     VERSION,
     Config,
@@ -1052,10 +1052,10 @@ class TestGetServerInfo:
         assert "no alpha" in features["background_removal"]
 
     def test_catalog_history_flags_match_history_logging(self):
-        """writes_history is true exactly for tools that log to history."""
-        source = Path(server_module.__file__).read_text()
-        logged = set(re.findall(r'\btool="(\w+)"', source))
-        assert logged == set(history_tools())
+        """Every tool that writes files logs to history, and only those."""
+        assert set(history_tools()) == set(file_tools())
+        assert server_module.HISTORY_TOOLS == frozenset(history_tools())
+        assert len(history_tools()) == 9
 
     @patch("pixelforge_mcp.server.get_config")
     def test_version_ignores_config_file_value(self, mock_config, tmp_path):
@@ -1500,7 +1500,7 @@ class TestBatchGenerateHandler:
     @pytest.mark.asyncio
     @patch("pixelforge_mcp.server.get_api_client")
     @patch("pixelforge_mcp.server.get_config")
-    async def test_each_success_is_logged_to_history(
+    async def test_each_prompt_is_logged_to_history(
         self, mock_config, mock_get_client, tmp_path
     ):
         mock_config.return_value.storage.output_dir = tmp_path
@@ -1508,7 +1508,7 @@ class TestBatchGenerateHandler:
 
         async def generate(**kwargs: Any) -> GenerationResult:
             if kwargs["prompt"] == "fails":
-                return GenerationResult(success=False, error="quota")
+                return GenerationResult(success=False, output="", error="quota")
             Path(kwargs["output_path"]).write_bytes(b"png")
             return GenerationResult(success=True, output="ok")
 
@@ -1534,13 +1534,21 @@ class TestBatchGenerateHandler:
         assert [r["prompt"] for r in result["results"]] == ["one", "fails", "three"]
 
         entries = history.list_entries(limit=10)
-        assert len(entries) == 2
+        assert len(entries) == 3
         assert {e["tool"] for e in entries} == {"batch_generate"}
-        assert sorted(e["params"]["batch_index"] for e in entries) == [0, 2]
+        assert sorted(e["params"]["batch_index"] for e in entries) == [0, 1, 2]
         assert {e["model"] for e in entries} == {"gemini-3.1-flash-lite-image"}
         logged = {p for e in entries for p in e["output_paths"]}
         returned = {r["output_path"] for r in result["results"] if r["success"]}
         assert logged == returned
+        by_id = {e["id"]: e for e in entries}
+        ids = [r["generation_id"] for r in result["results"]]
+        assert len(set(ids)) == 3 and set(ids) == set(by_id)
+        for item in result["results"]:
+            entry = by_id[item["generation_id"]]
+            assert entry["success"] is item["success"]
+            assert entry["error"] == item["error"]
+        assert by_id[ids[1]]["error"] == "quota"
 
         # The preset resolved case-insensitively and reached the client.
         kwargs = client.generate.await_args.kwargs

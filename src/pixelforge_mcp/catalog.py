@@ -17,7 +17,8 @@ class ToolInfo(NamedTuple):
     billed: bool
     """True when the tool calls Google and is billed per call."""
     writes_history: bool
-    """True when a successful run is logged to the generation history."""
+    """True when every call, success or failure, is logged to the history
+    and returns a generation_id (see HistoryMiddleware in server.py)."""
     writes_files: bool = False
     """True when a successful run saves image or video files."""
 
@@ -38,10 +39,10 @@ TOOL_CATALOG: Dict[str, ToolInfo] = {
         "generation", billed=False, writes_history=True, writes_files=True
     ),
     "upscale_image": ToolInfo(
-        "generation", billed=True, writes_history=False, writes_files=True
+        "generation", billed=True, writes_history=True, writes_files=True
     ),
     "advanced_edit": ToolInfo(
-        "generation", billed=True, writes_history=False, writes_files=True
+        "generation", billed=True, writes_history=True, writes_files=True
     ),
     "batch_generate": ToolInfo(
         "generation", billed=True, writes_history=True, writes_files=True
@@ -88,5 +89,5 @@ def file_tools() -> List[str]:
 
 
 def history_tools() -> List[str]:
-    """Tools whose successful runs are logged to the generation history."""
+    """Tools whose calls are logged to the generation history."""
     return [name for name, info in TOOL_CATALOG.items() if info.writes_history]
