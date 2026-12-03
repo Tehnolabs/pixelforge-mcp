@@ -363,13 +363,13 @@ Then add tests in `tests/unit/` covering the new validation rules and API client
 
 ## Version Bumping
 
-The version is recorded in the package metadata, the `VERSION` constant in `src/pixelforge_mcp/config.py` and the plugin manifests. `VERSION` is the only copy in the source: serverInfo, `get_server_info` and the startup log read it, and a `server.version` key in a config file is ignored with a warning. Set it everywhere with one command; `tests/unit/test_set_version.py` and `tests/unit/test_plugin_manifests.py` fail when any copy drifts:
+The version is recorded in the package metadata, the `VERSION` constant in `src/pixelforge_mcp/config.py`, the plugin manifests and `server.json` (the MCP Registry entry). `VERSION` is the only copy in the source: serverInfo, `get_server_info` and the startup log read it, and a `server.version` key in a config file is ignored with a warning. Set it everywhere with one command; `tests/unit/test_set_version.py`, `tests/unit/test_plugin_manifests.py` and `tests/unit/test_server_json.py` fail when any copy drifts:
 
 ```bash
 python scripts/set_version.py X.Y.Z
 ```
 
-Locations it touches: `pyproject.toml`, `src/pixelforge_mcp/config.py` (`VERSION`), `plugins/pixelforge/.claude-plugin/plugin.json`, `plugins/pixelforge/.codex-plugin/plugin.json`, `plugins/pixelforge/.cursor-plugin/plugin.json`, `.claude-plugin/marketplace.json`.
+Locations it touches: `pyproject.toml`, `src/pixelforge_mcp/config.py` (`VERSION`), `plugins/pixelforge/.claude-plugin/plugin.json`, `plugins/pixelforge/.codex-plugin/plugin.json`, `plugins/pixelforge/.cursor-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `server.json` (`version` and `packages[0].version`).
 
 **When to bump:** Ask the user before bumping. After bumping, add a CHANGELOG entry under the new version.
 
@@ -391,6 +391,8 @@ Design record: `docs/adr/004-agent-plugins-and-skills.md`.
 ## Releasing
 
 Releases are done manually from the command line. The `python-publish.yml` workflow handles PyPI upload automatically when a GitHub Release is created. It authenticates with PyPI through Trusted Publishing (OIDC, GitHub environment `pypi`), so no PyPI token is stored in the repository secrets, and every upload carries provenance attestations. `gh workflow run python-publish.yml` re-runs the upload for the current version; files already on PyPI are skipped.
+
+After the PyPI upload, the `mcp-registry` job lists the release in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.Tehnolabs/pixelforge-mcp`. It downloads `mcp-publisher` at the pinned `MCP_PUBLISHER_VERSION`, verifies its Sigstore bundle with cosign, logs in with GitHub OIDC (the `io.github.Tehnolabs/*` namespace; publishing needs the org Owner role) and publishes `server.json`, retrying for up to about two and a half minutes while the new version appears in the PyPI JSON API. The registry accepts the package only when the PyPI description of that exact version contains the `<!-- mcp-name: io.github.Tehnolabs/pixelforge-mcp -->` line from `README.md`, so keep the marker and the `server.json` `name` identical, capital `T` included. The job fails when the release tag differs from the `server.json` version. A version the registry already lists is skipped, so a `workflow_dispatch` re-run succeeds. A failed registry job does not undo the PyPI upload; fix the cause and re-run the workflow. The CI `registry` job runs `mcp-publisher validate` on every pull request; bump `MCP_PUBLISHER_VERSION` in both workflows together.
 
 ```bash
 # 1. Make sure you're on main with the version already bumped
@@ -440,6 +442,7 @@ Test files mirror source structure:
 - `test_offload.py` — blocking work off the event loop: one encode per saved image with PNG text or JPEG/WEBP EXIF metadata and JPEG quality 95, input parts with the detected MIME type, video decode and atomic write in a worker thread, concurrent history writes (the protocol test that two `generate_image` calls save at the same time while `list_templates` answers is in `test_protocol.py`)
 - `test_timeouts.py` — retry backoff budget, derived tool timeouts and the timeout environment variables
 - `test_guard.py` — billed-call limits: unit weights (malformed arguments included), the sliding unit window and its `retry_after_seconds`, refunds and concurrency slots; the protocol tests for the guard (both eras, every billed tool refused and no local tool, calls serialised at one slot) are in `test_protocol.py`
+- `test_server_json.py` — the MCP Registry entry: README `mcp-name` marker equal to the `server.json` name in the `io.github.Tehnolabs/` namespace, versions equal to the package version, PyPI package fields, schema length limits, HTTPS icons that exist in the repository, and environment variables the server reads
 - `test_dependencies.py` — dependency floors in `pyproject.toml` match `ci/constraints-min.txt` and the installed libraries
 
 pytest turns `FastMCPDeprecationWarning` into an error (`filterwarnings` in `pyproject.toml`), and CI runs the unit tests with `FASTMCP_MCP_CAMELCASE_COMPAT=false`. Use the snake_case protocol fields (`input_schema`, `is_error`, `structured_content`).

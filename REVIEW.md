@@ -45,7 +45,7 @@ Verify model names and wire formats against `validation.py` and `api_client.py` 
 
 ## 4. Plugin Bundle & Version Synchronization
 
-- **Version lockstep:** Package and plugin versions must match across `pyproject.toml`, the `VERSION` constant in `src/pixelforge_mcp/config.py`, `.claude-plugin/marketplace.json`, and `plugins/pixelforge/.{claude,codex,cursor}-plugin/plugin.json` (managed via `python scripts/set_version.py X.Y.Z`). `VERSION` is the only version in the source: serverInfo, `get_server_info` and the startup log must read it, never a config value. Pure CI, workflow, test, or documentation PRs do not require a version bump.
+- **Version lockstep:** Package and plugin versions must match across `pyproject.toml`, the `VERSION` constant in `src/pixelforge_mcp/config.py`, `.claude-plugin/marketplace.json`, `plugins/pixelforge/.{claude,codex,cursor}-plugin/plugin.json`, and `server.json` (`version` and `packages[0].version`) (managed via `python scripts/set_version.py X.Y.Z`). `VERSION` is the only version in the source: serverInfo, `get_server_info` and the startup log must read it, never a config value. Pure CI, workflow, test, or documentation PRs do not require a version bump.
 - **Plugin layout:** `plugins/pixelforge/` serves Claude Code, Codex, and Cursor simultaneously via per-client manifests and `mcp/{claude,codex,cursor}.json`. Never add a shared root `plugin.json`, `.mcp.json`, or `mcp.json` inside `plugins/pixelforge/`.
 - **Agent Skills (`plugins/pixelforge/skills/*/SKILL.md`):** Must stay `<= 200` lines, use only standard frontmatter keys (`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`), avoid `mcp__` prefixes in skill bodies, and reference only current model IDs.
 
