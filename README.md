@@ -10,7 +10,7 @@
   <img src="https://raw.githubusercontent.com/Tehnolabs/pixelforge-mcp/main/docs/assets/hero.png" alt="PixelForge MCP" width="600">
 </p>
 
-An MCP server for AI-powered image generation, editing, analysis, and transformation using Google's Gemini image models.
+An MCP server for AI-powered image and video generation, editing, analysis, and transformation using Google's Gemini models. It works with any MCP client.
 
 ## Features
 
@@ -55,12 +55,37 @@ pipx install pixelforge-mcp
 
 ### Configure
 
-The examples below use a Gemini API key. To use a Google Cloud service account instead, replace `GOOGLE_API_KEY` with `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS` as shown in [Use a service account instead of an API key](#use-a-service-account-instead-of-an-api-key).
+PixelForge is a stdio MCP server, so any MCP client can run it with the `pixelforge-mcp` command. The examples below use a Gemini API key. To use a Google Cloud service account instead, replace `GOOGLE_API_KEY` with `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS` as shown in [Use a service account instead of an API key](#use-a-service-account-instead-of-an-api-key).
 
 #### Claude Code
 
 ```bash
 claude mcp add pixelforge --scope user -e GOOGLE_API_KEY="your-key" -- pixelforge-mcp
+```
+
+#### Claude Desktop
+
+Edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "pixelforge": {
+      "command": "pixelforge-mcp",
+      "env": {
+        "GOOGLE_API_KEY": "your-key"
+      }
+    }
+  }
+}
+```
+
+Restart Claude Desktop after saving.
+
+#### Codex
+
+```bash
+codex mcp add pixelforge --env GOOGLE_API_KEY="your-key" -- pixelforge-mcp
 ```
 
 #### Cursor
@@ -78,6 +103,12 @@ Add to `.cursor/mcp.json`:
     }
   }
 }
+```
+
+#### Kiro
+
+```bash
+kiro-cli mcp add --name pixelforge --scope global --command pixelforge-mcp --env "GOOGLE_API_KEY=your-key"
 ```
 
 #### VS Code
@@ -103,34 +134,9 @@ Add to `~/.codeium/windsurf/mcp_config.json`:
 }
 ```
 
-#### Kiro
-
-```bash
-kiro-cli mcp add --name pixelforge --scope global --command pixelforge-mcp --env "GOOGLE_API_KEY=your-key"
-```
-
-#### Claude Desktop
-
-Edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "pixelforge": {
-      "command": "pixelforge-mcp",
-      "env": {
-        "GOOGLE_API_KEY": "your-key"
-      }
-    }
-  }
-}
-```
-
-Restart Claude Desktop after saving.
-
 ### Use
 
-Ask Claude to generate, edit, or analyze images — all 22 tools are available automatically.
+Ask your agent to generate, edit, or analyze images and video. The tools are available automatically once the server is connected.
 
 ## Authentication
 
@@ -188,7 +194,16 @@ claude mcp add pixelforge --scope user \
   -- pixelforge-mcp
 ```
 
-Cursor, Windsurf, Claude Desktop and other JSON-configured clients take the same two variables in the `env` block:
+Codex:
+
+```bash
+codex mcp add pixelforge \
+  --env GOOGLE_CLOUD_PROJECT="YOUR_PROJECT_ID" \
+  --env GOOGLE_APPLICATION_CREDENTIALS="$HOME/.config/pixelforge/service-account.json" \
+  -- pixelforge-mcp
+```
+
+Claude Desktop, Cursor, Windsurf and other JSON-configured clients take the same two variables in the `env` block:
 
 ```json
 {

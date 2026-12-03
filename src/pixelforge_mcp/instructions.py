@@ -1,11 +1,10 @@
 """Server instructions returned in the server/discover result (2026-07-28)
 or the initialize result (earlier revisions).
 
-Clients such as Claude Code load this text at session start, before any
-tool description, so it carries the routing rules that keep an agent from
-wasting calls. Keep it under 4,096 characters: Claude Code truncates longer
-instructions. Model IDs and enum values here are checked against
-``validation`` by the unit tests.
+Hosts load this text at session start, before any tool description, so it
+carries the routing rules that keep an agent from wasting calls. Keep it
+under 4,096 characters: some hosts truncate longer instructions. Model IDs
+and enum values here are checked against ``validation`` by the unit tests.
 """
 
 SERVER_INSTRUCTIONS = """\
