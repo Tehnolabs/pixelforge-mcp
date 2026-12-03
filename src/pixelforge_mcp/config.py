@@ -4,10 +4,10 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
 # The package version. This is the only place it is set in the source:
 # serverInfo, get_server_info and the startup log all read it, and
@@ -62,15 +62,40 @@ class StorageConfig(BaseModel):
 
     output_dir: Path = Field(
         default=Path("./generated_images"),
-        description="Directory for generated images",
+        description="Directory for generated images. A relative path is "
+        "resolved against the working directory once, at load time.",
+        # Run the validator on the default too, so the path is always absolute.
+        validate_default=True,
+    )
+    allowed_input_dirs: List[Path] = Field(
+        default_factory=list,
+        description="Directories input images and videos must be inside. "
+        "The output directory is always allowed as well. "
+        "Empty (the default) allows any readable path.",
     )
 
     @field_validator("output_dir")
     @classmethod
-    def create_output_dir(cls, v: Path) -> Path:
-        """Create output directory if it doesn't exist."""
-        v.mkdir(parents=True, exist_ok=True)
-        return v
+    def resolve_output_dir(cls, v: Path) -> Path:
+        """Make the output directory absolute, whatever the working directory."""
+        return v.expanduser().resolve()
+
+    @model_validator(mode="after")
+    def create_output_dir(self) -> "StorageConfig":
+        """Create a configured output directory if it doesn't exist.
+
+        The default directory is created by the first tool that writes to
+        it, so starting the server leaves the working directory untouched.
+        """
+        if "output_dir" in self.model_fields_set:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+        return self
+
+    @field_validator("allowed_input_dirs")
+    @classmethod
+    def resolve_allowed_dirs(cls, v: List[Path]) -> List[Path]:
+        """Resolve each allowed input directory to an absolute path."""
+        return [p.expanduser().resolve() for p in v]
 
 
 class ServerConfig(BaseModel):
@@ -127,6 +152,22 @@ def env_value(name: str) -> Optional[str]:
     if not value or _PLACEHOLDER.match(value):
         return None
     return value
+
+
+# Server-side file access settings. Directories come from the server
+# configuration, not from the client (PixelForge does not use Roots).
+CONFIG_PATH_ENV = "PIXELFORGE_CONFIG"
+OUTPUT_DIR_ENV = "PIXELFORGE_OUTPUT_DIR"
+ALLOWED_INPUT_DIRS_ENV = "PIXELFORGE_ALLOWED_INPUT_DIRS"
+DEFAULT_CONFIG_PATH = Path("config/config.yaml")
+
+
+def default_config_path() -> Path:
+    """The config file: PIXELFORGE_CONFIG, else config/config.yaml."""
+    configured = env_value(CONFIG_PATH_ENV)
+    if configured:
+        return Path(configured).expanduser()
+    return DEFAULT_CONFIG_PATH
 
 
 def prefer_vertex_from_env() -> bool:
@@ -186,9 +227,8 @@ class Config(BaseModel):
     @classmethod
     def load(cls, config_path: Optional[Path] = None) -> "Config":
         """Load configuration from file and environment variables."""
-        # Default config path
         if config_path is None:
-            config_path = Path("config/config.yaml")
+            config_path = default_config_path()
 
         # Load from file if exists
         config_data: Dict[str, Any] = {}
@@ -222,12 +262,22 @@ class Config(BaseModel):
         if prefer_vertex_from_env():
             config_data.setdefault("vertex", {})["prefer"] = True
 
+        # File access set by the server operator, never by tool arguments.
+        output_dir = env_value(OUTPUT_DIR_ENV)
+        if output_dir:
+            config_data.setdefault("storage", {})["output_dir"] = output_dir
+        allowed = env_value(ALLOWED_INPUT_DIRS_ENV)
+        if allowed:
+            config_data.setdefault("storage", {})["allowed_input_dirs"] = [
+                part.strip() for part in allowed.split(os.pathsep) if part.strip()
+            ]
+
         return cls(**config_data)
 
     def save(self, config_path: Optional[Path] = None) -> None:
         """Save configuration to file."""
         if config_path is None:
-            config_path = Path("config/config.yaml")
+            config_path = default_config_path()
 
         config_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -240,8 +290,14 @@ class Config(BaseModel):
         if "server" in data:
             data["server"].pop("version", None)
         # Convert Path objects to strings
-        if "storage" in data and "output_dir" in data["storage"]:
-            data["storage"]["output_dir"] = str(data["storage"]["output_dir"])
+        if "storage" in data:
+            storage = data["storage"]
+            if "output_dir" in storage:
+                storage["output_dir"] = str(storage["output_dir"])
+            if "allowed_input_dirs" in storage:
+                storage["allowed_input_dirs"] = [
+                    str(d) for d in storage["allowed_input_dirs"]
+                ]
 
         with open(config_path, "w") as f:
             yaml.dump(data, f, default_flow_style=False)
