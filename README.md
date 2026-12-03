@@ -20,7 +20,7 @@ An MCP server for AI-powered image generation, editing, analysis, and transforma
 - **Parallel multi-image generation** via asyncio.gather
 - **Image transforms** — crop, resize, rotate, flip, blur, sharpen, grayscale, watermark
 - **Prompt template library** — 24 curated templates across 10 categories
-- **Generation history** — full audit trail with search and pagination
+- **Generation history** — every call of the nine tools that write files is logged, success or failure, and returns a `generation_id`; browse with `list_history`, look one up with `get_generation_details`
 - **Batch processing** — generate up to 10 images in parallel
 - **Generative upscale and mode-driven editing** — upscale to the next 1K/2K/4K tier, inpaint, outpaint, background swap, style transfer, product shots
 - **Two backends** — Gemini API key, or Vertex AI with a service account / Application Default Credentials
@@ -243,7 +243,7 @@ A tool given an `output_filename` that already exists fails before calling Googl
 | `edit_image` | Modify existing images with text prompts |
 | `remove_background` | Remove image background (subject on flat white, no alpha channel) |
 | `transform_image` | Crop, resize, rotate, flip, blur, sharpen, grayscale, or watermark |
-| `batch_generate` | Generate up to 10 images in parallel from multiple prompts (all inputs checked before any call; each image logged to history) |
+| `batch_generate` | Generate up to 10 images in parallel from multiple prompts (all inputs checked before any call; each prompt logged to history with its own `generation_id`) |
 | `upscale_image` | Generative upscale to the next 1K/2K/4K tier (re-render with a Gemini image model) |
 | `advanced_edit` | Inpainting, outpainting, background swap, style transfer, product shots (prompt-driven, optional mask guidance) |
 | `generate_video` | Generate 3-15s MP4 video + stereo audio via `gemini-omni-1.2-flash` (`360p`/`720p`/`1080p`/`4K`, frame interpolation, up to 6 reference images) |
@@ -276,12 +276,14 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 
 | Tool | Description |
 |------|-------------|
-| `list_history` | Browse generation history with pagination and filtering |
-| `get_generation_details` | Get full details of a specific generation |
+| `list_history` | Browse generation history, newest first (1-100 entries per page, optional tool filter) |
+| `get_generation_details` | Get one history entry by the `generation_id` a tool returned |
+
+Every call of `generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit`, `generate_video` and `edit_video` is one history entry, and `batch_generate` logs one entry per prompt. Failures are logged too (`success: false` with the `error`), including invalid input, billed-call refusals and tool timeouts; a cancelled call returns nothing and is not logged. An argument FastMCP rejects before the tool runs (wrong type, missing or unknown) and an unexpected crash, which reaches the client only as `Error calling tool '<name>'`, are logged with `success: false` and the error too, but the client gets no `generation_id` for them; find them with `list_history`. Each of these tools returns the entry's `generation_id` (a 32-character hex ID) on success and on failure; `batch_generate` returns one per `results[]` item, and a top-level one only when it stopped before any prompt ran. Entries record the call's arguments, the saved files (or the `gs://` `video_uri`), the model, the error and a UTC timestamp. They stay in `.pixelforge_history.json` in the output directory until you delete that file. See [Generation history](docs/configuration.md#generation-history).
 
 ### Results
 
-Every tool advertises a typed `outputSchema`, and every success returns structured content that matches it, with a JSON text copy. All results carry `success` and `message` (analysis and utility tools now set `message` on success too) and an optional `warnings` list. The image tools (`generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit`) share one shape: `images[]` with the absolute `path`, `size_bytes` and `mime_type` of each saved file, so read `images[0].path` from any of them. `output_path` (on `transform_image`, `upscale_image` and `advanced_edit`) and the top-level `size_bytes` of `transform_image` are deprecated aliases kept for one minor release. `generate_video` and `edit_video` return `video_path` or `video_uri`; `batch_generate` returns `results[]` with one `output_path` or `error` per prompt; `get_generation_details` returns the history entry under `entry` (its keys are also copied to the top level for one minor release). A file the API reported as saved but that is not on disk is never dropped silently: a single-output call fails, a multi-image `generate_image` reports it in `errors` with `partial_failure`, and a `batch_generate` item fails. Model-generated lists (`extract_text` `blocks`, `detect_objects` `detections`, `evaluate_image` `answers`) declare the fields they usually carry and allow any other key. See [Result schemas](docs/configuration.md#result-schemas).
+Every tool advertises a typed `outputSchema`, and every success returns structured content that matches it, with a JSON text copy. All results carry `success` and `message` (analysis and utility tools now set `message` on success too) and an optional `warnings` list. The image tools (`generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit`) share one shape: `images[]` with the absolute `path`, `size_bytes` and `mime_type` of each saved file, so read `images[0].path` from any of them. `output_path` (on `transform_image`, `upscale_image` and `advanced_edit`) and the top-level `size_bytes` of `transform_image` are deprecated aliases kept for one minor release. `generate_video` and `edit_video` return `video_path` or `video_uri`; `batch_generate` returns `results[]` with one `output_path` or `error` per prompt; `get_generation_details` returns the history entry under `entry` (its keys are also copied to the top level for one minor release). The tools that write files also return `generation_id`, on failures too. A file the API reported as saved but that is not on disk is never dropped silently: a single-output call fails, a multi-image `generate_image` reports it in `errors` with `partial_failure`, and a `batch_generate` item fails. Model-generated lists (`extract_text` `blocks`, `detect_objects` `detections`, `evaluate_image` `answers`) declare the fields they usually carry and allow any other key. See [Result schemas](docs/configuration.md#result-schemas).
 
 ### Errors
 

@@ -88,7 +88,8 @@ A preset fixes the tier: `balanced` is always 1K and `quality` always 2K, whatev
   one `aspect_ratio` for the whole batch; no `image_size`, `reference_images` or
   `output_filename`; `quality` and `model` are mutually exclusive. The whole batch is
   checked before any call: one blank or overlong prompt rejects it, naming `prompts[<i>]`.
-  Outputs are `batch_<n>_...` files, each logged to `list_history`.
+  Outputs are `batch_<n>_...` files; each prompt is logged to `list_history` with its own
+  `generation_id` on its result item.
 - A set that must look like one family (same character, mascot or palette): call
   `generate_image` sequentially with `reference_images`, never in parallel. Parallel
   calls drift in identity.

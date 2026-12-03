@@ -385,9 +385,11 @@ Each tool registers `output_schema=result_schema("<tool>")`, built from its pyda
 | Result model | Tools | Main fields |
 |--------------|-------|-------------|
 | `ImageToolResult` | `generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit` | `images[]` (`path`, `size_bytes`, `mime_type`), `details`, `grounding_sources`, `partial_failure`, `errors`, `model`, `image_size`, `method`, `operation`, `upscale_factor`, `source_size`, `output_size`, `edit_mode`, `mask_used` |
-| `BatchResult` | `batch_generate` | `results[]` (`index`, `prompt`, `success`, `output_path`, `error`), `total`, `succeeded`, `failed` |
+| `BatchResult` | `batch_generate` | `results[]` (`index`, `prompt`, `success`, `output_path`, `error`, `generation_id`), `total`, `succeeded`, `failed` |
 | `VideoToolResult` | `generate_video`, `edit_video` | `video_path`, `video_uri`, `size_bytes`, `model`, `task`, `aspect_ratio`, `resolution`, `duration_seconds`, `source_video` |
 | one model per tool | analysis, utility and history tools | `analysis`; `text`, `blocks[]`; `detections[]`, `count`; `comparison`; `answers{}`; `enhanced_prompt`; `templates[]`; `rendered_prompt`; `estimates[]`; `models[]`; `entries[]`; `entry`; `server`, `storage`, `backend` |
+
+The three models above also carry `generation_id`, the ID of the call's history entry, on successes and failures alike (see [Generation history](#generation-history)).
 
 Every result has `success`, `message` and optional `warnings`; every other field is optional, so the `{"success": false, "message": ...}` failure payload also conforms, although failures are `isError` results that clients do not validate.
 
@@ -402,6 +404,17 @@ Lists parsed from model-generated JSON (OCR `blocks`, `detections`, decision `an
 With `PIXELFORGE_RESOURCE_LINKS=1` (also `true`, `yes` or `on`; off by default), the tools that save files add one `resource_link` content block per saved file after the JSON text block: `generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit`, `batch_generate` (one per image that was saved), `generate_video` and `edit_video`. Each link carries the file's absolute `file://` URI, its file name as `name`, its `mimeType` (`image/png`, `image/jpeg`, `image/webp`, `video/mp4`) and its `size` in bytes. `structuredContent` and the advertised `outputSchema` are the same with the flag on or off, so the saved paths stay in `images[].path`, `results[].output_path` and `video_path`.
 
 Failed and refused calls, tools that save no files, and a video that went only to a `gs://` `video_uri` get no links. The server lists no MCP resources, so a host that tries to fetch a link with `resources/read` gets "Resource not found"; the links help only hosts that open local files themselves. That is why the flag is off by default: check how your host handles `file://` links before turning it on. The flag is read on every call.
+
+## Generation history
+
+Every call of a tool that writes files (`generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit`, `batch_generate`, `generate_video`, `edit_video`) is logged to `.pixelforge_history.json` in the output directory, and the result carries the entry's `generation_id`:
+
+- **What is logged.** Successes and failures alike: a failed API call, a missing output file, invalid input, a taken `output_filename`, a billed-call refusal and a tool timeout each give an entry with `success: false` and the `error`. A multi-image `generate_image` with some failed images is a success whose `error` lists them. `batch_generate` logs one entry per prompt and puts its ID on each `results[]` item; it returns a top-level `generation_id` only when it stopped before any prompt ran. A cancelled call returns no result and is not logged, except the `batch_generate` prompts that finished before the cancellation. An argument FastMCP rejects before the tool runs (wrong type, missing or unknown) and an unexpected crash, which reaches the client only as `Error calling tool '<name>'`, are logged with `success: false` and the error too, but the client gets no `generation_id` for them; find them with `list_history`.
+- **Entry fields.** `id` (32 hex characters), `timestamp` (ISO 8601 in UTC, `+00:00`), `tool`, `params` (the call's non-null arguments, prompt included), `success`, `output_paths` (saved files, or the `gs://` `video_uri` of a video stored only there), `model` and `error`.
+- **Lookup.** `get_generation_details(generation_id)` returns the entry; an unknown ID is an error result. `list_history` pages newest first: `limit` 1-100 (default 20), `offset` 0 or more, optional `tool_filter`.
+- **Retention.** Entries are kept until you delete the file; nothing expires. Analysis and utility tools are not logged.
+- **Reliability.** Each save writes a temporary file in the output directory, flushes it to disk and renames it over the history file, so a crash never leaves a truncated file. A file that is not a JSON list is renamed to `.pixelforge_history.json.corrupt-<UTC time>` and kept, and a new history starts; a list with items that are not objects is renamed the same way and its entries are carried over. A file that cannot be read for another reason (such as permissions), or a corrupt file that cannot be renamed, is left in place and never saved over: the server logs a warning, keeps new entries in memory and writes them once the file can be read again. A failed save only logs a warning: the entry stays readable in the running server and is written with the next save.
+- **Several servers.** The file is re-read when it changes, and each save merges it with the server's own new entries, so servers that share one output directory keep each other's entries. Two saves that land at the same instant can still drop one entry; give each server its own `PIXELFORGE_OUTPUT_DIR` when that matters.
 
 ## Troubleshooting
 
