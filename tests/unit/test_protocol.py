@@ -24,6 +24,7 @@ from PIL import Image
 
 from pixelforge_mcp import config as config_module
 from pixelforge_mcp import server as server_module
+from pixelforge_mcp.catalog import TOOL_CATALOG
 from pixelforge_mcp.config import VERSION, Config
 from pixelforge_mcp.icons import WEBSITE_URL
 from pixelforge_mcp.server import mcp
@@ -265,6 +266,48 @@ async def test_tool_tags_mark_billed_tools_and_group(mode: str) -> None:
         if tool.name in BILLED_TOOLS:
             expected.add("billed")
         assert tags == expected, tool.name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_catalog_matches_registered_tools(mode: str) -> None:
+    """TOOL_CATALOG names every registered tool, and its tags are the tool's."""
+    async with Client(mcp, mode=mode) as client:
+        tools = await client.list_tools()
+    assert set(TOOL_CATALOG) == {tool.name for tool in tools}
+    for tool in tools:
+        assert tool.meta is not None, tool.name
+        info = TOOL_CATALOG[tool.name]
+        assert info.group == EXPECTED_GROUPS[tool.name], tool.name
+        assert info.billed == (tool.name in BILLED_TOOLS), tool.name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_remove_background_advertises_no_transparency(mode: str) -> None:
+    """Neither the description nor any parameter text promises alpha."""
+    async with Client(mcp, mode=mode) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+    tool = tools["remove_background"]
+    texts = [tool.description or ""] + [
+        prop.get("description", "") for prop in tool.input_schema["properties"].values()
+    ]
+    assert all("transparen" not in text.lower() for text in texts)
+    assert "no alpha" in (tool.description or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_estimate_cost_advertises_every_operation(mode: str) -> None:
+    """estimate_cost names all five operations and the per-clip video price."""
+    async with Client(mcp, mode=mode) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+    tool = tools["estimate_cost"]
+    properties = tool.input_schema["properties"]
+    for operation in COST_OPERATIONS:
+        assert f'"{operation}"' in properties["operation"]["description"]
+    assert "5 s 720p clip" in properties["number_of_images"]["description"]
+    assert "video" in (tool.description or "").splitlines()[0]
 
 
 @pytest.mark.asyncio

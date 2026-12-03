@@ -14,6 +14,7 @@ from fastmcp.tools import ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import ValidationError
 
+from .catalog import history_tools, tool_tags, tools_by_group
 from .config import VERSION, get_config
 from .icons import SERVER_ICONS, WEBSITE_URL
 from .instructions import SERVER_INSTRUCTIONS
@@ -373,7 +374,7 @@ async def _heartbeat(message: str) -> AsyncIterator[None]:
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "generation"},
+    tags=tool_tags("generate_image"),
 )
 async def generate_image(
     prompt: str,
@@ -600,7 +601,7 @@ async def generate_image(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "generation"},
+    tags=tool_tags("edit_image"),
 )
 async def edit_image(
     prompt: str,
@@ -713,7 +714,7 @@ async def edit_image(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "generation"},
+    tags=tool_tags("remove_background"),
 )
 async def remove_background(
     image_path: str,
@@ -721,9 +722,10 @@ async def remove_background(
     overwrite: bool = False,
     output_format: OutputFormatParam = "png",
 ) -> Dict[str, Any] | ToolResult:
-    """Remove the background from an image.
+    """Remove an image's background, leaving the subject on flat white (no alpha).
 
-    Uses AI to isolate the main subject and remove the background.
+    Re-renders the image with a Gemini image model that keeps the main
+    subject and paints a plain white background; every output is opaque.
     Best results with clear subjects against distinct backgrounds.
 
     Args:
@@ -731,8 +733,8 @@ async def remove_background(
         output_filename: Custom filename for result (optional)
         overwrite: Replace an existing output_filename (default false: the
             call fails before any work when the file exists)
-        output_format: "png" (default, supports transparency),
-            "jpeg", or "webp"
+        output_format: "png" (default), "jpeg", or "webp"; all outputs
+            are opaque
 
     Returns:
         Dictionary with result and output image path
@@ -792,7 +794,7 @@ async def remove_background(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_OVERWRITE,
-    tags={"generation"},
+    tags=tool_tags("transform_image"),
 )
 async def transform_image(
     image_path: str,
@@ -953,7 +955,7 @@ async def transform_image(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "generation"},
+    tags=tool_tags("upscale_image"),
 )
 async def upscale_image(
     image_path: str,
@@ -1042,7 +1044,7 @@ async def upscale_image(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "generation"},
+    tags=tool_tags("advanced_edit"),
 )
 async def advanced_edit(
     image_path: str,
@@ -1158,7 +1160,7 @@ def generate_video_output_path(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "video"},
+    tags=tool_tags("generate_video"),
 )
 async def generate_video(
     prompt: str,
@@ -1279,7 +1281,7 @@ async def generate_video(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "video"},
+    tags=tool_tags("edit_video"),
 )
 async def edit_video(
     video_path: str,
@@ -1391,7 +1393,7 @@ async def edit_video(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
-    tags={"billed", "analysis"},
+    tags=tool_tags("analyze_image"),
 )
 async def analyze_image(
     image_path: str,
@@ -1469,7 +1471,7 @@ async def analyze_image(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
-    tags={"billed", "analysis"},
+    tags=tool_tags("extract_text"),
 )
 async def extract_text(
     image_path: str,
@@ -1541,7 +1543,7 @@ async def extract_text(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
-    tags={"billed", "analysis"},
+    tags=tool_tags("detect_objects"),
 )
 async def detect_objects(
     image_path: str,
@@ -1624,7 +1626,7 @@ async def detect_objects(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
-    tags={"billed", "analysis"},
+    tags=tool_tags("compare_images"),
 )
 async def compare_images(
     image_paths: CompareImagePathsParam,
@@ -1715,7 +1717,7 @@ async def compare_images(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
-    tags={"billed", "analysis"},
+    tags=tool_tags("evaluate_image"),
 )
 async def evaluate_image(
     image_paths: EvaluateImagePathsParam,
@@ -1791,7 +1793,7 @@ async def evaluate_image(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
-    tags={"billed", "utility"},
+    tags=tool_tags("optimize_prompt"),
 )
 async def optimize_prompt(
     prompt: str,
@@ -1869,7 +1871,7 @@ async def optimize_prompt(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"utility"},
+    tags=tool_tags("list_templates"),
 )
 async def list_templates(
     category: Optional[str] = None,
@@ -1911,7 +1913,7 @@ async def list_templates(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"utility"},
+    tags=tool_tags("apply_template"),
 )
 async def apply_template(
     template_name: str,
@@ -1970,14 +1972,14 @@ async def apply_template(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"utility"},
+    tags=tool_tags("estimate_cost"),
 )
 async def estimate_cost(
     operation: CostOperationParam,
     model: CostModelParam = None,
     number_of_images: CostImageCountParam = 1,
 ) -> Dict[str, Any] | ToolResult:
-    """Estimate the cost of an image operation.
+    """Estimate the cost of an image, analysis, evaluation or video operation.
 
     Shows pricing per model per operation to help with budgeting.
 
@@ -1986,7 +1988,8 @@ async def estimate_cost(
         model: Model to estimate for (default: all models that
             support the operation). Image models price generate/edit
             per image at 1K; text models price analyze per call.
-        number_of_images: Number of images or calls, 1-100 (default: 1)
+        number_of_images: Number of images, calls or clips, 1-100
+            (default: 1); video is priced per default 5 s 720p clip
 
     Returns:
         Dictionary with cost estimates
@@ -2063,7 +2066,7 @@ async def estimate_cost(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"history"},
+    tags=tool_tags("list_history"),
 )
 async def list_history(
     limit: HistoryLimitParam = 20,
@@ -2103,7 +2106,7 @@ async def list_history(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"history"},
+    tags=tool_tags("get_generation_details"),
 )
 async def get_generation_details(
     generation_id: str,
@@ -2131,7 +2134,7 @@ async def get_generation_details(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_WRITE,
-    tags={"billed", "generation"},
+    tags=tool_tags("batch_generate"),
 )
 async def batch_generate(
     prompts: BatchPromptsParam,
@@ -2265,7 +2268,7 @@ async def batch_generate(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"utility"},
+    tags=tool_tags("list_available_models"),
 )
 async def list_available_models() -> Dict[str, Any] | ToolResult:
     """List all available image generation models with capabilities.
@@ -2336,10 +2339,10 @@ async def list_available_models() -> Dict[str, Any] | ToolResult:
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"utility"},
+    tags=tool_tags("get_server_info"),
 )
 def get_server_info() -> Dict[str, Any] | ToolResult:
-    """Get MCP server configuration, capabilities, and available tools.
+    """Get MCP server configuration, capabilities, and the tools by group.
 
     Returns:
         Dictionary with server info and feature overview
@@ -2371,38 +2374,7 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
             "project_id": config.vertex.project_id,
             "location": config.vertex.location,
         },
-        "tools": {
-            "generation": [
-                "generate_image",
-                "edit_image",
-                "remove_background",
-                "transform_image",
-                "upscale_image",
-                "advanced_edit",
-                "generate_video",
-                "edit_video",
-            ],
-            "analysis": [
-                "analyze_image",
-                "extract_text",
-                "detect_objects",
-                "compare_images",
-                "evaluate_image",
-            ],
-            "utility": [
-                "optimize_prompt",
-                "list_templates",
-                "apply_template",
-                "estimate_cost",
-                "list_available_models",
-                "get_server_info",
-            ],
-            "history": [
-                "list_history",
-                "get_generation_details",
-                "batch_generate",
-            ],
-        },
+        "tools": tools_by_group(),
         "vertex_ai": {
             "enabled": config.vertex.enabled,
             "active": config.backend == "vertex_ai",
@@ -2422,7 +2394,8 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
             "prompt_optimization": "AI-enhanced prompts",
             "ocr": "Text extraction from images",
             "object_detection": "Bounding box detection",
-            "background_removal": "Subject isolation",
+            "background_removal": "Subject on a flat white background "
+            "(no alpha channel)",
             "image_transforms": "Crop, resize, rotate, flip, "
             "blur, sharpen, grayscale, watermark",
             "image_comparison": "Multi-image analysis",
@@ -2435,7 +2408,9 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
             ),
             "cost_estimation": "Per-operation pricing",
             "prompt_templates": "Curated templates with " "model/ratio recommendations",
-            "generation_history": "Append-only JSON log of all operations",
+            "generation_history": "JSON history of "
+            + ", ".join(history_tools())
+            + " runs; browse with list_history",
             "batch_generation": "Parallel generation of up to 10 images",
         },
     }

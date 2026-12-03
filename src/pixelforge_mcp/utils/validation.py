@@ -1475,8 +1475,8 @@ class RemoveBackgroundInput(BaseModel):
     )
     output_format: str = Field(
         "png",
-        description="Output format: png (default, supports transparency), "
-        "jpeg, or webp",
+        description="Output format: png (default), jpeg, or webp; all outputs "
+        "are opaque",
     )
 
     @field_validator("image_path")
@@ -1689,7 +1689,11 @@ class EstimateCostInput(BaseModel):
         description=f"Model to estimate cost for. Default: {DEFAULT_MODEL}",
     )
     number_of_images: int = Field(
-        1, description="Number of images", ge=1, le=MAX_COST_ESTIMATE_IMAGES
+        1,
+        description="Number of images, calls or clips (video is priced per "
+        "default 5 s 720p clip)",
+        ge=1,
+        le=MAX_COST_ESTIMATE_IMAGES,
     )
 
     @field_validator("operation")

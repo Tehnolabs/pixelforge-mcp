@@ -1171,6 +1171,22 @@ class TestRemoveBackground:
         assert output_path.exists()
 
     @pytest.mark.asyncio
+    async def test_remove_bg_prompt_asks_for_white_not_transparency(self, tmp_path):
+        """The fixed prompt asks for plain white, never for transparency."""
+        client = ImagenAPIClient(api_key="test-key")
+        edit = AsyncMock(
+            return_value=GenerationResult(success=True, output="", data={})
+        )
+        with patch.object(client, "edit", edit):
+            await client.remove_background(
+                tmp_path / "input.png", tmp_path / "output.png"
+            )
+
+        prompt = edit.call_args.kwargs["prompt"]
+        assert "transparen" not in prompt.lower()
+        assert "pure-white background" in prompt
+
+    @pytest.mark.asyncio
     async def test_remove_bg_format_conversion(self, tmp_path):
         """Test background removal with format conversion."""
         test_img = Image.new("RGB", (10, 10), color="red")
