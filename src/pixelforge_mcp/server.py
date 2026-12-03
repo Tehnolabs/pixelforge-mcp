@@ -8,13 +8,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TypeVar
 
+import mcp.types as mt
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_context
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
+from mcp.shared.exceptions import MCPError
 from mcp.types import ToolAnnotations
 from pydantic import ValidationError
 
-from .catalog import history_tools, tool_tags, tools_by_group
+from .catalog import TOOL_CATALOG, history_tools, tool_tags, tools_by_group
 from .config import VERSION, get_config
 from .icons import SERVER_ICONS, WEBSITE_URL
 from .instructions import SERVER_INSTRUCTIONS
@@ -44,6 +48,7 @@ from .results import (
     ok,
     result_schema,
 )
+from .timeouts import RETRY_ATTEMPTS, VIDEO_RETRY_ATTEMPTS, TimeoutSettings
 from .utils import history as history_module
 from .utils.api_client import GenerationResult, ImagenAPIClient
 from .utils.validation import (
@@ -122,6 +127,28 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
+# Per-attempt HTTP timeouts from the environment, and the tool timeouts
+# derived from them. Read once at import (no filesystem access): FastMCP
+# fixes each tool's timeout when the tool is registered.
+TIMEOUTS = TimeoutSettings.from_env()
+
+
+def tool_timeout(name: str) -> Optional[float]:
+    """FastMCP timeout for a tool, in seconds; None for local tools.
+
+    Every billed tool calls Google and gets a timeout longer than the usual
+    worst case of its retry sequence, so a stalled request normally ends with
+    the SDK's timeout message. The HTTP timeout bounds each connect, write
+    and read wait, not a whole attempt, so this limit is the hard upper bound.
+    """
+    info = TOOL_CATALOG[name]
+    if not info.billed:
+        return None
+    if info.group == "video":
+        return TIMEOUTS.video_tool_timeout_sec
+    return TIMEOUTS.api_tool_timeout_sec
+
+
 # Initialize FastMCP server
 mcp = FastMCP(
     "pixelforge-mcp",
@@ -133,6 +160,46 @@ mcp = FastMCP(
     # still escapes a handler is a bug, and its text stays in the logs.
     mask_error_details=True,
 )
+
+
+def _tool_timeout_message(name: str, seconds: Optional[float]) -> str:
+    limit = f" after {seconds:g} s" if seconds else ""
+    return (
+        f"{name} timed out{limit}, the server's limit for this tool. The "
+        "request to Google may still have been processed and billed; check "
+        "the output directory before retrying."
+    )
+
+
+class ToolTimeoutMiddleware(Middleware):
+    """Turn a FastMCP tool timeout into a readable error result.
+
+    With mask_error_details=True, FastMCP reports a tool that ran past its
+    timeout only as "Error calling tool '<name>'". This keeps the masking
+    for real crashes and returns the usual failure payload for a timeout,
+    including the warning that the request may have been billed.
+    """
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[mt.CallToolRequestParams],
+        call_next: CallNext[mt.CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        try:
+            return await call_next(context)
+        except ToolError as e:
+            cause = e.__cause__
+            if isinstance(cause, MCPError) and "timed out" in cause.message:
+                name = context.message.name
+                ctx = context.fastmcp_context
+                tool = await ctx.fastmcp.get_tool(name) if ctx else None
+                seconds = getattr(tool, "timeout", None)
+                logger.warning(f"Tool {name!r} timed out")
+                return _fail(_tool_timeout_message(name, seconds))
+            raise
+
+
+mcp.add_middleware(ToolTimeoutMiddleware())
 
 
 # Tool annotation presets. Hosts use these hints to decide when to ask for
@@ -183,6 +250,8 @@ def get_api_client() -> ImagenAPIClient:
             backend=config.backend,
             project_id=config.vertex.project_id,
             location=config.vertex.location,
+            http_timeout_sec=TIMEOUTS.http_timeout_sec,
+            video_http_timeout_sec=TIMEOUTS.video_http_timeout_sec,
         )
     return _client
 
@@ -464,6 +533,7 @@ async def _heartbeat(message: str) -> AsyncIterator[None]:
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("generate_image"),
+    timeout=tool_timeout("generate_image"),
     output_schema=result_schema("generate_image"),
 )
 async def generate_image(
@@ -696,6 +766,7 @@ async def generate_image(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("edit_image"),
+    timeout=tool_timeout("edit_image"),
     output_schema=result_schema("edit_image"),
 )
 async def edit_image(
@@ -810,6 +881,7 @@ async def edit_image(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("remove_background"),
+    timeout=tool_timeout("remove_background"),
     output_schema=result_schema("remove_background"),
 )
 async def remove_background(
@@ -1059,6 +1131,7 @@ async def transform_image(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("upscale_image"),
+    timeout=tool_timeout("upscale_image"),
     output_schema=result_schema("upscale_image"),
 )
 async def upscale_image(
@@ -1150,6 +1223,7 @@ async def upscale_image(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("advanced_edit"),
+    timeout=tool_timeout("advanced_edit"),
     output_schema=result_schema("advanced_edit"),
 )
 async def advanced_edit(
@@ -1303,6 +1377,7 @@ def generate_video_output_path(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("generate_video"),
+    timeout=tool_timeout("generate_video"),
     output_schema=result_schema("generate_video"),
 )
 async def generate_video(
@@ -1423,6 +1498,7 @@ async def generate_video(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
     tags=tool_tags("edit_video"),
+    timeout=tool_timeout("edit_video"),
     output_schema=result_schema("edit_video"),
 )
 async def edit_video(
@@ -1535,6 +1611,7 @@ async def edit_video(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("analyze_image"),
+    timeout=tool_timeout("analyze_image"),
     output_schema=result_schema("analyze_image"),
 )
 async def analyze_image(
@@ -1615,6 +1692,7 @@ async def analyze_image(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("extract_text"),
+    timeout=tool_timeout("extract_text"),
     output_schema=result_schema("extract_text"),
 )
 async def extract_text(
@@ -1693,6 +1771,7 @@ async def extract_text(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("detect_objects"),
+    timeout=tool_timeout("detect_objects"),
     output_schema=result_schema("detect_objects"),
 )
 async def detect_objects(
@@ -1782,6 +1861,7 @@ async def detect_objects(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("compare_images"),
+    timeout=tool_timeout("compare_images"),
     output_schema=result_schema("compare_images"),
 )
 async def compare_images(
@@ -1869,6 +1949,7 @@ async def compare_images(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("evaluate_image"),
+    timeout=tool_timeout("evaluate_image"),
     output_schema=result_schema("evaluate_image"),
 )
 async def evaluate_image(
@@ -1950,6 +2031,7 @@ async def evaluate_image(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
     tags=tool_tags("optimize_prompt"),
+    timeout=tool_timeout("optimize_prompt"),
     output_schema=result_schema("optimize_prompt"),
 )
 async def optimize_prompt(
@@ -2337,6 +2419,7 @@ async def get_generation_details(
     icons=SERVER_ICONS,
     annotations=BILLED_WRITE,
     tags=tool_tags("batch_generate"),
+    timeout=tool_timeout("batch_generate"),
     output_schema=result_schema("batch_generate"),
 )
 async def batch_generate(
@@ -2609,6 +2692,14 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
             "setup": "Set GOOGLE_CLOUD_PROJECT and GOOGLE_APPLICATION_CREDENTIALS "
             "(service account) to run every tool through Vertex AI; set "
             "GOOGLE_GENAI_USE_VERTEXAI=true to prefer it over an API key",
+        },
+        "timeouts": {
+            "http_timeout_sec": TIMEOUTS.http_timeout_sec,
+            "video_http_timeout_sec": TIMEOUTS.video_http_timeout_sec,
+            "retry_attempts": RETRY_ATTEMPTS,
+            "video_retry_attempts": VIDEO_RETRY_ATTEMPTS,
+            "tool_timeout_sec": TIMEOUTS.api_tool_timeout_sec,
+            "video_tool_timeout_sec": TIMEOUTS.video_tool_timeout_sec,
         },
         "features": {
             "resolution_control": "0.5K/1K/2K/4K via image_size",
