@@ -14,6 +14,7 @@ import pytest
 from fastmcp.tools import ToolResult
 
 from pixelforge_mcp import server as server_module
+from pixelforge_mcp.catalog import TOOL_CATALOG, history_tools
 from pixelforge_mcp.config import (
     VERSION,
     Config,
@@ -1015,6 +1016,36 @@ class TestGetServerInfo:
         assert "upscale_image" in generation
         assert "advanced_edit" in generation
         assert "features" not in info["vertex_ai"]
+
+    def test_tool_listing_comes_from_the_catalog(self):
+        """Every catalogued tool is listed once; batch_generate is generation."""
+        info = server_module.get_server_info()
+
+        listed = [name for names in info["tools"].values() for name in names]
+        assert len(listed) == len(set(listed)) == len(TOOL_CATALOG) == 22
+        assert set(listed) == set(TOOL_CATALOG)
+        assert "batch_generate" in info["tools"]["generation"]
+        assert "batch_generate" not in info["tools"]["history"]
+        for group, names in info["tools"].items():
+            assert all(TOOL_CATALOG[name].group == group for name in names)
+
+    def test_history_and_background_text_match_behaviour(self):
+        """History is not called append-only; background removal is opaque."""
+        features = server_module.get_server_info()["features"]
+
+        history = features["generation_history"]
+        assert "append-only" not in history.lower()
+        assert "all operations" not in history
+        for name in history_tools():
+            assert name in history
+        assert "transparen" not in features["background_removal"].lower()
+        assert "no alpha" in features["background_removal"]
+
+    def test_catalog_history_flags_match_history_logging(self):
+        """writes_history is true exactly for tools that log to history."""
+        source = Path(server_module.__file__).read_text()
+        logged = set(re.findall(r'\btool="(\w+)"', source))
+        assert logged == set(history_tools())
 
     @patch("pixelforge_mcp.server.get_config")
     def test_version_ignores_config_file_value(self, mock_config, tmp_path):

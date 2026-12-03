@@ -1,4 +1,5 @@
-"""Server instructions sent to every MCP client at initialization.
+"""Server instructions returned in the server/discover result (2026-07-28)
+or the initialize result (earlier revisions).
 
 Clients such as Claude Code load this text at session start, before any
 tool description, so it carries the routing rules that keep an agent from
@@ -26,7 +27,7 @@ resize, rotate, flip, blur, sharpen, grayscale, watermark); edit_image for \
 prompt-driven changes; advanced_edit for inpaint_removal, inpaint_insertion, \
 outpaint, background_swap, style_transfer and product_image (optional mask, \
 white = region to change, interpreted semantically); remove_background \
-returns a flat background, never transparency; upscale_image re-renders at \
+returns flat white, never transparency; upscale_image re-renders at \
 the next 1K/2K/4K tier (generative, not pixel-exact; use transform_image \
 resize for exact scaling).
 - Video + stereo audio: generate_video (3-15s MP4 at 360p/720p/1080p/4K, \
@@ -45,7 +46,7 @@ reasoning, and thinking_level (minimal, low, medium, high, xhigh per model) \
 when deeper reasoning helps.
 - Plan: optimize_prompt before generating, list_templates and \
 apply_template for curated prompts, estimate_cost before batches, \
-list_available_models for live capabilities and prices, get_server_info for \
+list_available_models for current capabilities and prices, get_server_info for \
 the active backend and setup hints.
 
 Rules that avoid wasted calls:

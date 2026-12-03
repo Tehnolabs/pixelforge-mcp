@@ -11,7 +11,8 @@ logger = logging.getLogger(__name__)
 
 
 class GenerationHistory:
-    """Append-only JSON log of all generation operations."""
+    """JSON history of generate, edit, background-removal, transform, batch
+    and video runs. Every save rewrites the whole file."""
 
     def __init__(self, output_dir: Path):
         self._log_path = output_dir / ".pixelforge_history.json"

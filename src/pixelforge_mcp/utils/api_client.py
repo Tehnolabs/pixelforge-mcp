@@ -1482,8 +1482,8 @@ class ImagenAPIClient:
         result = await self.edit(
             prompt=(
                 "Remove the background completely. Keep only the "
-                "main subject. Make the background transparent "
-                "or pure white."
+                "main subject, unchanged, on a plain pure-white "
+                "background."
             ),
             input_path=image_path,
             output_path=output_path,
