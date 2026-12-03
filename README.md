@@ -4,6 +4,8 @@
 
 # PixelForge MCP
 
+<!-- mcp-name: io.github.Tehnolabs/pixelforge-mcp -->
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/Tehnolabs/pixelforge-mcp/main/docs/assets/hero.png" alt="PixelForge MCP" width="600">
 </p>
@@ -436,6 +438,7 @@ Set an API key, or `GOOGLE_CLOUD_PROJECT` with Application Default Credentials. 
 - [Plugin for Claude Code, Codex and Cursor](plugins/pixelforge/README.md) and [ADR-004](docs/adr/004-agent-plugins-and-skills.md) on how the bundle is laid out
 
 - [Configuration Guide](docs/configuration.md) — detailed setup and environment options
+- [`server.json`](server.json) — the entry for the official [MCP Registry](https://registry.modelcontextprotocol.io) (`io.github.Tehnolabs/pixelforge-mcp`), published with each release
 - [Changelog](CHANGELOG.md) — version history
 
 ## Contributing
