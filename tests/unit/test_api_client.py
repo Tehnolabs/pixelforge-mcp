@@ -637,8 +637,8 @@ class TestSaveImage:
         ImagenAPIClient._save_image(img, output_path, "png")
 
         assert output_path.exists()
-        saved = Image.open(str(output_path))
-        assert saved.format == "PNG"
+        with Image.open(str(output_path)) as saved:
+            assert saved.format == "PNG"
 
     def test_save_jpeg(self, tmp_path):
         """Test saving image as JPEG."""
@@ -648,8 +648,8 @@ class TestSaveImage:
         ImagenAPIClient._save_image(img, output_path, "jpeg")
 
         assert output_path.exists()
-        saved = Image.open(str(output_path))
-        assert saved.format == "JPEG"
+        with Image.open(str(output_path)) as saved:
+            assert saved.format == "JPEG"
 
     def test_save_webp(self, tmp_path):
         """Test saving image as WebP."""
@@ -659,8 +659,8 @@ class TestSaveImage:
         ImagenAPIClient._save_image(img, output_path, "webp")
 
         assert output_path.exists()
-        saved = Image.open(str(output_path))
-        assert saved.format == "WEBP"
+        with Image.open(str(output_path)) as saved:
+            assert saved.format == "WEBP"
 
     def test_save_jpeg_converts_rgba_with_white_bg(self, tmp_path):
         """Test JPEG saving composites RGBA onto white background."""
@@ -670,10 +670,10 @@ class TestSaveImage:
         ImagenAPIClient._save_image(img, output_path, "jpeg")
 
         assert output_path.exists()
-        saved = Image.open(str(output_path))
-        assert saved.mode == "RGB"
-        # Fully transparent red should become white (not black)
-        pixel = saved.getpixel((50, 50))
+        with Image.open(str(output_path)) as saved:
+            assert saved.mode == "RGB"
+            # Fully transparent red should become white (not black)
+            pixel = saved.getpixel((50, 50))
         assert pixel == (255, 255, 255)
 
     def test_save_creates_parent_dirs(self, tmp_path):
