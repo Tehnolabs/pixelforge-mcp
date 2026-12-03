@@ -143,6 +143,16 @@ claude mcp add pixelforge --scope user \
 
 JSON-configured clients take the same two keys in `env`. Verify with `get_server_info` (`backend.name` is `vertex_ai`). An API key variable set anywhere in the environment takes precedence: unset it or set `GOOGLE_GENAI_USE_VERTEXAI=true`. Keep the key file out of version control. Commands for every client: [docs/configuration.md](docs/configuration.md#use-a-service-account-instead-of-an-api-key).
 
+## File access
+
+| Variable | Notes |
+|----------|-------|
+| `PIXELFORGE_OUTPUT_DIR` | Output directory. Default `generated_images` under the working directory, resolved to an absolute path at startup |
+| `PIXELFORGE_ALLOWED_INPUT_DIRS` | Optional allowlist for input images and videos (`os.pathsep`-separated). The output directory is always readable. Off by default |
+| `PIXELFORGE_CONFIG` | YAML config path. Default `config/config.yaml` |
+
+An `output_filename` that already exists fails before any API call unless the call passes `overwrite=true`. Input images must be PNG, JPEG or WEBP by content (a camera JPEG that Pillow reports as MPO counts as JPEG) and at most 70 MB; videos at most 70 MB, which base64-encodes to about 93 MB inside Google's 100 MB request limit. `evaluate_image`, `generate_video` and `edit_video` send their files inline and also refuse a combined encoded size over 100 MB. The plugin passes the first two variables through in every host. Details: [docs/configuration.md](docs/configuration.md#file-access).
+
 ## Available Tools (22)
 
 ### Generation
@@ -233,6 +243,10 @@ export PATH="$HOME/.local/bin:$PATH"
 
 **"No credentials found"** — Set an API key, or `GOOGLE_CLOUD_PROJECT` with Application Default Credentials.
 
+**"already exists in ... Pass overwrite=true"** — The `output_filename` is taken in the output directory. Pass `overwrite=true` or choose another name.
+
+**"outside PIXELFORGE_ALLOWED_INPUT_DIRS"** — The input allowlist is set; move the file into an allowed folder or the output directory, or extend the list.
+
 **MCP server not starting** — Check your client configuration:
 - Claude Code: `~/.claude.json`
 - Cursor: `.cursor/mcp.json`
@@ -318,6 +332,8 @@ Then add tests in `tests/unit/` covering the new validation rules and API client
 
 **Failures are MCP error results.** Annotate handlers `-> Dict[str, Any] | ToolResult` and return every failure through `_fail(message, **extra)` (or `_invalid(e)` for a pydantic `ValidationError`), never as a plain `{"success": False, ...}` dict. Both set `isError: true` and keep the `{"success": false, "message": ...}` payload in structured content and the text block. `_invalid` writes `Invalid input: <field>: <reason>` without pydantic's documentation URL, and a list item as `<field>[<i>]` (for example `prompts[1]`). Wrong-type and missing arguments never reach the handler: FastMCP rejects them first with a plain-text error result and no payload. Partial successes (`generate_image` with `partial_failure`, `batch_generate` with at least one image) stay ordinary results. The server runs with `mask_error_details=True`, so an exception that escapes a handler reaches the client only as `Error calling tool '<name>'`: catch setup errors such as missing credentials inside the handler and return them with `_fail` so their hint survives. Direct handler calls in tests get a `ToolResult` back on failure; protocol tests call `call_tool(..., raise_on_error=False)` and assert `is_error` and `structured_content`.
 
+**File access is server-configured.** Input paths go through `_validate_image_path` or `_validate_video_file_path` in `validation.py`, which resolve symlinks, apply `storage.allowed_input_dirs` (plus `storage.output_dir` whenever the list is set), cap the size (`MAX_INPUT_IMAGE_BYTES`, `MAX_INPUT_VIDEO_BYTES`), check image content with Pillow (`ALLOWED_IMAGE_FORMATS`), and return an absolute path; every failure is a `ValueError`. A model with `output_filename` also has `overwrite: bool = False` (description `OVERWRITE_DESCRIPTION`), and the handler passes `overwrite=inputs.overwrite` to `generate_output_path` or `generate_video_output_path` before any billed call or image work; both raise `OutputPathError`, which the handler returns with `_fail(str(e))`. For several outputs, claim every path before the `asyncio.gather`. Tests write real inputs with `tests/unit/images.py` (`write_image`), since an empty `.png` is refused.
+
 **Long-running calls report progress.** Handlers keep their signatures (no `ctx: Context` parameter); they report through the helpers in `server.py`, which do nothing outside an MCP request or when the client sent no `progressToken`, so direct handler calls in tests still work. Wrap each parallel generation in `_ImageProgress(total).track(...)`, which counts finished calls whether they succeed or fail; call `await _progress(0, 1, ...)` before and `await _progress(1, 1, "Finished")` after a single long render; wrap one long pending request (video) in `async with _heartbeat("..."):`, which sends elapsed seconds every `PROGRESS_HEARTBEAT_SEC` and is cancelled before the block exits. Await every progress call so values stay increasing and none arrive after the result. Do not catch `BaseException` or `asyncio.CancelledError` around API calls: client cancellation must reach the `asyncio.gather` children.
 
 ## Version Bumping
@@ -334,7 +350,7 @@ Locations it touches: `pyproject.toml`, `src/pixelforge_mcp/config.py` (`VERSION
 
 ## Plugin Bundle (Claude Code, Codex, Cursor)
 
-`plugins/pixelforge/` is one plugin read by three clients. Shared: `skills/<name>/SKILL.md` (Agent Skills standard: frontmatter `name`, `description`, optional `allowed-tools` only; `name` equals the directory; under 200 lines; long tables in `references/`). Per client: `.claude-plugin/plugin.json` + `mcp/claude.json` (credentials through `userConfig` and `${user_config.*}`), `.codex-plugin/plugin.json` + `mcp/codex.json` (credentials through the `env_vars` passthrough list), `.cursor-plugin/plugin.json` + `mcp/cursor.json` (credentials through plugin `variables` and `${VAR}`). Never add a root `plugin.json`, `.mcp.json` or `mcp.json` to the plugin directory: Codex and Cursor would read them with different semantics. Marketplace files live at the repository root: `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`, `.cursor-plugin/marketplace.json`.
+`plugins/pixelforge/` is one plugin read by three clients. Shared: `skills/<name>/SKILL.md` (Agent Skills standard: frontmatter `name`, `description`, optional `allowed-tools` only; `name` equals the directory; under 200 lines; long tables in `references/`). Per client: `.claude-plugin/plugin.json` + `mcp/claude.json` (credentials and the `PIXELFORGE_OUTPUT_DIR` / `PIXELFORGE_ALLOWED_INPUT_DIRS` settings through `userConfig` and `${user_config.*}`), `.codex-plugin/plugin.json` + `mcp/codex.json` (the same variables through the `env_vars` passthrough list), `.cursor-plugin/plugin.json` + `mcp/cursor.json` (the same variables through plugin `variables` and `${VAR}`). Never add a root `plugin.json`, `.mcp.json` or `mcp.json` to the plugin directory: Codex and Cursor would read them with different semantics. Marketplace files live at the repository root: `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`, `.cursor-plugin/marketplace.json`.
 
 The server is launched as `uvx pixelforge-mcp@latest`. Routing rules shared with every client, plugin or not, live in `src/pixelforge_mcp/instructions.py` (under 4,096 characters, checked by tests).
 

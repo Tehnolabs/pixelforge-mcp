@@ -221,9 +221,25 @@ Ask the client for `get_server_info`. `backend.name` is `vertex_ai` and `vertex_
 
 `get_server_info` reports the active backend under `backend.name` (`gemini_api` or `vertex_ai`). The `pixelforge-mcp[vertex]` extra is kept for compatibility and installs nothing.
 
+## File access
+
+PixelForge reads and writes local files only where the server configuration allows. The client cannot change these settings; PixelForge does not use MCP Roots.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `PIXELFORGE_OUTPUT_DIR` | `generated_images` under the server's working directory | Folder every tool writes to. A relative value is resolved once, at startup, so `get_server_info` always reports an absolute `storage.output_directory`. Overrides `storage.output_dir` in YAML. |
+| `PIXELFORGE_ALLOWED_INPUT_DIRS` | Empty (off) | Folders that input images and videos must be inside, separated by `:` (`;` on Windows). The output directory is always readable when the list is set, so a result can be fed into the next call. Paths are resolved with symlinks followed, so a link that points outside the list is refused. Overrides `storage.allowed_input_dirs` in YAML. |
+| `PIXELFORGE_CONFIG` | `config/config.yaml` under the working directory | Path of the YAML configuration file. |
+
+The plugin passes `PIXELFORGE_OUTPUT_DIR` and `PIXELFORGE_ALLOWED_INPUT_DIRS` through in every host: Claude Code asks for them in the plugin settings ("Output directory", "Allowed input folders"), Cursor in its configuration form, and Codex forwards them from the shell that launches it. `PIXELFORGE_CONFIG` is for standalone installs. Empty values and unexpanded placeholders are ignored.
+
+**Output files.** `output_filename` is a bare name inside the output directory. If a file of that name already exists, the call fails before any request to Google (and, for `transform_image`, before any image work) with `<name> already exists in <dir>. Pass overwrite=true to replace it, or choose another output_filename.` Pass `overwrite=true` to replace it. `generate_image` with `number_of_images` above 1 checks every numbered name (`<stem>_1.png`, `<stem>_2.png`, ...) first, so one taken name fails the whole call. This applies to `generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit`, `generate_video` and `edit_video`; `batch_generate` writes timestamped names only.
+
+**Input files.** Every input path is resolved to an absolute path and must be a regular file. Images (`.png`, `.jpg`, `.jpeg`, `.webp`) are checked by content as well as name: the file must be a PNG, JPEG or WEBP image (a GIF or text file renamed `.png` is refused; a camera JPEG with a multi-picture segment, which Pillow reports as MPO, is accepted) and at most 70 MB, enough for the server's own 4K PNG output. Videos (`.mp4`, `.mov`, `.webm`) must be at most 70 MB: they are read whole and sent base64-encoded with the request, which adds a third, and Gemini caps a request at 100 MB. `evaluate_image`, `generate_video` and `edit_video` send their image and video files the same way and refuse inputs whose combined encoded size exceeds 100 MB. Failures come back as `Invalid input: <field>: <reason>`.
+
 ## Optional: YAML Configuration File
 
-For advanced settings, create `config/config.yaml`:
+For advanced settings, create `config/config.yaml` (or point `PIXELFORGE_CONFIG` at another file):
 
 ```yaml
 imagen:
@@ -233,7 +249,8 @@ imagen:
   safety_setting: "preset:strict"
 
 storage:
-  output_dir: "./generated_images"
+  output_dir: "./generated_images"   # or PIXELFORGE_OUTPUT_DIR; made absolute at load
+  allowed_input_dirs: []             # or PIXELFORGE_ALLOWED_INPUT_DIRS; empty = any path
 
 server:
   name: "pixelforge-mcp"
@@ -258,7 +275,7 @@ Every tool publishes MCP annotations (`readOnlyHint`, `destructiveHint`, `idempo
 
 - **Local reads** (`estimate_cost`, `list_templates`, `apply_template`, `list_history`, `get_generation_details`, `list_available_models`, `get_server_info`) are read-only and closed-world: they read config, templates, history and price tables on this machine.
 - **Remote reads** (`analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt`) are read-only and open-world.
-- **Generation** tools are not read-only and are open-world. `batch_generate` always writes new timestamped files, so it is not destructive. `generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `generate_video` and `edit_video` are marked destructive, because a caller-supplied `output_filename` replaces an existing file of that name. `transform_image` is marked destructive for the same reason, and closed-world because it runs locally.
+- **Generation** tools are not read-only and are open-world. `batch_generate` always writes new timestamped files, so it is not destructive. `generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `generate_video` and `edit_video` are marked destructive, because a caller-supplied `output_filename` with `overwrite=true` replaces an existing file of that name (without `overwrite=true` a taken name fails; see [File access](#file-access)). `transform_image` is marked destructive for the same reason, and closed-world because it runs locally.
 
 **Consent trade-off for remote reads.** The analysis tools, `evaluate_image` and `optimize_prompt` do not change anything on your machine, so they are marked read-only. A host that skips confirmation for read-only tools (for example an approval mode that only asks before writes) will run them without a prompt. Each such call still uploads the image or text to Google and is billed. `openWorldHint: true` marks that data leaves the machine. To require a prompt for these tools, configure per-tool approval in your client.
 
