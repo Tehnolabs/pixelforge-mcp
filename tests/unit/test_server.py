@@ -6,12 +6,15 @@ os.environ.setdefault("GOOGLE_API_KEY", "test-placeholder-key")
 
 import re
 from pathlib import Path
+from typing import Any, Dict
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from fastmcp.tools import ToolResult
 
 from pixelforge_mcp import server as server_module
 from pixelforge_mcp.config import (
+    VERSION,
     Config,
     ImagenConfig,
     MaskedStr,
@@ -35,9 +38,20 @@ from pixelforge_mcp.utils.validation import (
     IMAGE_MODELS,
 )
 
-# In FastMCP 3.x, @mcp.tool() returns the original function directly.
+# @mcp.tool() returns the decorated function unchanged, so tests can await
+# handlers directly. Protocol-level checks live in test_protocol.py.
 estimate_cost_fn = _estimate_cost_tool
 generate_image_fn = _generate_image_tool
+
+
+def error_payload(result: Any) -> Dict[str, Any]:
+    """Assert a handler failed with isError=true and return its payload."""
+    assert isinstance(result, ToolResult)
+    assert result.is_error is True
+    payload = result.structured_content
+    assert payload is not None
+    assert payload["success"] is False
+    return payload
 
 
 # ------------------------------------------------------------------
@@ -112,6 +126,8 @@ class TestFormatImageResult:
 
         response = format_image_result(result, [])
 
+        response = error_payload(response)
+
         assert response["success"] is False
         assert response["message"] == "API quota exceeded"
         assert "images" not in response
@@ -125,6 +141,8 @@ class TestFormatImageResult:
         )
 
         response = format_image_result(result, [])
+
+        response = error_payload(response)
 
         assert response["success"] is False
         assert response["message"] == "Operation failed"
@@ -360,6 +378,7 @@ class TestEstimateCost:
             operation="analyze",
             model="gemini-nano-banana-2.1",
         )
+        result = error_payload(result)
         assert result["success"] is False
         assert "does not support" in result["message"]
 
@@ -450,6 +469,8 @@ class TestEstimateCost:
             number_of_images=1,
         )
 
+        result = error_payload(result)
+
         assert result["success"] is False
         assert "Invalid" in result["message"] or "invalid" in result["message"].lower()
 
@@ -461,6 +482,8 @@ class TestEstimateCost:
             model="nonexistent-model",
             number_of_images=1,
         )
+
+        result = error_payload(result)
 
         assert result["success"] is False
         assert "Unknown model" in result["message"]
@@ -610,6 +633,8 @@ class TestGenerateImageMultiImage:
             prompt="test prompt",
             number_of_images=2,
         )
+
+        result = error_payload(result)
 
         assert result["success"] is False
         assert "All image generations failed" in result["message"]
@@ -766,6 +791,8 @@ class TestGenerateImageModelResolution:
         result = await generate_image_fn(
             prompt="test prompt", model="imagen-4.0-generate-001"
         )
+
+        result = error_payload(result)
 
         assert result["success"] is False
         assert "retired" in result["errors"][0]
@@ -959,6 +986,20 @@ class TestGetServerInfo:
         assert "upscale_image" in generation
         assert "advanced_edit" in generation
         assert "features" not in info["vertex_ai"]
+
+    @patch("pixelforge_mcp.server.get_config")
+    def test_version_ignores_config_file_value(self, mock_config, tmp_path):
+        """A version in config.yaml never reaches get_server_info."""
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            f"storage:\n  output_dir: {tmp_path}\nserver:\n  version: '0.8.0'\n"
+        )
+        mock_config.return_value = Config.load(config_file)
+
+        info = server_module.get_server_info()
+
+        assert info["server"]["version"] == VERSION
+        assert server_module.mcp.version == VERSION
 
     @patch("pixelforge_mcp.server.get_config")
     def test_backend_block_for_vertex_ai(self, mock_config, tmp_path):
@@ -1164,6 +1205,8 @@ class TestUpscaleImageHandler:
             image_path=str(image), model="gemini-3.1-flash-lite-image"
         )
 
+        result = error_payload(result)
+
         assert result["success"] is False
         assert result["message"].startswith("Invalid input")
         assert "outputs 1K only" in result["message"]
@@ -1190,6 +1233,8 @@ class TestUpscaleImageHandler:
         mock_get_client.return_value = client
 
         result = await server_module.upscale_image(image_path=str(image))
+
+        result = error_payload(result)
 
         assert result["success"] is False
         assert result["message"] == "No image returned (finish_reason=IMAGE_SAFETY)"
@@ -1291,6 +1336,8 @@ class TestAdvancedEditHandler:
             image_path=str(image), prompt="edit", edit_mode="erase"
         )
 
+        result = error_payload(result)
+
         assert result["success"] is False
         assert result["message"].startswith("Invalid input")
         assert "Invalid edit mode" in result["message"]
@@ -1319,6 +1366,8 @@ class TestAdvancedEditHandler:
         result = await server_module.advanced_edit(
             image_path=str(image), prompt="edit", edit_mode="outpaint"
         )
+
+        result = error_payload(result)
 
         assert result["success"] is False
         assert result["message"] == "No image returned (finish_reason=IMAGE_SAFETY)"
@@ -1382,3 +1431,17 @@ class TestToolCount:
         cost = await server_module.estimate_cost(operation="evaluate")
         assert cost["success"] is True
         assert [e["model"] for e in cost["estimates"]] == ["gemini-decision-1"]
+
+
+class TestMain:
+    """The console entry point."""
+
+    def test_main_disables_fastmcp_banner(self, tmp_path):
+        """main() turns off the banner, which also skips the PyPI update check."""
+        cfg = Config(storage=StorageConfig(output_dir=tmp_path / "out"))
+        with (
+            patch.object(server_module.mcp, "run") as run,
+            patch.object(server_module, "get_config", return_value=cfg),
+        ):
+            server_module.main()
+        run.assert_called_once_with(show_banner=False)

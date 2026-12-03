@@ -12,7 +12,7 @@ An MCP server for AI-powered image generation, editing, analysis, and transforma
 
 ## Features
 
-- **19 MCP tools** for image generation, editing, analysis, transformation, and more
+- **22 MCP tools** for image generation, editing, analysis, transformation, and more
 - **4 stable Gemini image models** (Nano Banana 2.1, 2 Lite, 2, and Pro) plus configurable analysis models
 - **Quality presets** (fast/balanced/quality) for simplified model selection
 - **Parallel multi-image generation** via asyncio.gather
@@ -128,7 +128,7 @@ Restart Claude Desktop after saving.
 
 ### Use
 
-Ask Claude to generate, edit, or analyze images — all 19 tools are available automatically.
+Ask Claude to generate, edit, or analyze images — all 22 tools are available automatically.
 
 ## Authentication
 
@@ -261,6 +261,10 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 |------|-------------|
 | `list_history` | Browse generation history with pagination and filtering |
 | `get_generation_details` | Get full details of a specific generation |
+
+### Errors
+
+A call that fails inside a tool comes back as an MCP error result (`isError: true`). Its structured content and text block carry the same payload every tool has always used: `{"success": false, "message": "..."}`, plus tool-specific fields such as `errors` (`generate_image`), `results` (`batch_generate`) or `available_templates` (`apply_template`). Arguments that pass the type checks but fail a tool's validation rules read `Invalid input: <field>: <reason>` with that payload. Arguments of the wrong type and missing required arguments are rejected by the MCP framework before the tool runs: they come back as `isError: true` with plain text from the framework, no structured content and no `success` field. Partial successes are not errors: `generate_image` with `partial_failure` and a `batch_generate` run with at least one image keep `isError: false` and `success: true`. An unexpected server bug is reported as `Error calling tool '<name>'`; the details stay in the server log on stderr.
 
 ## Model Selection
 

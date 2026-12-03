@@ -1,5 +1,6 @@
 """Configuration management for the PixelForge MCP server."""
 
+import logging
 import os
 import re
 from pathlib import Path
@@ -7,6 +8,13 @@ from typing import Any, Dict, Optional
 
 import yaml
 from pydantic import BaseModel, Field, SecretStr, field_validator
+
+# The package version. This is the only place it is set in the source:
+# serverInfo, get_server_info and the startup log all read it, and
+# scripts/set_version.py rewrites this line.
+VERSION = "0.11.1"
+
+logger = logging.getLogger(__name__)
 
 
 class MaskedStr(SecretStr):
@@ -69,8 +77,23 @@ class ServerConfig(BaseModel):
     """MCP server configuration."""
 
     name: str = Field(default="pixelforge-mcp", description="Server name")
-    version: str = Field(default="0.11.1", description="Server version")
+    version: str = Field(
+        default=VERSION,
+        description="Package version (read-only; a config file value is ignored)",
+    )
     log_level: str = Field(default="INFO", description="Logging level")
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def _pin_version(cls, v: object) -> str:
+        """Always report the package version, whatever the config file says."""
+        if v is not None and v != VERSION:
+            logger.warning(
+                "Ignoring server.version=%r from the config file; running %s",
+                v,
+                VERSION,
+            )
+        return VERSION
 
 
 BACKEND_GEMINI_API = "gemini_api"
@@ -213,6 +236,9 @@ class Config(BaseModel):
         # Never persist API keys to disk — they should come from env vars
         if "imagen" in data:
             data["imagen"].pop("api_key", None)
+        # The version comes from the package, never from the file
+        if "server" in data:
+            data["server"].pop("version", None)
         # Convert Path objects to strings
         if "storage" in data and "output_dir" in data["storage"]:
             data["storage"]["output_dir"] = str(data["storage"]["output_dir"])

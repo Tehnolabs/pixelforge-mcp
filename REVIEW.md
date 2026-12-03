@@ -10,6 +10,7 @@ This document defines repository-specific invariants and domain conventions for 
   3. `src/pixelforge_mcp/server.py` — `@mcp.tool()` registration (with `icons=SERVER_ICONS`), input validation, output path handling, history logging, and structured response formatting.
 - **Top-level imports:** Keep imports at module top level rather than inside functions unless breaking a documented circular import.
 - **Import-time side effects:** Importing `pixelforge_mcp.server` must not create output directories or mutate the filesystem before a tool or `get_config()` is invoked.
+- **Tool failures:** Every failure path returns `_fail(...)` or `_invalid(e)` from `server.py` (a `ToolResult` with `is_error=True` and the `{"success": False, "message": ...}` payload); flag any plain `{"success": False}` dict return. Partial successes (`generate_image` `partial_failure`, `batch_generate` with at least one image) stay `isError=false`. Handlers keep the `-> Dict[str, Any] | ToolResult` annotation, and `FastMCP(..., mask_error_details=True)` must stay, so setup errors with a user-facing hint must be caught and returned with `_fail` rather than raised.
 - **Instruction budget:** `SERVER_INSTRUCTIONS` in `src/pixelforge_mcp/instructions.py` must stay under `4,096` characters.
 
 ## 2. Google GenAI SDK (`google-genai` v3.6+) & Endpoint Conventions
@@ -33,14 +34,15 @@ Verify model names and wire formats against `validation.py` and `api_client.py` 
 
 - **Secret redaction:** Never log, print, return, or commit raw API keys, bearer tokens, or service-account JSON payloads. Exceptions surfaced from SDK/network calls must pass through sanitization helpers before reaching MCP clients.
 - **Filesystem safety:** Validate user-supplied input/output paths, image/video file extensions, byte size limits, dimensions, and aspect ratios in `validation.py` or `transforms.py` before reading large blobs or calling external APIs.
+- **Startup:** `main()` must keep `mcp.run(show_banner=False)`. The FastMCP banner runs a PyPI update check at launch; the server contacts only Google, and only from tool calls. Nothing may be written to stdout outside the MCP protocol.
 - **GitHub Actions workflows:** Never interpolate untrusted PR titles, descriptions, branch names, or comment bodies directly into `run:` shell scripts; pass untrusted values through `env:` variables or structured JSON (`jq`).
 
 ## 4. Plugin Bundle & Version Synchronization
 
-- **Version lockstep:** Package and plugin versions must match across `pyproject.toml`, `src/pixelforge_mcp/config.py`, `config/config.example.yaml`, `tests/unit/test_config.py`, `.claude-plugin/marketplace.json`, and `plugins/pixelforge/.{claude,codex,cursor}-plugin/plugin.json` (managed via `python scripts/set_version.py X.Y.Z`). Pure CI, workflow, test, or documentation PRs do not require a version bump.
+- **Version lockstep:** Package and plugin versions must match across `pyproject.toml`, the `VERSION` constant in `src/pixelforge_mcp/config.py`, `.claude-plugin/marketplace.json`, and `plugins/pixelforge/.{claude,codex,cursor}-plugin/plugin.json` (managed via `python scripts/set_version.py X.Y.Z`). `VERSION` is the only version in the source: serverInfo, `get_server_info` and the startup log must read it, never a config value. Pure CI, workflow, test, or documentation PRs do not require a version bump.
 - **Plugin layout:** `plugins/pixelforge/` serves Claude Code, Codex, and Cursor simultaneously via per-client manifests and `mcp/{claude,codex,cursor}.json`. Never add a shared root `plugin.json`, `.mcp.json`, or `mcp.json` inside `plugins/pixelforge/`.
 - **Agent Skills (`plugins/pixelforge/skills/*/SKILL.md`):** Must stay `<= 200` lines, use only standard frontmatter keys (`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`), avoid `mcp__` prefixes in skill bodies, and reference only current model IDs.
 
 ## 5. What Automated CI Already Enforces (Avoid Duplicate Nitpicks)
 
-CI runs `black --check src/ tests/`, `ruff check src/ tests/`, `mypy src/` (strict mode), `claude plugin validate`, `pytest tests/unit/`, and live Vertex AI `pytest tests/integration/`. Focus review feedback on behavioral correctness, API wire contracts, security boundaries, edge cases, and missing tests rather than formatting or import-order style remarks.
+CI runs `black --check src/ tests/`, `ruff check src/ tests/`, `mypy src/` (strict mode), `claude plugin validate`, `pytest tests/unit/` (including the in-memory `fastmcp.Client` protocol tests and a stdio smoke test of the real server in `tests/unit/test_protocol.py`), and live Vertex AI `pytest tests/integration/`. Focus review feedback on behavioral correctness, API wire contracts, security boundaries, edge cases, and missing tests rather than formatting or import-order style remarks.

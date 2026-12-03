@@ -81,7 +81,7 @@ Seven skills ship: `pixelforge-setup`, `pixelforge-generate`, `pixelforge-edit`,
 
 ### 6. One version, one bump command, drift caught by tests
 
-The plugin manifests carry the package version. `scripts/set_version.py` sets it in `pyproject.toml`, `config.py`, the example config and the four manifests; `test_set_version.py` and `test_plugin_manifests.py` fail on any mismatch. The launcher is unpinned, so plugin and package versions are a bookkeeping convention, not a compatibility lock.
+The plugin manifests carry the package version. `scripts/set_version.py` sets it in `pyproject.toml`, the `VERSION` constant in `config.py` and the four manifests; `test_set_version.py` and `test_plugin_manifests.py` fail on any mismatch. The launcher is unpinned, so plugin and package versions are a bookkeeping convention, not a compatibility lock.
 
 ### 7. Validation in CI
 

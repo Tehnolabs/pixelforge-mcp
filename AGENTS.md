@@ -273,7 +273,7 @@ src/pixelforge_mcp/
 - `validation.py` — input models and constraints (Pydantic)
 - `api_client.py` — API interaction logic
 - `server.py` — tool registration and response formatting
-- `config.py` — server configuration and version
+- `config.py` — server configuration and the `VERSION` constant
 
 ## Development Workflow
 
@@ -316,15 +316,17 @@ Every tool change touches 3 files in order:
 
 Then add tests in `tests/unit/` covering the new validation rules and API client behavior.
 
+**Failures are MCP error results.** Annotate handlers `-> Dict[str, Any] | ToolResult` and return every failure through `_fail(message, **extra)` (or `_invalid(e)` for a pydantic `ValidationError`), never as a plain `{"success": False, ...}` dict. Both set `isError: true` and keep the `{"success": false, "message": ...}` payload in structured content and the text block. `_invalid` writes `Invalid input: <field>: <reason>` without pydantic's documentation URL. Wrong-type and missing arguments never reach the handler: FastMCP rejects them first with a plain-text error result and no payload. Partial successes (`generate_image` with `partial_failure`, `batch_generate` with at least one image) stay ordinary results. The server runs with `mask_error_details=True`, so an exception that escapes a handler reaches the client only as `Error calling tool '<name>'`: catch setup errors such as missing credentials inside the handler and return them with `_fail` so their hint survives. Direct handler calls in tests get a `ToolResult` back on failure; protocol tests call `call_tool(..., raise_on_error=False)` and assert `is_error` and `structured_content`.
+
 ## Version Bumping
 
-The version is recorded in the package metadata, the server config default, the example config and the plugin manifests. Set it everywhere with one command; `tests/unit/test_set_version.py` and `tests/unit/test_plugin_manifests.py` fail when any copy drifts:
+The version is recorded in the package metadata, the `VERSION` constant in `src/pixelforge_mcp/config.py` and the plugin manifests. `VERSION` is the only copy in the source: serverInfo, `get_server_info` and the startup log read it, and a `server.version` key in a config file is ignored with a warning. Set it everywhere with one command; `tests/unit/test_set_version.py` and `tests/unit/test_plugin_manifests.py` fail when any copy drifts:
 
 ```bash
 python scripts/set_version.py X.Y.Z
 ```
 
-Locations it touches: `pyproject.toml`, `src/pixelforge_mcp/config.py`, `config/config.example.yaml`, `tests/unit/test_config.py`, `plugins/pixelforge/.claude-plugin/plugin.json`, `plugins/pixelforge/.codex-plugin/plugin.json`, `plugins/pixelforge/.cursor-plugin/plugin.json`, `.claude-plugin/marketplace.json`.
+Locations it touches: `pyproject.toml`, `src/pixelforge_mcp/config.py` (`VERSION`), `plugins/pixelforge/.claude-plugin/plugin.json`, `plugins/pixelforge/.codex-plugin/plugin.json`, `plugins/pixelforge/.cursor-plugin/plugin.json`, `.claude-plugin/marketplace.json`.
 
 **When to bump:** Ask the user before bumping. After bumping, add a CHANGELOG entry under the new version.
 
@@ -388,5 +390,15 @@ Test files mirror source structure:
 - `test_validation.py` — input validation rules (110+ tests)
 - `test_api_client.py` — API client behavior with mocked google-genai SDK
 - `test_config.py` — configuration loading
-- `test_server.py` — server handler tests (format_image_result, generate_output_path, estimate_cost)
+- `test_server.py` — server handler tests (format_image_result, generate_output_path, estimate_cost, `main()`)
+- `test_protocol.py` — protocol checks through `fastmcp.Client` in both `auto` (2026-07-28) and `legacy` (2025-11-25) modes: the negotiated version, serverInfo, all 22 tools with object input schemas, argument validation and `isError` results for failures. A stdio smoke test starts `python -m pixelforge_mcp.server` with no credentials in a temporary directory, lists the tools and calls `estimate_cost`; it fails on any non-JSON line on stdout, a server process left running, or a file written outside its log. Never call a billed tool from these tests
 - `test_transforms.py` — image transform operations
+- `test_dependencies.py` — dependency floors in `pyproject.toml` match `ci/constraints-min.txt` and the installed libraries
+
+pytest turns `FastMCPDeprecationWarning` into an error (`filterwarnings` in `pyproject.toml`), and CI runs the unit tests with `FASTMCP_MCP_CAMELCASE_COMPAT=false`. Use the snake_case protocol fields (`input_schema`, `is_error`, `structured_content`).
+
+`main()` calls `mcp.run(show_banner=False)`. The FastMCP banner would also run FastMCP's PyPI update check, which contacts pypi.org and advises `pip install --upgrade fastmcp`. Keep the banner off in code, not through `FASTMCP_*` variables in the plugin launchers, and never write to stdout before the handshake. The stdio test in `test_protocol.py` checks this.
+
+### Dependencies
+
+Declare every package the code imports directly; `mcp` is listed for `mcp.types` even though `fastmcp` also installs it. Runtime floors live in `pyproject.toml` and are pinned in `ci/constraints-min.txt`, which the `lower-bounds` CI job installs on Python 3.11. When raising a floor, update both files.
