@@ -6,7 +6,7 @@
 
 ## Context
 
-Google retired most of the models PixelForge 0.5.x shipped with. Per the Gemini API deprecations page (updated 2026-10-22) and a live `models.list()` call on 2026-10-28:
+Google retired most of the models earlier PixelForge releases shipped with. Per the Gemini API deprecations page (updated 2026-10-22) and a live `models.list()` call on 2026-10-28:
 
 | Model | Status | Replacement |
 |-------|--------|-------------|
@@ -18,18 +18,18 @@ Google retired most of the models PixelForge 0.5.x shipped with. Per the Gemini 
 | `gemini-2.5-flash-image` | Deprecated, shutdown announced | `gemini-3.1-flash-lite-image` |
 | `gemini-2.5-flash` (analysis) | No longer available to new API users | `gemini-3.5-flash-lite` |
 
-Imagen pricing no longer appears on the Gemini API pricing page, and the image generation guide describes Imagen as shut down. The Gemini API now has four stable image models, all served through `generate_content`:
+Imagen pricing no longer appears on the Gemini API pricing page, and the image generation guide describes Imagen as shut down. The Gemini API now has these stable image models, all served through `generate_content`:
 
 | Model | Nickname | Sizes | Per image (1K / 2K / 4K) | Notes |
 |-------|----------|-------|--------------------------|-------|
 | `gemini-nano-banana-2.1` | Nano Banana 2.1 | 1K, 2K, 4K | $0.0336 / $0.0504 / $0.113 | Google's recommended default. Web and image search grounding, thinking levels, panoramic ratios |
-| `gemini-3.1-flash-lite-image` | Nano Banana 2 Lite | 1K | $0.0336 | Fastest and cheapest. 10 standard ratios, no panoramic, no grounding |
+| `gemini-3.1-flash-lite-image` | Nano Banana 2 Lite | 1K | $0.0336 | Fastest and cheapest. Standard ratios only, no panoramic, no grounding |
 | `gemini-3.1-flash-image` | Nano Banana 2 | 0.5K, 1K, 2K, 4K | $0.067 / $0.101 / $0.151 | Previous generation workhorse. Panoramic ratios, grounding |
 | `gemini-3-pro-image` | Nano Banana Pro | 1K, 2K, 4K | $0.134 / $0.134 / $0.24 | Highest quality, best text rendering, up to 6 object and 3 style reference images |
 
 ## Decision
 
-### 1. Ship the four stable models; make `gemini-nano-banana-2.1` the default
+### 1. Ship the stable models; make `gemini-nano-banana-2.1` the default
 
 The default model and the `balanced` quality preset move to `gemini-nano-banana-2.1`. `fast` maps to `gemini-3.1-flash-lite-image` at 1K and `quality` to `gemini-3-pro-image` at 2K (same price as 1K on that model).
 

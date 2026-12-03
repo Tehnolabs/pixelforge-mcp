@@ -62,7 +62,7 @@ A tool given an `output_filename` that already exists fails unless the call pass
 |-------|-----------|
 | `pixelforge-setup` | First run, credentials, backend precedence, decoding 403/404/429 errors |
 | `pixelforge-generate` | New images from text: presets, ratios and sizes, cost gate, prompt structure, verification loop |
-| `pixelforge-edit` | Editing existing images: transform, prompt edits, the six advanced modes, masks, upscaling |
+| `pixelforge-edit` | Editing existing images: transform, prompt edits, the advanced modes, masks, upscaling |
 | `pixelforge-analyze` | Descriptions, alt text, OCR, object detection, screenshot-versus-mockup comparison |
 | `pixelforge-web-assets` | README hero images, Open Graph cards at 1200x630, icon and favicon families |
 | `pixelforge-diagrams` | Diagrams, infographics and slide visuals with an OCR round-trip on every label |

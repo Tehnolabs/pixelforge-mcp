@@ -176,14 +176,14 @@ An `output_filename` that already exists fails before any API call unless the ca
 | `PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS` | Billed tool calls that run at once (default 4; a call waits up to 30 s for a slot). `0` turns the limit off |
 | `PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE` | Billed units per 60 seconds (default 60): one image, one analysis/evaluation/prompt call, or one second of video. `0` turns the limit off |
 
-The 14 billed tools pass through both limits; local tools never do. A refused call makes no request to Google and returns `isError: true` with `{"success": false, "message": ..., "retry_after_seconds": n}`. YAML: `limits.max_concurrent_billed_calls`, `limits.max_billed_units_per_minute`. `get_server_info` reports them under `limits`. Details: [docs/configuration.md](docs/configuration.md#billed-call-limits).
+Billed tools pass through both limits; local tools never do. A refused call makes no request to Google and returns `isError: true` with `{"success": false, "message": ..., "retry_after_seconds": n}`. YAML: `limits.max_concurrent_billed_calls`, `limits.max_billed_units_per_minute`. `get_server_info` reports them under `limits`. Details: [docs/configuration.md](docs/configuration.md#billed-call-limits).
 
-## Available Tools (22)
+## Available Tools
 
 ### Generation
 | Tool | Description |
 |------|-------------|
-| `generate_image` | Generate images from text (4 models, quality presets, parallel multi-image, thinking mode) |
+| `generate_image` | Generate images from text (model choice, quality presets, parallel multi-image, thinking mode) |
 | `edit_image` | Modify existing images with text prompts |
 | `remove_background` | Remove image background (subject on flat white, no alpha channel) |
 | `transform_image` | Crop, resize, rotate, flip, blur, sharpen, grayscale, watermark |
@@ -207,9 +207,9 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 ### Utility
 | Tool | Description |
 |------|-------------|
-| `optimize_prompt` | Enhance prompts for better generation (14 styles) |
+| `optimize_prompt` | Enhance prompts for better generation (selectable styles) |
 | `estimate_cost` | Calculate costs per model for generate, edit, analyze, evaluate or video (video per default 5 s 720p clip) |
-| `list_templates` | Browse 24 curated prompt templates |
+| `list_templates` | Browse curated prompt templates |
 | `apply_template` | Fill template with subject for ready-to-use prompt |
 | `list_available_models` | Model capabilities and selection guidance |
 | `get_server_info` | Server configuration and status |
@@ -220,7 +220,7 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 | `list_history` | Browse generation history, newest first (`limit` 1-100, `offset` 0+, `tool_filter`) |
 | `get_generation_details` | Get one history entry by the `generation_id` a tool returned (unknown ID: error result) |
 
-Every call of the nine tools that write files is logged, success or failure, and returns `generation_id` (`batch_generate`: one per `results[]` item). Arguments FastMCP rejects before the tool runs and masked crashes are logged but return no ID. Entries stay in `<output_dir>/.pixelforge_history.json` until the file is deleted.
+Every call of a tool that writes files is logged, success or failure, and returns `generation_id` (`batch_generate`: one per `results[]` item). Arguments FastMCP rejects before the tool runs and masked crashes are logged but return no ID. Entries stay in `<output_dir>/.pixelforge_history.json` until the file is deleted.
 
 ## Model Selection
 
@@ -304,11 +304,11 @@ src/pixelforge_mcp/
 ├── config.py            # Pydantic config, YAML loading, VERSION, VertexConfig, LimitsConfig
 ├── guard.py             # Billed-call limits: unit weights, concurrency slots, per-minute budget
 ├── results.py           # Pydantic result models: each tool's outputSchema and payload
-├── server.py            # FastMCP server — 22 async tool definitions + helpers
+├── server.py            # FastMCP server — async tool definitions + helpers
 ├── timeouts.py          # Retry policy, per-attempt HTTP timeouts, derived tool timeouts
 ├── templates/
 │   ├── __init__.py      # Templates package
-│   └── prompts.yaml     # 24 curated prompt templates
+│   └── prompts.yaml     # curated prompt templates
 └── utils/
     ├── api_client.py    # ImagenAPIClient — google-genai SDK (Gemini API or Vertex AI)
     ├── history.py       # GenerationHistory — JSON history file: atomic saves, corrupt file kept aside, re-read and merged when it changes
@@ -332,7 +332,7 @@ src/pixelforge_mcp/
 - `feat/` — new features (e.g., `feat/custom-analysis-prompts`)
 - `fix/` — bug fixes (e.g., `fix/pypi-hero-image`)
 - `docs/` — documentation only (e.g., `docs/update-readme`)
-- `chore/` — maintenance (e.g., `chore/v0.1.3-hero-image`)
+- `chore/` — maintenance (e.g., `chore/update-hero-image`)
 
 ### Commit conventions
 
@@ -402,7 +402,7 @@ Locations it touches: `pyproject.toml`, `src/pixelforge_mcp/config.py` (`VERSION
 
 ## Plugin Bundle (Claude Code, Codex, Cursor)
 
-`plugins/pixelforge/` is one plugin read by three clients. Shared: `skills/<name>/SKILL.md` (Agent Skills standard: frontmatter `name`, `description`, optional `allowed-tools` only; `name` equals the directory; under 200 lines; long tables in `references/`). Per client: `.claude-plugin/plugin.json` + `mcp/claude.json` (credentials and the `PIXELFORGE_OUTPUT_DIR` / `PIXELFORGE_ALLOWED_INPUT_DIRS` settings through `userConfig` and `${user_config.*}`), `.codex-plugin/plugin.json` + `mcp/codex.json` (the same variables through the `env_vars` passthrough list), `.cursor-plugin/plugin.json` + `mcp/cursor.json` (the same variables through plugin `variables` and `${VAR}`). Never add a root `plugin.json`, `.mcp.json` or `mcp.json` to the plugin directory: Codex and Cursor would read them with different semantics. Marketplace files live at the repository root: `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`, `.cursor-plugin/marketplace.json`.
+`plugins/pixelforge/` is one plugin read by Claude Code, Codex and Cursor. Shared: `skills/<name>/SKILL.md` (Agent Skills standard: frontmatter `name`, `description`, optional `allowed-tools` only; `name` equals the directory; under 200 lines; long tables in `references/`). Per client: `.claude-plugin/plugin.json` + `mcp/claude.json` (credentials and the `PIXELFORGE_OUTPUT_DIR` / `PIXELFORGE_ALLOWED_INPUT_DIRS` settings through `userConfig` and `${user_config.*}`), `.codex-plugin/plugin.json` + `mcp/codex.json` (the same variables through the `env_vars` passthrough list), `.cursor-plugin/plugin.json` + `mcp/cursor.json` (the same variables through plugin `variables` and `${VAR}`). Never add a root `plugin.json`, `.mcp.json` or `mcp.json` to the plugin directory: Codex and Cursor would read them with different semantics. Marketplace files live at the repository root: `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`, `.cursor-plugin/marketplace.json`.
 
 The server is launched as `uvx pixelforge-mcp@latest`. Routing rules shared with every client, plugin or not, live in `src/pixelforge_mcp/instructions.py` (under 4,096 characters, checked by tests).
 
@@ -459,13 +459,13 @@ pytest tests/integration/ -v
 ```
 
 Test files mirror source structure:
-- `test_validation.py` — input validation rules (110+ tests)
+- `test_validation.py` — input validation rules
 - `test_api_client.py` — API client behavior with mocked google-genai SDK, including `aclose()`
 - `test_config.py` — configuration loading
 - `test_server.py` — server handler tests (format_image_result, generate_output_path, estimate_cost, `main()`)
-- `test_results.py` — typed results: every tool lists its result model as `outputSchema` (compared with `fixtures/output_schemas.json`), a success of every tool and a failure of every billed tool through `fastmcp.Client` plus `jsonschema`, missing output files, every field the skills read (`SKILL_FIELDS`) present in the schema, and history through the protocol: each of the nine file tools logs its success and its failure (failed result and raised error) and returns a `generation_id` that `get_generation_details` resolves, an argument FastMCP rejects is logged without an ID, invalid input and billed-call refusals are logged, partial `generate_image` failures record their errors
+- `test_results.py` — typed results: every tool lists its result model as `outputSchema` (compared with `fixtures/output_schemas.json`), a success of every tool and a failure of every billed tool through `fastmcp.Client` plus `jsonschema`, missing output files, every field the skills read (`SKILL_FIELDS`) present in the schema, and history through the protocol: each file-writing tool logs its success and its failure (failed result and raised error) and returns a `generation_id` that `get_generation_details` resolves, an argument FastMCP rejects is logged without an ID, invalid input and billed-call refusals are logged, partial `generate_image` failures record their errors
 - `test_history.py` — the history store: atomic saves (a crash mid-write leaves the file intact and no temporary file), corrupt files renamed with their bytes intact (non-object items too), unreadable or unmovable files never saved over, full uuid4 IDs and UTC timestamps, paging bounds, two instances sharing a directory keeping both sets, `get_history()` following the output directory
-- `test_protocol.py` — protocol checks through `fastmcp.Client` in both `auto` (2026-07-28) and `legacy` (2025-11-25) modes: the negotiated version, serverInfo, the `tools/list` and `server/discover` cache hint (`ttl_ms` 3600000, `private`) on 2026-07-28 and none on 2025-11-25, the server icons (PNG 64x64 and 128x128 decoded to their declared sizes, then SVG) and the one 32x32 PNG per tool, a tools/list size budget (200 KB), all 22 tools with object input schemas, each tool's annotation hints and tags against a fixed table, the advertised enums, bounds, `model` examples and parameter descriptions against the `validation.py` lists, argument validation and `isError` results for failures, progress notifications (per-image steps, start and end steps, the video heartbeat, nothing without a `progressToken`), cancellation of in-flight batch calls on a client timeout, a tool timeout on every billed tool above its retry budget and none on local tools, and the readable error result when a tool runs past its timeout, and the optional `resource_link` blocks (off by default; with `PIXELFORGE_RESOURCE_LINKS` on, one link per saved file on every file tool, none on failures, structured content and outputSchema unchanged), and the lifespan (teardown closes and clears the cached API client, creates none when no tool built one, sequential sessions never reuse a closed client, `get_server_info` works with no credentials). A stdio smoke test starts `python -m pixelforge_mcp.server` with no credentials in a temporary directory, lists the tools and calls `estimate_cost`; it fails on any non-JSON line on stdout, a server process left running, or a file written outside its log. Never call a billed tool from these tests
+- `test_protocol.py` — protocol checks through `fastmcp.Client` in both `auto` (2026-07-28) and `legacy` (2025-11-25) modes: the negotiated version, serverInfo, the `tools/list` and `server/discover` cache hint (`ttl_ms` 3600000, `private`) on 2026-07-28 and none on 2025-11-25, the server icons (PNG 64x64 and 128x128 decoded to their declared sizes, then SVG) and the one 32x32 PNG per tool, a tools/list size budget (200 KB), every tool with an object input schema, each tool's annotation hints and tags against a fixed table, the advertised enums, bounds, `model` examples and parameter descriptions against the `validation.py` lists, argument validation and `isError` results for failures, progress notifications (per-image steps, start and end steps, the video heartbeat, nothing without a `progressToken`), cancellation of in-flight batch calls on a client timeout, a tool timeout on every billed tool above its retry budget and none on local tools, and the readable error result when a tool runs past its timeout, and the optional `resource_link` blocks (off by default; with `PIXELFORGE_RESOURCE_LINKS` on, one link per saved file on every file tool, none on failures, structured content and outputSchema unchanged), and the lifespan (teardown closes and clears the cached API client, creates none when no tool built one, sequential sessions never reuse a closed client, `get_server_info` works with no credentials). A stdio smoke test starts `python -m pixelforge_mcp.server` with no credentials in a temporary directory, lists the tools and calls `estimate_cost`; it fails on any non-JSON line on stdout, a server process left running, or a file written outside its log. Never call a billed tool from these tests
 - `test_transforms.py` — image transform operations
 - `test_offload.py` — blocking work off the event loop: one encode per saved image with PNG text or JPEG/WEBP EXIF metadata and JPEG quality 95, input parts with the detected MIME type, video decode and atomic write in a worker thread, concurrent history writes (the protocol test that two `generate_image` calls save at the same time while `list_templates` answers is in `test_protocol.py`)
 - `test_timeouts.py` — retry backoff budget, derived tool timeouts and the timeout environment variables

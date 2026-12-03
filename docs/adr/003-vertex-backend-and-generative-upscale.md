@@ -6,7 +6,7 @@
 
 ## Context
 
-PixelForge 0.6.0 ran `upscale_image` on `imagen-4.0-upscale-preview` and `advanced_edit` on `imagen-3.0-capability-001`, through a Vertex AI client that existed only for those two tools and defaulted to `us-central1`. Both tools returned 404 for every caller.
+Earlier releases ran `upscale_image` on `imagen-4.0-upscale-preview` and `advanced_edit` on `imagen-3.0-capability-001`, through a Vertex AI client that existed only for those two tools and defaulted to `us-central1`. Both tools returned 404 for every caller.
 
 ### Imagen is retired on both backends
 
@@ -20,20 +20,20 @@ PixelForge 0.6.0 ran `upscale_image` on `imagen-4.0-upscale-preview` and `advanc
 Live checks on 2026-10-29 agree with the pages:
 
 - Every Imagen ID, including `imagen-4.0-upscale-preview` and `imagen-3.0-capability-001`, returns 404 `Publisher Model ... was not found` on Vertex AI in `us-central1`, `global`, and `europe-west4`.
-- The Vertex AI publisher catalog visible to the project lists 131 models and no Imagen entry.
+- The Vertex AI publisher catalog visible to the project has no Imagen entry.
 - The Gemini API returns "Model is not found" for the same IDs.
 
 ### It is not a project or permission limitation
 
-The same credentials, in the same session, reached `gemini-2.5-flash-image` and `text-embedding-005` at `us-central1` and all four Gemini image models at `global`. A project missing an entitlement, a disabled API, or a bad key would fail those calls too. Forum reports from August 2026 describe the same pattern on new projects (Imagen 404, Gemini image generation works) and received no staff answer; the lifecycle pages above explain it.
+The same credentials, in the same session, reached `gemini-2.5-flash-image` and `text-embedding-005` at `us-central1` and every Gemini image model at `global`. A project missing an entitlement, a disabled API, or a bad key would fail those calls too. Forum reports from August 2026 describe the same pattern on new projects (Imagen 404, Gemini image generation works) and received no staff answer; the lifecycle pages above explain it.
 
 ### Other facts the design depends on
 
 - Location: the Vertex AI model cards list `gemini-nano-banana-2.1`, `gemini-3.1-flash-lite-image`, and `gemini-3-pro-image` under `global` only; `gemini-3.1-flash-image` adds the `us` and `eu` multi-regions. The analysis models `gemini-3.5-flash-lite` and `gemini-3.8-flash` returned 404 at `us-central1` and worked at `global`. The old default of `us-central1` would break every tool on Vertex AI.
 - Image size: Vertex AI rejects `"0.5K"` with INVALID_ARGUMENT and accepts `"512px"` on `gemini-3.1-flash-image` (512x512 output). The Gemini docs call the tier "512px (0.5K)". `gemini-3.1-flash-lite-image` is 1K only; `gemini-nano-banana-2.1` and `gemini-3-pro-image` have no 512px tier.
 - Quota: a fresh Vertex AI project returned 429 RESOURCE_EXHAUSTED after about six rapid calls to `gemini-nano-banana-2.1`. google-genai does not retry unless `HttpRetryOptions` is configured; with 4 attempts and a 5 s initial delay the burst recovered.
-- Response shape: a Vertex AI response can carry `candidates[0].content.parts == None`. The 0.6.0 code iterated `parts` and raised `TypeError`.
-- Verified on Vertex AI `global` through `generate_content`: all four image models, temperature, thinking config, safety settings, Google Search grounding, panoramic ratios, reference-image editing, TEXT+IMAGE modalities, and the analysis text models. Everything PixelForge does through the Gemini API works through Vertex AI with the same SDK calls.
+- Response shape: a Vertex AI response can carry `candidates[0].content.parts == None`. The earlier code iterated `parts` and raised `TypeError`.
+- Verified on Vertex AI `global` through `generate_content`: every image model, temperature, thinking config, safety settings, Google Search grounding, panoramic ratios, reference-image editing, TEXT+IMAGE modalities, and the analysis text models. Everything PixelForge does through the Gemini API works through Vertex AI with the same SDK calls.
 
 ## Decision
 
@@ -59,7 +59,7 @@ The API key wins when both are configured because it is the common single-user s
 
 ### 4. Prompt-driven edit modes with mask guidance
 
-`advanced_edit` keeps its six modes. Each mode wraps the user prompt in an instruction template (`EDIT_MODE_INSTRUCTIONS`). An optional mask is sent as a second image together with `MASK_INSTRUCTION` (white marks the region to change). The output size matches the source tier (1K/2K/4K, clamped to what the model supports) and the aspect ratio is pinned to the nearest ratio the model supports (with a warning when that differs from the source) except for `outpaint`. The response reports `model`, `method`, `mask_used`, `image_size`, and `warnings`.
+`advanced_edit` keeps its modes. Each mode wraps the user prompt in an instruction template (`EDIT_MODE_INSTRUCTIONS`). An optional mask is sent as a second image together with `MASK_INSTRUCTION` (white marks the region to change). The output size matches the source tier (1K/2K/4K, clamped to what the model supports) and the aspect ratio is pinned to the nearest ratio the model supports (with a warning when that differs from the source) except for `outpaint`. The response reports `model`, `method`, `mask_used`, `image_size`, and `warnings`.
 
 ### 5. Retry with backoff
 

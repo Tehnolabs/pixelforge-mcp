@@ -9,7 +9,7 @@
 PixelForge is installed by hand: `pipx install pixelforge-mcp`, then a client-specific `claude mcp add`, `.cursor/mcp.json` or `config.toml` entry with an API key. Three things were missing:
 
 1. **Discovery and one-command install.** Claude Code, Codex and Cursor each have a plugin marketplace model where a Git repository is the marketplace. A user who knows the repository name can install the server and its guidance in one step.
-2. **Workflow knowledge.** The 19 tool descriptions explain parameters, but not the workflows that the research on how developers use image generation inside coding agents keeps asking for: README hero images, Open Graph cards at exact pixel sizes, icon and favicon families, diagrams whose labels survive rendering, characters that stay consistent across a series, and the no-alpha, text-rendering and cost gotchas that produce wasted calls. Skills (the Agent Skills open standard, `SKILL.md`) are the portable vehicle for that knowledge across all three clients.
+2. **Workflow knowledge.** The tool descriptions explain parameters, but not the workflows that the research on how developers use image generation inside coding agents keeps asking for: README hero images, Open Graph cards at exact pixel sizes, icon and favicon families, diagrams whose labels survive rendering, characters that stay consistent across a series, and the no-alpha, text-rendering and cost gotchas that produce wasted calls. Skills (the Agent Skills open standard, `SKILL.md`) are the portable vehicle for that knowledge across every client.
 3. **Credential handling.** `claude mcp add -e` writes the key as plain text into `~/.claude.json`. Plugin hosts offer credential stores or prompts.
 
 Research on 2026-10-30 against primary sources (client docs and, for Codex and Cursor, the client source code and published JSON schemas) established the constraints below.
@@ -25,7 +25,7 @@ Research on 2026-10-30 against primary sources (client docs and, for Codex and C
 Two facts rule out the obvious "one portable manifest":
 
 - A root `plugin.json` carrying the Agent Plugins 1.0 `$schema` makes Codex treat the package as portable and ignore the Codex overlay entirely, including its `mcpServers`. The portable `mcp.json` schema has no `env_vars`, so a portable stdio server never receives the API key from the shell.
-- The same filename means different things: Claude Code's `.mcp.json` expands `${user_config.x}`, Codex's `.mcp.json` wants `env_vars`, Cursor's `mcp.json` wants `${VAR}` plugin variables. A shared file would be wrong for two of the three.
+- The same filename means different things: Claude Code's `.mcp.json` expands `${user_config.x}`, Codex's `.mcp.json` wants `env_vars`, Cursor's `mcp.json` wants `${VAR}` plugin variables. A shared file would be wrong for the others.
 
 A plugin at the repository root fails `claude plugin validate --strict` because a `CLAUDE.md` at the plugin root is not loaded as context (the repository's `CLAUDE.md` symlink only passes because the validator does not follow symlinks), and it would copy `src/`, `tests/` and `docs/` into every user's plugin cache.
 
@@ -33,7 +33,7 @@ The repository is AGPL-3.0. Cursor's marketplace publisher terms accept permissi
 
 ## Decision
 
-### 1. One bundle in `plugins/pixelforge/`, three thin manifests, one skills folder
+### 1. One bundle in `plugins/pixelforge/`, one thin manifest per client, one skills folder
 
 ```
 plugins/pixelforge/
@@ -48,7 +48,7 @@ plugins/pixelforge/
 └── README.md
 ```
 
-Each manifest points `mcpServers` at its own file under `mcp/`, so no `.mcp.json`, `mcp.json` or root `plugin.json` exists in the plugin directory. Codex discovers `.codex-plugin` before `.claude-plugin` and `.cursor-plugin`, Cursor reads only its own, Claude Code reads only its own; the three coexist.
+Each manifest points `mcpServers` at its own file under `mcp/`, so no `.mcp.json`, `mcp.json` or root `plugin.json` exists in the plugin directory. Codex discovers `.codex-plugin` before `.claude-plugin` and `.cursor-plugin`, Cursor reads only its own, Claude Code reads only its own; they coexist.
 
 Marketplace files live at the repository root and all point at `./plugins/pixelforge`. The marketplace and the plugin are both named `pixelforge`, so the install identifiers are `pixelforge@pixelforge` in Claude Code and Codex.
 
@@ -60,7 +60,7 @@ Trade-offs accepted: `uv` must be on the user's PATH (one documented prerequisit
 
 ### 3. Credentials per client, one server-side guard
 
-All three manifests expose the same three optional settings: `GOOGLE_API_KEY`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS`. A user supplies either the key or the project plus key file. The precedence rule from ADR-003 is unchanged (the key wins unless `GOOGLE_GENAI_USE_VERTEXAI=true`).
+Every manifest exposes the same optional settings: `GOOGLE_API_KEY`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS`. A user supplies either the key or the project plus key file. The precedence rule from ADR-003 is unchanged (the key wins unless `GOOGLE_GENAI_USE_VERTEXAI=true`).
 
 The Claude Code mapping is `${GOOGLE_API_KEY:-${user_config.google_api_key}}` (and likewise for the other two): a variable exported in the user's shell wins, otherwise the plugin setting, otherwise an empty string. Probed on 2026-10-31 with a plugin whose command dumped its environment: the plain `${user_config.x}` form replaces a shell export with an empty string, and the reverse nesting `${user_config.x:-${VAR}}` makes Claude Code drop the server. Only the shell-first form behaves in all three states.
 
@@ -68,20 +68,20 @@ Plugin hosts differ in what they substitute for an option the user left empty: a
 
 ### 4. Skills hold workflows, the server holds facts
 
-Seven skills ship: `pixelforge-setup`, `pixelforge-generate`, `pixelforge-edit`, `pixelforge-analyze`, `pixelforge-web-assets`, `pixelforge-diagrams`, `pixelforge-characters`. Rules:
+These skills ship: `pixelforge-setup`, `pixelforge-generate`, `pixelforge-edit`, `pixelforge-analyze`, `pixelforge-web-assets`, `pixelforge-diagrams`, `pixelforge-characters`. Rules:
 
-- Frontmatter is limited to the Agent Skills fields plus `allowed-tools` (`name`, `description`, `allowed-tools`); `name` equals the directory name, so one folder serves all three clients.
+- Frontmatter is limited to the Agent Skills fields plus `allowed-tools` (`name`, `description`, `allowed-tools`); `name` equals the directory name, so one folder serves every client.
 - The body teaches procedure, defaults and gotchas; it does not repeat parameter lists from the tool descriptions. Prices and model lists are fetched at runtime through `list_available_models` and `estimate_cost`, so a model change does not stale the skills. Structural facts enforced by `validation.py` (size tiers, panoramic ratios and the models that support them, reference-image caps) may be stated.
 - `SKILL.md` stays under 200 lines; long tables go into `references/` one level deep, with a sentence saying when to read each file.
 - Tools are named by their bare name in prose ("the PixelForge `generate_image` tool"); only `allowed-tools` uses the Claude Code plugin form `mcp__plugin_pixelforge_pixelforge__<tool>`.
 
 ### 5. Server `instructions` for every client
 
-`FastMCP("pixelforge-mcp", instructions=...)` sends a routing summary (tool selection, size and ratio rules, cost and credential hints) in the server/discover result (protocol 2026-07-28) or the initialize result (earlier revisions). Clients that do not load plugins, or users who install the server by hand, get the same rules. The text is kept under 4,096 characters (the Claude Code limit) and checked against the validation tables by a unit test.
+`FastMCP("pixelforge-mcp", instructions=...)` sends a routing summary (tool selection, size and ratio rules, cost and credential hints) in the server/discover result (protocol 2026-07-28) or the initialize result (earlier revisions). Clients that do not load plugins, or users who install the server by hand, get the same rules. The text is kept under 4,096 characters, because some hosts truncate longer instructions, and checked against the validation tables by a unit test.
 
 ### 6. One version, one bump command, drift caught by tests
 
-The plugin manifests carry the package version. `scripts/set_version.py` sets it in `pyproject.toml`, the `VERSION` constant in `config.py`, the four manifests and both version fields of `server.json` (see item 8); `test_set_version.py`, `test_plugin_manifests.py` and `test_server_json.py` fail on any mismatch. The launcher is unpinned, so plugin and package versions are a bookkeeping convention, not a compatibility lock.
+The plugin manifests carry the package version. `scripts/set_version.py` sets it in `pyproject.toml`, the `VERSION` constant in `config.py`, every manifest and both version fields of `server.json` (see item 8); `test_set_version.py`, `test_plugin_manifests.py` and `test_server_json.py` fail on any mismatch. The launcher is unpinned, so plugin and package versions are a bookkeeping convention, not a compatibility lock.
 
 ### 7. Validation in CI
 
@@ -100,7 +100,7 @@ Added after the first plugin release; it was deferred at first (see Consequences
 ## Consequences
 
 - Install becomes one command on Claude Code and Codex and a repository URL on Cursor, with credentials entered through the client instead of a settings file.
-- Existing Claude Code users who installed with `claude mcp add pixelforge` get a second server (38 tools) unless they remove the manual entry; the plugin README says so.
+- Existing Claude Code users who installed with `claude mcp add pixelforge` get a second copy of the server unless they remove the manual entry; the plugin README says so.
 - Every model or pricing change already touches `validation.py`, `api_client.py`, the docstrings and the docs; the skills add one more place only for structural facts, which the tests cross-check against the validation tables.
 - Official listings differ by vendor: Claude Code's self-hosted marketplace needs no submission; Codex's public directory is limited to remote servers or approved partners for local ones, so the Codex path is the Git marketplace; Cursor's official marketplace is blocked by the AGPL license.
 - Adding MCP prompts was considered and deferred; it is independent of this layout. Publishing to the MCP Registry (`server.json`, README `mcp-name` marker) was deferred at first and added later (item 8).

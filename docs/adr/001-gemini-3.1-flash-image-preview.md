@@ -6,14 +6,14 @@
 
 ## Context
 
-Google released `gemini-3.1-flash-image-preview` (Nano Banana 2) on Feb 26, 2026. This model combines Pro-level image quality with Flash-tier speed and introduces 4 panoramic aspect ratios (1:4, 4:1, 1:8, 8:1). PixelForge previously supported only 2 models and 10 aspect ratios.
+Google released `gemini-3.1-flash-image-preview` (Nano Banana 2) on Feb 26, 2026. This model combines Pro-level image quality with Flash-tier speed and introduces panoramic aspect ratios (1:4, 4:1, 1:8, 8:1). PixelForge previously supported only the older image models and the standard aspect ratios.
 
 ### Key findings from research
 
-- **`gemini-imagen` library (0.6.6):** Passes model names as opaque strings to `google-genai` — no client-side validation or enum. The same approach we used to add `gemini-3-pro-image-preview` (which also wasn't in the library's own docs).
+- **`gemini-imagen` library:** Passes model names as opaque strings to `google-genai` — no client-side validation or enum. The same approach we used to add `gemini-3-pro-image-preview` (which also wasn't in the library's own docs).
 - **No `gemini-3.1-pro-image-preview` exists.** The 3.1 Pro is text-only. The Pro image model remains `gemini-3-pro-image-preview`.
 - **Imagen 4** uses a different API surface (`generate_images()` vs `generate_content()`) and is out of scope for this change.
-- **`google-generativeai` SDK** is deprecated (EOL Nov 2025). Our dependency chain goes through `gemini-imagen` which uses `google-genai` (latest: 1.65.0).
+- **`google-generativeai` SDK** is deprecated (EOL Nov 2025). Our dependency chain goes through `gemini-imagen` which uses `google-genai`.
 
 ## Decision
 
@@ -46,9 +46,9 @@ Each model has a clear, non-overlapping role in the guidance:
 
 This avoids ambiguous "use either" guidance — each model wins on specific axes.
 
-### 4. Version bump 0.1.5 -> 0.2.0
+### 4. Minor version bump
 
-Patch version bump for additive feature (new model + new ratios, no breaking changes).
+Additive feature (new model + new ratios, no breaking changes), so a minor bump rather than a patch.
 
 ## Consequences
 

@@ -15,7 +15,7 @@ which pixelforge-mcp
 
 ## Plugin Install (Claude Code, Codex, Cursor)
 
-The plugin bundles the server and seven workflow skills and starts the server with `uvx pixelforge-mcp@latest`, so it needs [uv](https://docs.astral.sh/uv/getting-started/installation/) rather than pipx.
+The plugin bundles the server and workflow skills and starts the server with `uvx pixelforge-mcp@latest`, so it needs [uv](https://docs.astral.sh/uv/getting-started/installation/) rather than pipx.
 
 | Client | Install | Credentials |
 |--------|---------|-------------|
@@ -351,7 +351,7 @@ A timed-out call returns an error result. When every attempt timed out, the mess
 
 ## Billed-call limits
 
-The MCP specification asks servers to rate-limit tool invocations. PixelForge puts two limits on the 14 tools that call Google and are billed (`generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `batch_generate`, `generate_video`, `edit_video`, `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt`). Local tools and requests such as `tools/list` are never limited.
+The MCP specification asks servers to rate-limit tool invocations. PixelForge puts two limits on the tools that call Google and are billed (`generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `batch_generate`, `generate_video`, `edit_video`, `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt`). Local tools and requests such as `tools/list` are never limited.
 
 | Setting | Variable | Default | Effect |
 |---------|----------|---------|--------|
@@ -406,7 +406,7 @@ Each tool registers `output_schema=result_schema("<tool>")`, built from its pyda
 | `VideoToolResult` | `generate_video`, `edit_video` | `video_path`, `video_uri`, `size_bytes`, `model`, `task`, `aspect_ratio`, `resolution`, `duration_seconds`, `source_video` |
 | one model per tool | analysis, utility and history tools | `analysis`; `text`, `blocks[]`; `detections[]`, `count`; `comparison`; `answers{}`; `enhanced_prompt`; `templates[]`; `rendered_prompt`; `estimates[]`; `models[]`; `entries[]`; `entry`; `server`, `storage`, `backend` |
 
-The three models above also carry `generation_id`, the ID of the call's history entry, on successes and failures alike (see [Generation history](#generation-history)).
+The image, batch and video models above also carry `generation_id`, the ID of the call's history entry, on successes and failures alike (see [Generation history](#generation-history)).
 
 Every result has `success`, `message` and optional `warnings`; every other field is optional, so the `{"success": false, "message": ...}` failure payload also conforms, although failures are `isError` results that clients do not validate.
 

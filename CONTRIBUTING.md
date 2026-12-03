@@ -47,7 +47,7 @@ pytest tests/integration -q -m integration
 
 ### Integration tests
 
-`tests/integration/` calls the live Google APIs: one request per tool with the cheapest options, about six requests per run. Without credentials every integration test is skipped. Provide one of:
+`tests/integration/` calls the live Google APIs: one request per tool with the cheapest options. Without credentials every integration test is skipped. Provide one of:
 
 ```bash
 # Gemini API key
@@ -63,15 +63,15 @@ When both are set the API key wins unless `GOOGLE_GENAI_USE_VERTEXAI=true`.
 
 ## Continuous Integration
 
-`.github/workflows/ci.yml` runs five jobs:
+`.github/workflows/ci.yml` runs these jobs:
 
 | Job | Runs on | What it does |
 |-----|---------|--------------|
-| `test` | every push and pull request | ruff, black, mypy, unit tests on Python 3.11, 3.12, 3.14 against the latest dependency releases |
+| `test` | every push and pull request | ruff, black, mypy, unit tests across a Python version matrix against the latest dependency releases |
 | `lower-bounds` | every push and pull request | unit tests on Python 3.11 with the minimum dependency versions pinned in `ci/constraints-min.txt` |
 | `plugin` | every push and pull request | validates the plugin bundle and marketplace manifests, and checks the plugin stays out of the sdist |
 | `registry` | every push and pull request | downloads the pinned `mcp-publisher`, verifies its signature with cosign, and runs `mcp-publisher validate` on `server.json` |
-| `integration` | push to `main`, `workflow_dispatch`, pull requests from branches in this repository | integration tests on Python 3.12 |
+| `integration` | push to `main`, `workflow_dispatch`, pull requests from branches in this repository | integration tests |
 
 Both unit test jobs set `FASTMCP_MCP_CAMELCASE_COMPAT=false`, and `[tool.pytest.ini_options]` turns `FastMCPDeprecationWarning` into an error, so FastMCP or MCP SDK API drift fails the suite instead of passing as a warning.
 
@@ -101,7 +101,7 @@ Pull requests from forks cannot read repository secrets, so they run the unit ch
 pixelforge-mcp/
 ├── src/pixelforge_mcp/
 │   ├── config.py         # Pydantic config, VertexConfig
-│   ├── server.py         # FastMCP server with 22 async tools
+│   ├── server.py         # FastMCP server with the async tool handlers
 │   ├── templates/        # Prompt template YAML files
 │   └── utils/
 │       ├── api_client.py # Direct google-genai SDK client

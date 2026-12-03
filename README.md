@@ -14,18 +14,18 @@ An MCP server for AI-powered image and video generation, editing, analysis, and 
 
 ## Features
 
-- **22 MCP tools** for image generation, editing, analysis, transformation, and more
-- **4 stable Gemini image models** (Nano Banana 2.1, 2 Lite, 2, and Pro) plus configurable analysis models
+- **MCP tools** for image and video generation, editing, analysis, transformation, and more
+- **Stable Gemini image models** (Nano Banana 2.1, 2 Lite, 2, and Pro) plus configurable analysis models
 - **Quality presets** (fast/balanced/quality) for simplified model selection
 - **Parallel multi-image generation** via asyncio.gather
 - **Image transforms** — crop, resize, rotate, flip, blur, sharpen, grayscale, watermark
-- **Prompt template library** — 24 curated templates across 10 categories
-- **Generation history** — every call of the nine tools that write files is logged, success or failure, and returns a `generation_id`; browse with `list_history`, look one up with `get_generation_details`
+- **Prompt template library** — curated templates, browsable by category
+- **Generation history** — every call of a tool that writes files is logged, success or failure, and returns a `generation_id`; browse with `list_history`, look one up with `get_generation_details`
 - **Batch processing** — generate up to 10 images in parallel
 - **Generative upscale and mode-driven editing** — upscale to the next 1K/2K/4K tier, inpaint, outpaint, background swap, style transfer, product shots
 - **Two backends** — Gemini API key, or Vertex AI with a service account / Application Default Credentials
 - **Thinking mode & grounding** — extended reasoning and Google Search for analysis
-- 14 aspect ratios (including panoramic) and temperature control
+- Standard and panoramic aspect ratios and temperature control
 - Async-first architecture with full Pydantic validation; image encoding, transforms, file reads and history writes run in worker threads, so other calls keep answering
 - Generation metadata in each saved image: PNG text chunks (prompt, model, aspect ratio, temperature, timestamp) or EXIF in JPEG/WEBP (prompt, model); JPEG saved at quality 95
 
@@ -35,7 +35,7 @@ An MCP server for AI-powered image and video generation, editing, analysis, and 
 
 ### Install
 
-The quickest route in Claude Code, Codex or Cursor is the plugin, which starts the server with `uvx pixelforge-mcp@latest` (needs [uv](https://docs.astral.sh/uv/getting-started/installation/)) and adds seven workflow skills:
+The quickest route in Claude Code, Codex or Cursor is the plugin, which starts the server with `uvx pixelforge-mcp@latest` (needs [uv](https://docs.astral.sh/uv/getting-started/installation/)) and adds workflow skills:
 
 ```bash
 # Claude Code
@@ -237,7 +237,7 @@ The Google client is created on the first tool call that needs it, so startup an
 
 ### File access
 
-Generated files go to one output directory, and `get_server_info` reports it as an absolute path under `storage.output_directory`. Four optional variables control file access from the server side:
+Generated files go to one output directory, and `get_server_info` reports it as an absolute path under `storage.output_directory`. These optional variables control file access from the server side:
 
 | Variable | Default | Effect |
 |----------|---------|--------|
@@ -254,7 +254,7 @@ A tool given an `output_filename` that already exists fails before calling Googl
 
 | Tool | Description |
 |------|-------------|
-| `generate_image` | Generate images from text (4 models, 14 aspect ratios, quality presets, parallel multi-image) |
+| `generate_image` | Generate images from text (model choice, quality presets, standard and panoramic aspect ratios, parallel multi-image) |
 | `edit_image` | Modify existing images with text prompts |
 | `remove_background` | Remove image background (subject on flat white, no alpha channel) |
 | `transform_image` | Crop, resize, rotate, flip, blur, sharpen, grayscale, or watermark |
@@ -280,9 +280,9 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 
 | Tool | Description |
 |------|-------------|
-| `optimize_prompt` | Enhance prompts for better image generation (14 styles) |
+| `optimize_prompt` | Enhance prompts for better image generation (selectable styles) |
 | `estimate_cost` | Calculate costs per model for generate, edit, analyze, evaluate or video (video per default 5 s 720p clip) |
-| `list_templates` | Browse 24 curated prompt templates across 10 categories |
+| `list_templates` | Browse curated prompt templates by category |
 | `apply_template` | Fill a template with your subject for a ready-to-use prompt |
 | `list_available_models` | Model capabilities, speed, quality, and selection guidance |
 | `get_server_info` | Server configuration and status |
@@ -320,7 +320,7 @@ Every tool that calls Google is bounded. Each request to Google times out when a
 
 ### Billed-call limits
 
-A runaway agent loop cannot run up an unbounded bill. The 14 tools that call Google share two limits; local tools (`transform_image`, templates, history, `estimate_cost`, `list_available_models`, `get_server_info`) are never limited:
+A runaway agent loop cannot run up an unbounded bill. The tools that call Google share two limits; local tools (`transform_image`, templates, history, `estimate_cost`, `list_available_models`, `get_server_info`) are never limited:
 
 | Variable | Default | Effect |
 |----------|---------|--------|
@@ -353,7 +353,7 @@ The tool list never changes while the server runs, so on the 2026-07-28 protocol
 
 ## Model Selection
 
-PixelForge supports **per-request model switching** with 4 stable Gemini image models:
+PixelForge supports **per-request model switching** with stable Gemini image models:
 
 ### Image Models
 
