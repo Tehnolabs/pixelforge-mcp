@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, SecretStr, field_validator, model_validat
 # The package version. This is the only place it is set in the source:
 # serverInfo, get_server_info and the startup log all read it, and
 # scripts/set_version.py rewrites this line.
-VERSION = "0.11.1"
+VERSION = "0.12.0"
 
 logger = logging.getLogger(__name__)
 

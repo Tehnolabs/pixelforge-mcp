@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-03
+
 ### Added
 
 - Every tool advertises a typed `outputSchema` built from its pydantic result model (`src/pixelforge_mcp/results.py`), with nested models inlined, and every success returns structured content that matches it; validating clients such as the Python MCP SDK check each result against the schema. Image tools share one result model (`images[]` with `path`, `size_bytes` and `mime_type`), video tools another, and each analysis, utility and history tool has its own. Lists that come from model-generated JSON (OCR `blocks`, `detections`, decision `answers`) declare the fields the skills read and allow any other key
@@ -29,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Docs are client-neutral: setup sections are alphabetical, Codex has its own setup steps, and general text no longer assumes one client. Prose no longer carries tool, template or test counts or release versions. Listings and the PyPI description now cover images and video
 - Logging is configured when the server starts instead of when `pixelforge_mcp.server` is imported: `main()` adds one stderr handler at `server.log_level`, so code that imports or embeds the server no longer gets a root handler and an INFO level it did not ask for. `generate_image`, `generate_video` and `optimize_prompt` log their prompt only at DEBUG; INFO lines name the tool and its model and size settings. Unless the level is DEBUG, the `httpx` and `httpx2` loggers are held at WARNING, so the request URL of every Google call (which on Vertex AI names the project and location) no longer reaches stderr. `server.log_level` is now accepted in any letter case. The server still sends no MCP log notifications, which the 2026-07-28 specification deprecates. See [Logging](docs/configuration.md#optional-yaml-configuration-file)
 - Tools carry one 32x32 PNG icon (`TOOL_ICONS`, about 2 KB as a `data:` URI) instead of the full server icon set. The two PNGs and the SVG (about 27 KB) were repeated on all 22 tools and made up 589 KB of a 675 KB `tools/list` response, which clients fetch on every session; the response is now about 132 KB. `serverInfo.icons` is unchanged (PNG 64x64, PNG 128x128, SVG), and the SVG stays on the server only. Protocol tests in both eras decode each PNG data URI and check it against its declared `sizes`, and keep `tools/list` under a 200 KB budget
 - **Behavior change:** `generate_video` and `edit_video` try a request at most twice instead of five times. Each video attempt can run for minutes and may be billed, so a stuck video call could run for about 25 minutes before giving up. With two attempts the video tool timeout defaults to 12 minutes
@@ -343,7 +346,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 72 unit tests with full coverage
 - PyPI package distribution via pipx
 
-[Unreleased]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.11.1...v0.12.0
+[0.11.1]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.11.0...v0.11.1
+[0.11.0]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.10.0...v0.11.0
+[0.10.0]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.9.1...v0.10.0
+[0.9.1]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.9.0...v0.9.1
+[0.9.0]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.8.2...v0.9.0
 [0.8.2]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/tehnolabs/pixelforge-mcp/compare/v0.7.0...v0.8.0
