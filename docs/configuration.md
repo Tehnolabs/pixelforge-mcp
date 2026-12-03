@@ -223,6 +223,8 @@ Ask the client for `get_server_info`. `backend.name` is `vertex_ai` and `vertex_
 
 `get_server_info` reports the active backend under `backend.name` (`gemini_api` or `vertex_ai`). The `pixelforge-mcp[vertex]` extra is kept for compatibility and installs nothing.
 
+The google-genai client is created on the first tool call that needs it, so startup and `get_server_info` need no credentials, and it is closed when the session ends; the next session in the same process creates a new one. The server closes both of its HTTP clients (async and sync) on shutdown, Ctrl-C included.
+
 ## File access
 
 PixelForge reads and writes local files only where the server configuration allows. The client cannot change these settings; PixelForge does not use MCP Roots.
