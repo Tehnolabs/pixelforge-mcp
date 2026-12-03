@@ -11,7 +11,7 @@ name: Upload Python Package
 on:
   release:
     types: [published]
-  workflow_dispatch: # re-run the publish for the current version; files already on PyPI are skipped
+  workflow_dispatch: # re-run the publish for the current version; files already on PyPI and a version already in the MCP Registry are skipped
 
 permissions:
   contents: read
@@ -63,3 +63,120 @@ jobs:
         with:
           packages-dir: dist/
           skip-existing: true
+
+  # Lists the release in the official MCP Registry after it reaches PyPI.
+  # The registry checks that the PyPI description of this exact version
+  # carries `mcp-name: <server.json name>` (the README marker), and grants
+  # the io.github.Tehnolabs/* namespace through GitHub OIDC (needs the org
+  # Owner role). The name is case-sensitive.
+  mcp-registry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs:
+      - pypi-publish
+
+    permissions:
+      id-token: write # required for `mcp-publisher login github-oidc`
+      contents: read
+
+    env:
+      # Bump deliberately; the archive is verified against this tag.
+      MCP_PUBLISHER_VERSION: v1.8.1
+      REGISTRY_URL: https://registry.modelcontextprotocol.io
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the server name and version
+        id: server
+        run: |
+          name="$(jq -r '.name' server.json)"
+          version="$(jq -r '.version' server.json)"
+          package_version="$(jq -r '.packages[0].version' server.json)"
+          if [ "$version" != "$package_version" ]; then
+            echo "server.json version $version differs from packages[0].version $package_version" >&2
+            exit 1
+          fi
+          if [ "${{ github.event_name }}" = "release" ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "release tag $GITHUB_REF_NAME does not match server.json version $version" >&2
+            exit 1
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # The registry rejects a version it already lists, while PyPI skips it,
+      # so a workflow_dispatch re-run skips the publish instead of failing.
+      - name: Check whether this version is already listed
+        id: listed
+        env:
+          SERVER_NAME: ${{ steps.server.outputs.name }}
+          SERVER_VERSION: ${{ steps.server.outputs.version }}
+        run: |
+          encoded="$(jq -rn --arg n "$SERVER_NAME" '$n | @uri')"
+          # curl prints 000 and exits non-zero when it cannot connect; a
+          # registry outage then reads as "not listed" instead of failing.
+          status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --max-time 20 \
+            "$REGISTRY_URL/v0.1/servers/$encoded/versions/$SERVER_VERSION" || true)"
+          if [ "$status" = "200" ]; then
+            echo "$SERVER_NAME $SERVER_VERSION is already in the registry; skipping."
+            echo "listed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "listed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install cosign
+        if: steps.listed.outputs.listed != 'true'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        if: steps.listed.outputs.listed != 'true'
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Authenticate to the MCP Registry
+        if: steps.listed.outputs.listed != 'true'
+        run: ./mcp-publisher login github-oidc
+
+      # A release just uploaded can take a moment to appear in the PyPI JSON
+      # API, which the registry reads to verify the mcp-name marker; retry.
+      # A failed attempt that a concurrent run won counts as published.
+      - name: Publish to the MCP Registry
+        if: steps.listed.outputs.listed != 'true'
+        env:
+          SERVER_NAME: ${{ steps.server.outputs.name }}
+          SERVER_VERSION: ${{ steps.server.outputs.version }}
+        run: |
+          encoded="$(jq -rn --arg n "$SERVER_NAME" '$n | @uri')"
+          for attempt in 1 2 3 4 5; do
+            if ./mcp-publisher publish; then
+              exit 0
+            fi
+            status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+              --max-time 20 \
+              "$REGISTRY_URL/v0.1/servers/$encoded/versions/$SERVER_VERSION" || true)"
+            if [ "$status" = "200" ]; then
+              echo "$SERVER_NAME $SERVER_VERSION is now listed; done."
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              echo "Publish attempt $attempt failed; retrying in 30 seconds."
+              sleep 30
+            fi
+          done
+          echo "Publishing $SERVER_NAME $SERVER_VERSION failed after 5 attempts." >&2
+          exit 1
