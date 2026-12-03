@@ -327,6 +327,10 @@ Every tool declares MCP annotations so hosts can decide when to ask for confirma
 
 Tools that call Google carry the `billed` tag, and every tool has one group tag (`generation`, `video`, `analysis`, `utility` or `history`). Read-only analysis tools may run without a confirmation prompt in some hosts even though they upload the image and are billed: see [Tool annotations](docs/configuration.md#tool-annotations).
 
+### Response caching
+
+The tool list never changes while the server runs, so on the 2026-07-28 protocol `tools/list` and `server/discover` carry a cache hint (`ttlMs` 3600000, `cacheScope` `private`): a client with response caching on may reuse the list for up to an hour. Older clients see no change. See [Response caching](docs/configuration.md#response-caching).
+
 ## Model Selection
 
 PixelForge supports **per-request model switching** with 4 stable Gemini image models:

@@ -358,6 +358,10 @@ A refused call makes no request to Google and returns an error result (`isError:
 
 The concurrency refusal reads `Concurrent billed-call limit reached: ...` with `retry_after_seconds: 30`. A single call that needs more units than the whole per-minute budget is refused with `retry_after_seconds: null`, since waiting cannot help; the key is present on every refusal. FastMCP's built-in rate-limiting middleware is not used: it fails every request type, `tools/list` included, with a JSON-RPC error rather than a tool result.
 
+## Response caching
+
+Clients on the 2026-07-28 protocol can cache list results (SEP-2549). The tool list and the server instructions are fixed for the life of the process, so PixelForge marks `tools/list` and `server/discover` results with `ttlMs: 3600000` and `cacheScope: "private"`: a client that turns on response caching may reuse them for up to an hour. The empty `prompts/list` and `resources/list` results carry the same hint. Clients on 2025-11-25 see no change, since the hint is not part of that protocol, and a restarted server (a new version, for example) is fetched again on the new connection. Which hosts honour the hint is up to each host.
+
 ## Parameter schemas
 
 The `inputSchema` of every tool is built from the lists and limits in `src/pixelforge_mcp/utils/validation.py`, so the advertised values and the runtime checks cannot drift apart.
