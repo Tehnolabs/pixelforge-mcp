@@ -61,8 +61,8 @@ exactly as they are."
 Reproduce it exactly: the same composition, subjects, colors, lighting, text, and framing.
 Only add fine detail and sharpness. Do not add, remove, move, or restyle anything."
 
-`remove_background` sends: "Remove the background completely. Keep only the main subject.
-Make the background transparent or pure white."
+`remove_background` sends: "Remove the background completely. Keep only the main subject,
+unchanged, on a plain pure-white background."
 
 ## 3. Verification prompts
 

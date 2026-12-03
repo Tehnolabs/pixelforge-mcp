@@ -236,7 +236,7 @@ A tool given an `output_filename` that already exists fails before calling Googl
 |------|-------------|
 | `generate_image` | Generate images from text (4 models, 14 aspect ratios, quality presets, parallel multi-image) |
 | `edit_image` | Modify existing images with text prompts |
-| `remove_background` | Remove image background (transparent or white) |
+| `remove_background` | Remove image background (subject on flat white, no alpha channel) |
 | `transform_image` | Crop, resize, rotate, flip, blur, sharpen, grayscale, or watermark |
 | `batch_generate` | Generate up to 10 images in parallel from multiple prompts (all inputs checked before any call; each image logged to history) |
 | `upscale_image` | Generative upscale to the next 1K/2K/4K tier (re-render with a Gemini image model) |
@@ -261,7 +261,7 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 | Tool | Description |
 |------|-------------|
 | `optimize_prompt` | Enhance prompts for better image generation (14 styles) |
-| `estimate_cost` | Calculate generation costs per model/operation |
+| `estimate_cost` | Calculate costs per model for generate, edit, analyze, evaluate or video (video per default 5 s 720p clip) |
 | `list_templates` | Browse 24 curated prompt templates across 10 categories |
 | `apply_template` | Fill a template with your subject for a ready-to-use prompt |
 | `list_available_models` | Model capabilities, speed, quality, and selection guidance |
@@ -273,6 +273,10 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 |------|-------------|
 | `list_history` | Browse generation history with pagination and filtering |
 | `get_generation_details` | Get full details of a specific generation |
+
+### Results
+
+Every tool advertises a typed `outputSchema`, and every success returns structured content that matches it, with a JSON text copy. All results carry `success` and `message` (analysis and utility tools now set `message` on success too) and an optional `warnings` list. The image tools (`generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit`) share one shape: `images[]` with the absolute `path`, `size_bytes` and `mime_type` of each saved file, so read `images[0].path` from any of them. `output_path` (on `transform_image`, `upscale_image` and `advanced_edit`) and the top-level `size_bytes` of `transform_image` are deprecated aliases kept for one minor release. `generate_video` and `edit_video` return `video_path` or `video_uri`; `batch_generate` returns `results[]` with one `output_path` or `error` per prompt; `get_generation_details` returns the history entry under `entry` (its keys are also copied to the top level for one minor release). A file the API reported as saved but that is not on disk is never dropped silently: a single-output call fails, a multi-image `generate_image` reports it in `errors` with `partial_failure`, and a `batch_generate` item fails. Model-generated lists (`extract_text` `blocks`, `detect_objects` `detections`, `evaluate_image` `answers`) declare the fields they usually carry and allow any other key. See [Result schemas](docs/configuration.md#result-schemas).
 
 ### Errors
 

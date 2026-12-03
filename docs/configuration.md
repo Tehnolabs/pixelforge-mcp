@@ -308,6 +308,25 @@ The `inputSchema` of every tool is built from the lists and limits in `src/pixel
 
 Values rejected since the schemas were added: a `list_history` `limit` outside 1-100 or a negative `offset`; a `transform_image` watermark `position` outside the five anchors (it used to fall back to bottom-right), an `opacity` outside 0-1, a negative `radius` or `factor`, or a flip `direction` other than `horizontal` or `vertical` (other operations ignore `direction`); and a `generate_image` `safety_setting` other than `preset:strict`, `preset:relaxed` or `preset:none` (an unknown value used to send no safety settings at all); and a `batch_generate` `aspect_ratio` or `output_format` outside its list. `batch_generate` also checks every prompt with the `generate_image` rules (blank or over 2000 characters is rejected, and the message names `prompts[<i>]`) and rejects `quality` together with `model`, before any call to Google.
 
+## Result schemas
+
+Each tool registers `output_schema=result_schema("<tool>")`, built from its pydantic result model in `src/pixelforge_mcp/results.py` with every reference inlined, so `tools/list` advertises a specific `outputSchema` and validating clients (the Python MCP SDK, and so the FastMCP client) check each success against it. Handlers build the payload with `ok(<Model>(...))`; only the keys the handler sets are sent, so optional fields are absent rather than `null`.
+
+| Result model | Tools | Main fields |
+|--------------|-------|-------------|
+| `ImageToolResult` | `generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit` | `images[]` (`path`, `size_bytes`, `mime_type`), `details`, `grounding_sources`, `partial_failure`, `errors`, `model`, `image_size`, `method`, `operation`, `upscale_factor`, `source_size`, `output_size`, `edit_mode`, `mask_used` |
+| `BatchResult` | `batch_generate` | `results[]` (`index`, `prompt`, `success`, `output_path`, `error`), `total`, `succeeded`, `failed` |
+| `VideoToolResult` | `generate_video`, `edit_video` | `video_path`, `video_uri`, `size_bytes`, `model`, `task`, `aspect_ratio`, `resolution`, `duration_seconds`, `source_video` |
+| one model per tool | analysis, utility and history tools | `analysis`; `text`, `blocks[]`; `detections[]`, `count`; `comparison`; `answers{}`; `enhanced_prompt`; `templates[]`; `rendered_prompt`; `estimates[]`; `models[]`; `entries[]`; `entry`; `server`, `storage`, `backend` |
+
+Every result has `success`, `message` and optional `warnings`; every other field is optional, so the `{"success": false, "message": ...}` failure payload also conforms, although failures are `isError` results that clients do not validate.
+
+Deprecated for one minor release, kept until then: `output_path` on `transform_image`, `upscale_image` and `advanced_edit` (read `images[0].path`), the top-level `size_bytes` of `transform_image` (read `images[0].size_bytes`), and the flattened history keys of `get_generation_details` (read `entry`). The entry's own `success` is only under `entry`; the top-level `success` is the tool's.
+
+A file the API client reported as written but that is missing on disk is reported, never dropped: single-output image and video tools fail with `Output file missing after a successful call: <path>`, a multi-image `generate_image` counts the image as failed (`errors`, `partial_failure`), and a `batch_generate` item fails with that message.
+
+Lists parsed from model-generated JSON (OCR `blocks`, `detections`, decision `answers`) and lists read from local files (history entries, templates, the model catalogue) keep lenient item schemas: the fields the skills read are declared and any other key is allowed. A bare string where an object was expected becomes `{"text": ...}` (OCR) or `{"label": ...}` (detections).
+
 ## Troubleshooting
 
 **"Command not found: pixelforge-mcp"**

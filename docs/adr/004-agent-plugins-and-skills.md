@@ -77,7 +77,7 @@ Seven skills ship: `pixelforge-setup`, `pixelforge-generate`, `pixelforge-edit`,
 
 ### 5. Server `instructions` for every client
 
-`FastMCP("pixelforge-mcp", instructions=...)` sends a routing summary (tool selection, size and ratio rules, cost and credential hints) in the initialize response. Clients that do not load plugins, or users who install the server by hand, get the same rules. The text is kept under 4,096 characters (the Claude Code limit) and checked against the validation tables by a unit test.
+`FastMCP("pixelforge-mcp", instructions=...)` sends a routing summary (tool selection, size and ratio rules, cost and credential hints) in the server/discover result (protocol 2026-07-28) or the initialize result (earlier revisions). Clients that do not load plugins, or users who install the server by hand, get the same rules. The text is kept under 4,096 characters (the Claude Code limit) and checked against the validation tables by a unit test.
 
 ### 6. One version, one bump command, drift caught by tests
 

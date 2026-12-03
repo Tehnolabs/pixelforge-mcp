@@ -1,7 +1,9 @@
 """Server instructions stay short and agree with the validation tables."""
 
 import re
+from pathlib import Path
 
+import pixelforge_mcp
 from pixelforge_mcp.instructions import MAX_INSTRUCTIONS_CHARS, SERVER_INSTRUCTIONS
 from pixelforge_mcp.server import mcp
 from pixelforge_mcp.utils.validation import (
@@ -55,3 +57,16 @@ def test_enums_are_listed_completely() -> None:
         assert ratio in SERVER_INSTRUCTIONS
     for model in PANORAMIC_MODELS:
         assert model in SERVER_INSTRUCTIONS
+
+
+def test_list_available_models_is_not_called_live() -> None:
+    """The model table is static, so the instructions do not call it live."""
+    assert "live capabilities" not in SERVER_INSTRUCTIONS
+    assert "list_available_models for current capabilities" in SERVER_INSTRUCTIONS
+
+
+def test_no_transparency_promise_in_source() -> None:
+    """No source file promises transparent output."""
+    package = Path(pixelforge_mcp.__file__).parent
+    for path in package.rglob("*.py"):
+        assert "supports transparency" not in path.read_text(), path

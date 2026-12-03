@@ -24,8 +24,8 @@ same written spec. Build the references once, then spend the budget on scenes.
 - Keep `model` and `temperature` identical across the whole series.
 - Pass absolute paths. The server resolves `reference_images`,
   `input_image_path` and `image_paths` in its own process, so use
-  `images[0].path` from `generate_image` and `edit_image` results,
-  `output_path` from `transform_image` and `advanced_edit` results, and
+  `images[0].path` from every image tool's result (`output_path` on
+  `transform_image` and `advanced_edit` is a deprecated alias), and
   expand user-supplied files before passing them.
 - Name files with `output_filename` so the series is traceable, for example
   `pip_master.png`, `pip_sheet.png`, `pip_scene_01.png`. The value cannot

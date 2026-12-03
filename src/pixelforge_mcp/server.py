@@ -14,9 +14,36 @@ from fastmcp.tools import ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import ValidationError
 
+from .catalog import history_tools, tool_tags, tools_by_group
 from .config import VERSION, get_config
 from .icons import SERVER_ICONS, WEBSITE_URL
 from .instructions import SERVER_INSTRUCTIONS
+from .results import (
+    AnalyzeImageResult,
+    ApplyTemplateResult,
+    BatchItem,
+    BatchResult,
+    CompareImagesResult,
+    CostEstimate,
+    CostEstimateResult,
+    Detection,
+    DetectObjectsResult,
+    EvaluateImageResult,
+    ExtractTextResult,
+    HistoryEntry,
+    HistoryEntryResult,
+    HistoryPageResult,
+    ImageToolResult,
+    ModelCatalogResult,
+    OptimizePromptResult,
+    SavedImage,
+    ServerInfoResult,
+    TemplateListResult,
+    TextBlock,
+    VideoToolResult,
+    ok,
+    result_schema,
+)
 from .utils import history as history_module
 from .utils.api_client import GenerationResult, ImagenAPIClient
 from .utils.validation import (
@@ -238,11 +265,61 @@ def _invalid(error: ValidationError) -> ToolResult:
     return _fail("Invalid input: " + "; ".join(parts))
 
 
+_IMAGE_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
+def _missing_output(path: Path) -> str:
+    """Message for an output file the API client reported but did not leave."""
+    return f"Output file missing after a successful call: {path.absolute()}"
+
+
+def _saved_image(path: Path) -> Optional[SavedImage]:
+    """The saved file at ``path``, or None when it is not on disk."""
+    if not path.is_file():
+        return None
+    return SavedImage(
+        path=str(path.absolute()),
+        size_bytes=path.stat().st_size,
+        mime_type=_IMAGE_MIME_TYPES.get(path.suffix.lower()),
+    )
+
+
+def _json_objects(items: Any, key: str) -> List[Dict[str, Any]]:
+    """A model-generated JSON list as objects; a bare value becomes {key: value}."""
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        items = [items]
+    return [item if isinstance(item, dict) else {key: item} for item in items]
+
+
+# History entry keys get_generation_details also copies to the top level.
+HISTORY_LEGACY_KEYS = (
+    "id",
+    "timestamp",
+    "tool",
+    "params",
+    "output_paths",
+    "model",
+    "error",
+)
+
+
 def format_image_result(
     result: GenerationResult,
     output_paths: list[Path],
 ) -> Dict[str, Any] | ToolResult:
-    """Format image generation/edit result for MCP response."""
+    """Format an image generation or edit result for the MCP response.
+
+    A path the client reported as written but that is not on disk is never
+    dropped silently: it becomes a warning, and when no listed file exists
+    at all the call is a failure.
+    """
     if not result.success:
         return _fail(result.error or "Operation failed")
     return _image_payload(result, output_paths)
@@ -251,30 +328,43 @@ def format_image_result(
 def _image_payload(
     result: GenerationResult,
     output_paths: list[Path],
-) -> Dict[str, Any]:
-    """Success payload for an image result: saved paths, details, warnings."""
-    images = []
-    for p in output_paths:
-        if p.exists():
-            images.append(
-                {
-                    "path": str(p.absolute()),
-                    "size_bytes": p.stat().st_size,
-                }
-            )
+    details: bool = True,
+    **extra: Any,
+) -> Dict[str, Any] | ToolResult:
+    """Success payload for an image result: saved files, details, warnings.
 
-    response: Dict[str, Any] = {
+    ``details`` copies the client's data under ``details`` (and its
+    ``grounding_sources`` to the top level). ``extra`` sets further
+    ImageToolResult fields; its ``warnings`` follow the client's own.
+    """
+    images: List[SavedImage] = []
+    missing: List[str] = []
+    for p in output_paths:
+        saved = _saved_image(p)
+        if saved is None:
+            missing.append(_missing_output(p))
+        else:
+            images.append(saved)
+    if output_paths and not images:
+        return _fail("; ".join(missing))
+
+    data = result.data or {}
+    always_warn = "warnings" in data or "warnings" in extra
+    warnings = list(data.get("warnings") or []) + list(extra.pop("warnings", []))
+    warnings += missing
+    fields: Dict[str, Any] = {
         "success": True,
         "message": result.output,
         "images": images,
     }
-    if result.data:
-        response["details"] = result.data
-        if "warnings" in result.data:
-            response["warnings"] = result.data["warnings"]
+    if result.data and details:
+        fields["details"] = result.data
         if "grounding_sources" in result.data:
-            response["grounding_sources"] = result.data["grounding_sources"]
-    return response
+            fields["grounding_sources"] = result.data["grounding_sources"]
+    if warnings or always_warn:
+        fields["warnings"] = warnings
+    fields.update(extra)
+    return ok(ImageToolResult(**fields))
 
 
 # ------------------------------------------------------------------
@@ -373,7 +463,8 @@ async def _heartbeat(message: str) -> AsyncIterator[None]:
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "generation"},
+    tags=tool_tags("generate_image"),
+    output_schema=result_schema("generate_image"),
 )
 async def generate_image(
     prompt: str,
@@ -549,16 +640,19 @@ async def generate_image(
         # Process results
         errors: list[str] = []
         results: list[GenerationResult] = []
-        for i, result in enumerate(raw_results):
+        for path, result in zip(paths, raw_results):
             if isinstance(result, BaseException):
-                errors.append(str(result))
-                results.append(
-                    GenerationResult(success=False, output="", error=str(result))
-                )
+                error = str(result)
+            elif not result.success:
+                error = result.error or "Unknown error"
+            elif not path.is_file():
+                # Reported as saved but not on disk: count it as failed.
+                error = _missing_output(path)
             else:
                 results.append(result)
-                if not result.success:
-                    errors.append(result.error or "Unknown error")
+                continue
+            errors.append(error)
+            results.append(GenerationResult(success=False, output="", error=error))
 
         # Aggregate: report success based on ALL results
         succeeded = [r for r in results if r.success]
@@ -567,13 +661,14 @@ async def generate_image(
         if not succeeded:
             return _fail("All image generations failed", errors=errors)
 
-        response = _image_payload(succeeded[0], successful_paths)
+        partial: Dict[str, Any] = {}
         if errors and n > 1:
-            response["partial_failure"] = True
-            response["errors"] = errors
-            response["message"] = (
-                f"{len(succeeded)}/{n} images generated" " successfully"
-            )
+            partial = {
+                "partial_failure": True,
+                "errors": errors,
+                "message": f"{len(succeeded)}/{n} images generated successfully",
+            }
+        response = _image_payload(succeeded[0], successful_paths, **partial)
 
         # Log to history
         history = history_module.get_history()
@@ -600,7 +695,8 @@ async def generate_image(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "generation"},
+    tags=tool_tags("edit_image"),
+    output_schema=result_schema("edit_image"),
 )
 async def edit_image(
     prompt: str,
@@ -684,7 +780,7 @@ async def edit_image(
         await _progress(1, 1, "Finished")
 
         response = format_image_result(result, [output_path])
-        if result.success:
+        if not isinstance(response, ToolResult):
             logger.info(f"Image edited: {output_path}")
 
             # Log to history
@@ -713,7 +809,8 @@ async def edit_image(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "generation"},
+    tags=tool_tags("remove_background"),
+    output_schema=result_schema("remove_background"),
 )
 async def remove_background(
     image_path: str,
@@ -721,9 +818,10 @@ async def remove_background(
     overwrite: bool = False,
     output_format: OutputFormatParam = "png",
 ) -> Dict[str, Any] | ToolResult:
-    """Remove the background from an image.
+    """Remove an image's background, leaving the subject on flat white (no alpha).
 
-    Uses AI to isolate the main subject and remove the background.
+    Re-renders the image with a Gemini image model that keeps the main
+    subject and paints a plain white background; every output is opaque.
     Best results with clear subjects against distinct backgrounds.
 
     Args:
@@ -731,8 +829,8 @@ async def remove_background(
         output_filename: Custom filename for result (optional)
         overwrite: Replace an existing output_filename (default false: the
             call fails before any work when the file exists)
-        output_format: "png" (default, supports transparency),
-            "jpeg", or "webp"
+        output_format: "png" (default), "jpeg", or "webp"; all outputs
+            are opaque
 
     Returns:
         Dictionary with result and output image path
@@ -768,7 +866,7 @@ async def remove_background(
 
         response = format_image_result(result, [output_path])
 
-        if result.success:
+        if not isinstance(response, ToolResult):
             # Log to history
             history = history_module.get_history()
             history.log(
@@ -792,7 +890,8 @@ async def remove_background(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_OVERWRITE,
-    tags={"generation"},
+    tags=tool_tags("transform_image"),
+    output_schema=result_schema("transform_image"),
 )
 async def transform_image(
     image_path: str,
@@ -919,22 +1018,28 @@ async def transform_image(
 
         ImagenAPIClient._save_image(img, output_path, inputs.output_format)
 
+        saved = _saved_image(output_path)
+        if saved is None:
+            return _fail(_missing_output(output_path))
+
         # Log to history
         history = history_module.get_history()
         history.log(
             tool="transform_image",
             params={"image_path": image_path, "operation": operation},
             success=True,
-            output_paths=[str(output_path.absolute())],
+            output_paths=[saved.path],
         )
-
-        return {
-            "success": True,
-            "message": f"Image {op} applied successfully",
-            "output_path": str(output_path.absolute()),
-            "operation": op,
-            "size_bytes": output_path.stat().st_size,
-        }
+        return ok(
+            ImageToolResult(
+                success=True,
+                message=f"Image {op} applied successfully",
+                images=[saved],
+                output_path=saved.path,
+                operation=op,
+                size_bytes=saved.size_bytes,
+            )
+        )
 
     except OutputPathError as e:
         return _fail(str(e))
@@ -953,7 +1058,8 @@ async def transform_image(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "generation"},
+    tags=tool_tags("upscale_image"),
+    output_schema=result_schema("upscale_image"),
 )
 async def upscale_image(
     image_path: str,
@@ -1015,18 +1121,19 @@ async def upscale_image(
 
         if result.success:
             data = result.data or {}
-            return {
-                "success": True,
-                "message": result.output,
-                "output_path": str(output_path.absolute()),
-                "upscale_factor": inputs.upscale_factor,
-                "model": data.get("model"),
-                "method": data.get("method"),
-                "image_size": data.get("image_size"),
-                "source_size": data.get("source_size"),
-                "output_size": data.get("output_size"),
-                "warnings": data.get("warnings", []),
-            }
+            return _image_payload(
+                result,
+                [output_path],
+                details=False,
+                output_path=str(output_path.absolute()),
+                upscale_factor=inputs.upscale_factor,
+                model=data.get("model"),
+                method=data.get("method"),
+                image_size=data.get("image_size"),
+                source_size=data.get("source_size"),
+                output_size=data.get("output_size"),
+                warnings=[],
+            )
         else:
             return _fail(result.error or "Upscaling failed")
 
@@ -1042,7 +1149,8 @@ async def upscale_image(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "generation"},
+    tags=tool_tags("advanced_edit"),
+    output_schema=result_schema("advanced_edit"),
 )
 async def advanced_edit(
     image_path: str,
@@ -1118,17 +1226,18 @@ async def advanced_edit(
 
         if result.success:
             data = result.data or {}
-            return {
-                "success": True,
-                "message": result.output,
-                "output_path": str(output_path.absolute()),
-                "edit_mode": inputs.edit_mode,
-                "model": data.get("model"),
-                "method": data.get("method"),
-                "image_size": data.get("image_size"),
-                "mask_used": data.get("mask_used", False),
-                "warnings": data.get("warnings", []),
-            }
+            return _image_payload(
+                result,
+                [output_path],
+                details=False,
+                output_path=str(output_path.absolute()),
+                edit_mode=inputs.edit_mode,
+                model=data.get("model"),
+                method=data.get("method"),
+                image_size=data.get("image_size"),
+                mask_used=data.get("mask_used", False),
+                warnings=[],
+            )
         else:
             return _fail(result.error or "Edit failed")
 
@@ -1139,6 +1248,41 @@ async def advanced_edit(
     except Exception as e:
         logger.error(f"Advanced edit error: {e}", exc_info=True)
         return _fail(str(e))
+
+
+def _video_payload(message: str, data: Dict[str, Any]) -> Dict[str, Any] | ToolResult:
+    """Success payload for generate_video and edit_video.
+
+    A ``video_path`` the client reported but that is not on disk fails the
+    call, unless the video also went to ``video_uri``; then it is a warning.
+    """
+    warnings = list(data.get("warnings") or [])
+    video_path = data.get("video_path")
+    if video_path and not Path(video_path).is_file():
+        if not data.get("video_uri"):
+            return _fail(_missing_output(Path(video_path)))
+        warnings.append(_missing_output(Path(video_path)))
+        video_path = None
+    fields: Dict[str, Any] = {"success": True, "message": message}
+    for key in (
+        "model",
+        "task",
+        "source_video",
+        "aspect_ratio",
+        "resolution",
+        "duration_seconds",
+        "size_bytes",
+        "video_uri",
+    ):
+        if key in data:
+            fields[key] = data[key]
+    if video_path:
+        fields["video_path"] = video_path
+    else:
+        fields.pop("size_bytes", None)
+    if warnings:
+        fields["warnings"] = warnings
+    return ok(VideoToolResult(**fields))
 
 
 def generate_video_output_path(
@@ -1158,7 +1302,8 @@ def generate_video_output_path(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "video"},
+    tags=tool_tags("generate_video"),
+    output_schema=result_schema("generate_video"),
 )
 async def generate_video(
     prompt: str,
@@ -1244,8 +1389,11 @@ async def generate_video(
 
         if result.success and result.data:
             data = result.data
+            response = _video_payload(result.output, data)
+            if isinstance(response, ToolResult):
+                return response
             saved = data.get("video_path")
-            out_paths = [saved] if saved else []
+            out_paths = [saved] if saved and Path(saved).is_file() else []
             history_module.get_history().log(
                 tool="generate_video",
                 params={
@@ -1258,11 +1406,6 @@ async def generate_video(
                 output_paths=out_paths,
                 model=data.get("model"),
             )
-            response: Dict[str, Any] = {
-                "success": True,
-                "message": result.output,
-                **data,
-            }
             return response
         else:
             return _fail(result.error or "Video generation failed")
@@ -1279,7 +1422,8 @@ async def generate_video(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_OVERWRITE,
-    tags={"billed", "video"},
+    tags=tool_tags("edit_video"),
+    output_schema=result_schema("edit_video"),
 )
 async def edit_video(
     video_path: str,
@@ -1357,8 +1501,11 @@ async def edit_video(
 
         if result.success and result.data:
             data = result.data
+            response = _video_payload(result.output, data)
+            if isinstance(response, ToolResult):
+                return response
             saved = data.get("video_path")
-            out_paths = [saved] if saved else []
+            out_paths = [saved] if saved and Path(saved).is_file() else []
             history_module.get_history().log(
                 tool="edit_video",
                 params={"video_path": video_path, "task": inputs.task},
@@ -1366,11 +1513,7 @@ async def edit_video(
                 output_paths=out_paths,
                 model=data.get("model"),
             )
-            return {
-                "success": True,
-                "message": result.output,
-                **data,
-            }
+            return response
         else:
             return _fail(result.error or "Video edit failed")
 
@@ -1391,7 +1534,8 @@ async def edit_video(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
-    tags={"billed", "analysis"},
+    tags=tool_tags("analyze_image"),
+    output_schema=result_schema("analyze_image"),
 )
 async def analyze_image(
     image_path: str,
@@ -1448,14 +1592,15 @@ async def analyze_image(
         )
 
         if result.success and result.data:
-            response: Dict[str, Any] = {
-                "success": True,
-                "analysis": result.data.get("analysis", result.output),
-                "image_path": inputs.image_path,
-            }
+            analyzed = AnalyzeImageResult(
+                success=True,
+                message="Image analyzed",
+                analysis=result.data.get("analysis", result.output),
+                image_path=inputs.image_path,
+            )
             if result.data.get("warnings"):
-                response["warnings"] = result.data["warnings"]
-            return response
+                analyzed.warnings = result.data["warnings"]
+            return ok(analyzed)
         else:
             return _fail(result.error or "Analysis failed")
 
@@ -1469,7 +1614,8 @@ async def analyze_image(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
-    tags={"billed", "analysis"},
+    tags=tool_tags("extract_text"),
+    output_schema=result_schema("extract_text"),
 )
 async def extract_text(
     image_path: str,
@@ -1519,15 +1665,20 @@ async def extract_text(
         )
 
         if result.success and result.data:
-            response: Dict[str, Any] = {
-                "success": True,
-                "text": result.data.get("extracted_text", ""),
-                "blocks": result.data.get("blocks", []),
-                "image_path": inputs.image_path,
-            }
+            blocks = [
+                TextBlock.model_validate(b)
+                for b in _json_objects(result.data.get("blocks"), "text")
+            ]
+            extracted = ExtractTextResult(
+                success=True,
+                message=f"Extracted {len(blocks)} text block(s)",
+                text=str(result.data.get("extracted_text") or ""),
+                blocks=blocks,
+                image_path=inputs.image_path,
+            )
             if result.data.get("warnings"):
-                response["warnings"] = result.data["warnings"]
-            return response
+                extracted.warnings = result.data["warnings"]
+            return ok(extracted)
         else:
             return _fail(result.error or "Text extraction failed")
 
@@ -1541,7 +1692,8 @@ async def extract_text(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
-    tags={"billed", "analysis"},
+    tags=tool_tags("detect_objects"),
+    output_schema=result_schema("detect_objects"),
 )
 async def detect_objects(
     image_path: str,
@@ -1602,15 +1754,20 @@ async def detect_objects(
         )
 
         if result.success and result.data:
-            response: Dict[str, Any] = {
-                "success": True,
-                "detections": result.data.get("detections", []),
-                "count": result.data.get("count", 0),
-                "image_path": inputs.image_path,
-            }
+            detections = [
+                Detection.model_validate(d)
+                for d in _json_objects(result.data.get("detections"), "label")
+            ]
+            detected = DetectObjectsResult(
+                success=True,
+                message=f"Detected {len(detections)} object(s)",
+                detections=detections,
+                count=len(detections),
+                image_path=inputs.image_path,
+            )
             if result.data.get("warnings"):
-                response["warnings"] = result.data["warnings"]
-            return response
+                detected.warnings = result.data["warnings"]
+            return ok(detected)
         else:
             return _fail(result.error or "Detection failed")
 
@@ -1624,7 +1781,8 @@ async def detect_objects(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
-    tags={"billed", "analysis"},
+    tags=tool_tags("compare_images"),
+    output_schema=result_schema("compare_images"),
 )
 async def compare_images(
     image_paths: CompareImagePathsParam,
@@ -1686,22 +1844,17 @@ async def compare_images(
             **call_kwargs,
         )
 
-        if result.success and result.data:
-            data = result.data
-            response: Dict[str, Any] = {
-                "success": True,
-                "comparison": data.get("analysis", result.output),
-                "image_count": len(inputs.image_paths),
-            }
+        if result.success:
+            data = result.data or {}
+            compared = CompareImagesResult(
+                success=True,
+                message=f"Compared {len(inputs.image_paths)} images",
+                comparison=data.get("analysis", result.output),
+                image_count=len(inputs.image_paths),
+            )
             if data.get("warnings"):
-                response["warnings"] = data["warnings"]
-            return response
-        elif result.success:
-            return {
-                "success": True,
-                "comparison": result.output,
-                "image_count": len(inputs.image_paths),
-            }
+                compared.warnings = data["warnings"]
+            return ok(compared)
         else:
             return _fail(result.error or "Comparison failed")
 
@@ -1715,7 +1868,8 @@ async def compare_images(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
-    tags={"billed", "analysis"},
+    tags=tool_tags("evaluate_image"),
+    output_schema=result_schema("evaluate_image"),
 )
 async def evaluate_image(
     image_paths: EvaluateImagePathsParam,
@@ -1766,13 +1920,17 @@ async def evaluate_image(
         )
 
         if result.success and result.data:
-            return {
-                "success": True,
-                "model": result.data.get("model", "gemini-decision-1"),
-                "answers": result.data.get("answers", {}),
-                "question_count": result.data.get("question_count", 0),
-                "image_count": result.data.get("image_count", len(inputs.image_paths)),
-            }
+            return ok(
+                EvaluateImageResult(
+                    success=True,
+                    message=result.output
+                    or f"Evaluated {len(inputs.questions)} decision question(s)",
+                    model=result.data.get("model", "gemini-decision-1"),
+                    answers=result.data.get("answers", {}),
+                    question_count=result.data.get("question_count", 0),
+                    image_count=result.data.get("image_count", len(inputs.image_paths)),
+                )
+            )
         else:
             return _fail(result.error or "Image evaluation failed")
 
@@ -1791,7 +1949,8 @@ async def evaluate_image(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=REMOTE_READ,
-    tags={"billed", "utility"},
+    tags=tool_tags("optimize_prompt"),
+    output_schema=result_schema("optimize_prompt"),
 )
 async def optimize_prompt(
     prompt: str,
@@ -1847,15 +2006,16 @@ async def optimize_prompt(
         result = await client.optimize_prompt(**call_kwargs)
 
         if result.success and result.data:
-            response: Dict[str, Any] = {
-                "success": True,
-                "original_prompt": result.data.get("original_prompt", prompt),
-                "enhanced_prompt": result.data.get("enhanced_prompt", result.output),
-                "style": inputs.style,
-            }
+            optimized = OptimizePromptResult(
+                success=True,
+                message="Prompt optimized",
+                original_prompt=result.data.get("original_prompt", prompt),
+                enhanced_prompt=result.data.get("enhanced_prompt", result.output),
+                style=inputs.style,
+            )
             if result.data.get("warnings"):
-                response["warnings"] = result.data["warnings"]
-            return response
+                optimized.warnings = result.data["warnings"]
+            return ok(optimized)
         else:
             return _fail(result.error or "Prompt optimization failed")
 
@@ -1869,7 +2029,8 @@ async def optimize_prompt(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"utility"},
+    tags=tool_tags("list_templates"),
+    output_schema=result_schema("list_templates"),
 )
 async def list_templates(
     category: Optional[str] = None,
@@ -1894,13 +2055,16 @@ async def list_templates(
         templates = library.list_templates(category=inputs.category)
         categories = library.list_categories()
 
-        return {
-            "success": True,
-            "templates": templates,
-            "count": len(templates),
-            "categories": categories,
-            "filter": inputs.category,
-        }
+        return ok(
+            TemplateListResult(
+                success=True,
+                message=f"{len(templates)} template(s)",
+                templates=templates,
+                count=len(templates),
+                categories=categories,
+                filter=inputs.category,
+            )
+        )
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
@@ -1911,7 +2075,8 @@ async def list_templates(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"utility"},
+    tags=tool_tags("apply_template"),
+    output_schema=result_schema("apply_template"),
 )
 async def apply_template(
     template_name: str,
@@ -1950,10 +2115,17 @@ async def apply_template(
         )
 
         if result:
-            return {
-                "success": True,
-                **result,
-            }
+            return ok(
+                ApplyTemplateResult(
+                    success=True,
+                    message=f"Template '{result['name']}' applied",
+                    name=result["name"],
+                    category=result.get("category"),
+                    rendered_prompt=result.get("rendered_prompt"),
+                    recommended_model=result.get("recommended_model"),
+                    recommended_aspect_ratio=result.get("recommended_aspect_ratio"),
+                )
+            )
         else:
             available = [t["name"] for t in library.list_templates()]
             return _fail(
@@ -1970,14 +2142,15 @@ async def apply_template(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"utility"},
+    tags=tool_tags("estimate_cost"),
+    output_schema=result_schema("estimate_cost"),
 )
 async def estimate_cost(
     operation: CostOperationParam,
     model: CostModelParam = None,
     number_of_images: CostImageCountParam = 1,
 ) -> Dict[str, Any] | ToolResult:
-    """Estimate the cost of an image operation.
+    """Estimate the cost of an image, analysis, evaluation or video operation.
 
     Shows pricing per model per operation to help with budgeting.
 
@@ -1986,7 +2159,8 @@ async def estimate_cost(
         model: Model to estimate for (default: all models that
             support the operation). Image models price generate/edit
             per image at 1K; text models price analyze per call.
-        number_of_images: Number of images or calls, 1-100 (default: 1)
+        number_of_images: Number of images, calls or clips, 1-100
+            (default: 1); video is priced per default 5 s 720p clip
 
     Returns:
         Dictionary with cost estimates
@@ -2017,37 +2191,56 @@ async def estimate_cost(
                     f"operation '{inputs.operation}'"
                 )
             unit_cost = costs[inputs.operation]
-            total = unit_cost * inputs.number_of_images
-            return {
-                "success": True,
-                "model": inputs.model,
-                "operation": inputs.operation,
-                "unit_cost_usd": unit_cost,
-                "number_of_images": inputs.number_of_images,
-                "total_cost_usd": round(total, 4),
-            }
+            total = round(unit_cost * inputs.number_of_images, 4)
+            return ok(
+                CostEstimateResult(
+                    success=True,
+                    message=(
+                        f"{inputs.operation} x{inputs.number_of_images} on "
+                        f"{inputs.model}: ${total} (approximate)"
+                    ),
+                    model=inputs.model,
+                    operation=inputs.operation,
+                    unit_cost_usd=unit_cost,
+                    number_of_images=inputs.number_of_images,
+                    total_cost_usd=total,
+                    estimates=[
+                        CostEstimate(
+                            model=inputs.model,
+                            unit_cost_usd=unit_cost,
+                            total_cost_usd=total,
+                        )
+                    ],
+                )
+            )
         else:
             # All models comparison
-            estimates = []
+            estimates: List[CostEstimate] = []
             for model_name, costs in COST_TABLE.items():
                 if inputs.operation not in costs:
                     continue
                 unit_cost = costs[inputs.operation]
                 total = unit_cost * inputs.number_of_images
                 estimates.append(
-                    {
-                        "model": model_name,
-                        "unit_cost_usd": unit_cost,
-                        "total_cost_usd": round(total, 4),
-                    }
+                    CostEstimate(
+                        model=model_name,
+                        unit_cost_usd=unit_cost,
+                        total_cost_usd=round(total, 4),
+                    )
                 )
-            return {
-                "success": True,
-                "operation": inputs.operation,
-                "number_of_images": inputs.number_of_images,
-                "estimates": estimates,
-                "note": "Prices are approximate and may change.",
-            }
+            return ok(
+                CostEstimateResult(
+                    success=True,
+                    message=(
+                        f"{inputs.operation} x{inputs.number_of_images}: "
+                        f"{len(estimates)} model(s) priced"
+                    ),
+                    operation=inputs.operation,
+                    number_of_images=inputs.number_of_images,
+                    estimates=estimates,
+                    note="Prices are approximate and may change.",
+                )
+            )
 
     except ValidationError as e:
         return _invalid(e)
@@ -2063,7 +2256,8 @@ async def estimate_cost(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"history"},
+    tags=tool_tags("list_history"),
+    output_schema=result_schema("list_history"),
 )
 async def list_history(
     limit: HistoryLimitParam = 20,
@@ -2086,24 +2280,27 @@ async def list_history(
             limit=limit, offset=offset, tool_filter=tool_filter
         )
         total = history.count(tool_filter=tool_filter)
+        return ok(
+            HistoryPageResult(
+                success=True,
+                message=f"{len(entries)} of {total} history entries",
+                entries=[HistoryEntry.model_validate(e) for e in entries],
+                count=len(entries),
+                total=total,
+                offset=offset,
+                limit=limit,
+            )
+        )
     except Exception as e:
         logger.error(f"History listing failed: {e}", exc_info=True)
         return _fail(f"Error reading history: {e}")
-
-    return {
-        "success": True,
-        "entries": entries,
-        "count": len(entries),
-        "total": total,
-        "offset": offset,
-        "limit": limit,
-    }
 
 
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"history"},
+    tags=tool_tags("get_generation_details"),
+    output_schema=result_schema("get_generation_details"),
 )
 async def get_generation_details(
     generation_id: str,
@@ -2118,20 +2315,29 @@ async def get_generation_details(
     """
     try:
         entry = history_module.get_history().get_entry(generation_id)
+        if not entry:
+            return _fail(f"Generation '{generation_id}' not found")
+        # The entry's own "success" stays under "entry"; the other keys are
+        # also copied to the top level for one minor release.
+        legacy = {key: entry[key] for key in HISTORY_LEGACY_KEYS if key in entry}
+        return ok(
+            HistoryEntryResult(
+                success=True,
+                message=f"Generation '{generation_id}' found",
+                entry=HistoryEntry.model_validate(entry),
+                **legacy,
+            )
+        )
     except Exception as e:
         logger.error(f"History lookup failed: {e}", exc_info=True)
         return _fail(f"Error reading history: {e}")
-
-    if entry:
-        return {"success": True, **entry}
-    else:
-        return _fail(f"Generation '{generation_id}' not found")
 
 
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=BILLED_WRITE,
-    tags={"billed", "generation"},
+    tags=tool_tags("batch_generate"),
+    output_schema=result_schema("batch_generate"),
 )
 async def batch_generate(
     prompts: BatchPromptsParam,
@@ -2182,7 +2388,7 @@ async def batch_generate(
         logger.error(f"Batch setup failed: {e}", exc_info=True)
         return _fail(f"Error generating batch: {e}")
 
-    async def _gen_one(i: int, prompt: str) -> Dict[str, Any]:
+    async def _gen_one(i: int, prompt: str) -> BatchItem:
         path = generate_output_path(
             prefix=f"batch_{i + 1}",
             output_format=inputs.output_format,
@@ -2197,7 +2403,7 @@ async def batch_generate(
                 output_format=inputs.output_format,
             )
         )
-        if result.success:
+        if result.success and path.is_file():
             history_module.get_history().log(
                 tool="batch_generate",
                 params={
@@ -2210,13 +2416,22 @@ async def batch_generate(
                 output_paths=[str(path.absolute())],
                 model=resolved_model,
             )
-        return {
-            "index": i,
-            "prompt": prompt[:100],
-            "success": result.success,
-            "output_path": str(path.absolute()) if result.success else None,
-            "error": result.error if not result.success else None,
-        }
+        if result.success and path.is_file():
+            return BatchItem(
+                index=i,
+                prompt=prompt[:100],
+                success=True,
+                output_path=str(path.absolute()),
+                error=None,
+            )
+        error = result.error if not result.success else _missing_output(path)
+        return BatchItem(
+            index=i,
+            prompt=prompt[:100],
+            success=False,
+            output_path=None,
+            error=error or "Unknown error",
+        )
 
     progress = _ImageProgress(len(prompts))
     results = await asyncio.gather(
@@ -2225,36 +2440,41 @@ async def batch_generate(
     )
 
     # Handle exceptions
-    processed: List[Dict[str, Any]] = []
+    processed: List[BatchItem] = []
     for i, r in enumerate(results):
         if isinstance(r, BaseException):
             processed.append(
-                {
-                    "index": i,
-                    "prompt": prompts[i][:100],
-                    "success": False,
-                    "error": str(r),
-                }
+                BatchItem(
+                    index=i,
+                    prompt=prompts[i][:100],
+                    success=False,
+                    output_path=None,
+                    error=str(r),
+                )
             )
         else:
             processed.append(r)
 
-    succeeded = sum(1 for r in processed if r.get("success"))
+    succeeded = sum(1 for r in processed if r.success)
     message = f"{succeeded}/{len(prompts)} images generated"
-    summary: Dict[str, Any] = {
-        "results": processed,
-        "total": len(prompts),
-        "succeeded": succeeded,
-        "failed": len(prompts) - succeeded,
-    }
+    batch = BatchResult(
+        success=succeeded > 0,
+        message=message,
+        results=processed,
+        total=len(prompts),
+        succeeded=succeeded,
+        failed=len(prompts) - succeeded,
+    )
 
     # A batch with at least one image is a partial success, not an error.
     if succeeded == 0:
-        first_error = next((r["error"] for r in processed if r.get("error")), None)
+        first_error = next((r.error for r in processed if r.error), None)
         if first_error:
             message = f"{message}: {first_error}"
+        summary = ok(batch)
+        del summary["success"], summary["message"]
         return _fail(message, **summary)
-    return {"success": True, "message": message, **summary}
+    return ok(batch)
 
 
 # ------------------------------------------------------------------
@@ -2265,7 +2485,8 @@ async def batch_generate(
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"utility"},
+    tags=tool_tags("list_available_models"),
+    output_schema=result_schema("list_available_models"),
 )
 async def list_available_models() -> Dict[str, Any] | ToolResult:
     """List all available image generation models with capabilities.
@@ -2287,22 +2508,26 @@ async def list_available_models() -> Dict[str, Any] | ToolResult:
         result = await client.list_models()
 
         if result.success and result.data:
-            return {
-                "success": True,
-                "models": result.data.get("models", []),
-                "analysis_models": result.data.get("analysis_models", []),
-                "decision_models": result.data.get("decision_models", []),
-                "video_models": result.data.get("video_models", []),
-                "recommendation": result.data.get("recommendation", ""),
-                "note": (
-                    "Each model can be selected per-request "
-                    "via the 'model' parameter in "
-                    "generate_image() and edit_image()"
-                ),
-            }
+            return ok(
+                ModelCatalogResult(
+                    success=True,
+                    message=result.output or "Model catalogue",
+                    models=result.data.get("models", []),
+                    analysis_models=result.data.get("analysis_models", []),
+                    decision_models=result.data.get("decision_models", []),
+                    video_models=result.data.get("video_models", []),
+                    recommendation=result.data.get("recommendation", ""),
+                    note=(
+                        "Each model can be selected per-request "
+                        "via the 'model' parameter in "
+                        "generate_image() and edit_image()"
+                    ),
+                )
+            )
         else:
-            return {
+            fallback: Dict[str, Any] = {
                 "success": True,
+                "message": "Built-in image model list",
                 "models": [
                     {
                         "name": "gemini-nano-banana-2.1",
@@ -2327,6 +2552,7 @@ async def list_available_models() -> Dict[str, Any] | ToolResult:
                 ],
                 "note": "Model switching available on every request",
             }
+            return ok(ModelCatalogResult(**fallback))
 
     except Exception as e:
         logger.error(f"Error listing models: {e}", exc_info=True)
@@ -2336,10 +2562,11 @@ async def list_available_models() -> Dict[str, Any] | ToolResult:
 @mcp.tool(
     icons=SERVER_ICONS,
     annotations=LOCAL_READ,
-    tags={"utility"},
+    tags=tool_tags("get_server_info"),
+    output_schema=result_schema("get_server_info"),
 )
 def get_server_info() -> Dict[str, Any] | ToolResult:
-    """Get MCP server configuration, capabilities, and available tools.
+    """Get MCP server configuration, capabilities, and the tools by group.
 
     Returns:
         Dictionary with server info and feature overview
@@ -2350,7 +2577,9 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
         logger.error(f"Configuration load failed: {e}", exc_info=True)
         return _fail(f"Error loading configuration: {e}")
 
-    return {
+    info: Dict[str, Any] = {
+        "success": True,
+        "message": f"{config.server.name} {VERSION} on the {config.backend} backend",
         "server": {
             "name": config.server.name,
             "version": VERSION,
@@ -2371,38 +2600,7 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
             "project_id": config.vertex.project_id,
             "location": config.vertex.location,
         },
-        "tools": {
-            "generation": [
-                "generate_image",
-                "edit_image",
-                "remove_background",
-                "transform_image",
-                "upscale_image",
-                "advanced_edit",
-                "generate_video",
-                "edit_video",
-            ],
-            "analysis": [
-                "analyze_image",
-                "extract_text",
-                "detect_objects",
-                "compare_images",
-                "evaluate_image",
-            ],
-            "utility": [
-                "optimize_prompt",
-                "list_templates",
-                "apply_template",
-                "estimate_cost",
-                "list_available_models",
-                "get_server_info",
-            ],
-            "history": [
-                "list_history",
-                "get_generation_details",
-                "batch_generate",
-            ],
-        },
+        "tools": tools_by_group(),
         "vertex_ai": {
             "enabled": config.vertex.enabled,
             "active": config.backend == "vertex_ai",
@@ -2422,7 +2620,8 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
             "prompt_optimization": "AI-enhanced prompts",
             "ocr": "Text extraction from images",
             "object_detection": "Bounding box detection",
-            "background_removal": "Subject isolation",
+            "background_removal": "Subject on a flat white background "
+            "(no alpha channel)",
             "image_transforms": "Crop, resize, rotate, flip, "
             "blur, sharpen, grayscale, watermark",
             "image_comparison": "Multi-image analysis",
@@ -2435,10 +2634,17 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
             ),
             "cost_estimation": "Per-operation pricing",
             "prompt_templates": "Curated templates with " "model/ratio recommendations",
-            "generation_history": "Append-only JSON log of all operations",
+            "generation_history": "JSON history of "
+            + ", ".join(history_tools())
+            + " runs; browse with list_history",
             "batch_generation": "Parallel generation of up to 10 images",
         },
     }
+    try:
+        return ok(ServerInfoResult(**info))
+    except ValidationError as e:
+        logger.error(f"Server info does not match its schema: {e}", exc_info=True)
+        return _fail(f"Error building server info: {e}")
 
 
 def main() -> None:

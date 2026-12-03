@@ -160,7 +160,7 @@ An `output_filename` that already exists fails before any API call unless the ca
 |------|-------------|
 | `generate_image` | Generate images from text (4 models, quality presets, parallel multi-image, thinking mode) |
 | `edit_image` | Modify existing images with text prompts |
-| `remove_background` | Remove image background |
+| `remove_background` | Remove image background (subject on flat white, no alpha channel) |
 | `transform_image` | Crop, resize, rotate, flip, blur, sharpen, grayscale, watermark |
 | `batch_generate` | Generate up to 10 images in parallel (validated by `BatchGenerateInput` before any call; each image logged to history) |
 | `upscale_image` | Generative upscale to the next 1K/2K/4K tier (re-render with a Gemini image model) |
@@ -183,7 +183,7 @@ Analysis tools and `optimize_prompt` accept a `model` override and optional `thi
 | Tool | Description |
 |------|-------------|
 | `optimize_prompt` | Enhance prompts for better generation (14 styles) |
-| `estimate_cost` | Calculate costs per model/operation |
+| `estimate_cost` | Calculate costs per model for generate, edit, analyze, evaluate or video (video per default 5 s 720p clip) |
 | `list_templates` | Browse 24 curated prompt templates |
 | `apply_template` | Fill template with subject for ready-to-use prompt |
 | `list_available_models` | Model capabilities and selection guidance |
@@ -268,14 +268,16 @@ export PATH="$HOME/.local/bin:$PATH"
 ```
 src/pixelforge_mcp/
 ├── __init__.py          # Package init
+├── catalog.py           # TOOL_CATALOG — each tool's group, billing and history flag
 ├── config.py            # Pydantic config, YAML loading, VERSION, VertexConfig
+├── results.py           # Pydantic result models: each tool's outputSchema and payload
 ├── server.py            # FastMCP server — 22 async tool definitions + helpers
 ├── templates/
 │   ├── __init__.py      # Templates package
 │   └── prompts.yaml     # 24 curated prompt templates
 └── utils/
     ├── api_client.py    # ImagenAPIClient — google-genai SDK (Gemini API or Vertex AI)
-    ├── history.py       # GenerationHistory — JSON append-only log
+    ├── history.py       # GenerationHistory — JSON history file, rewritten on each save
     ├── templates.py     # TemplateLibrary — load, list, apply templates
     ├── transforms.py    # Image transforms — crop, resize, rotate, etc.
     └── validation.py    # Pydantic input models with validation rules
@@ -326,9 +328,11 @@ Every tool change touches 3 files in order:
 
 1. **`validation.py`** — Add or update the Pydantic input model (e.g., `AnalyzeImageInput`). This defines parameters, types, defaults, and validation rules. Keep every allowed-value list and limit as a module constant, and add a parameter type for it in the "Tool parameter types" section at the end of the file (`one_of(LIST)` for closed sets, `model_examples(...)` for `model`, and `limits(minimum=..., maximum=...)` or `limits(minItems=..., maxItems=...)` for bounds the input model or handler already checks, so the tool keeps answering with its own `Invalid input` payload; a real `Field(ge=..., le=...)` only where no input model checks the value, as for the `list_history` page bounds).
 2. **`api_client.py`** — Add or update the corresponding method on `ImagenAPIClient` (e.g., `analyze_image()`). This handles the actual API call.
-3. **`server.py`** — Add or update the `@mcp.tool()` handler. This wires validation → API client → response formatting. Annotate parameters with the types from `validation.py` (`OutputFormatParam`, `ThinkingLevelParam`, `ImageCountParam` and so on) so the advertised `inputSchema` carries the same enums and bounds as the input model. Use `one_of`, not `Literal`, where the validator normalises letter case, and keep `Optional[...]` outside `Annotated[...]` so `null` stays valid. Never give `model` an enum. Every parameter needs a description: one `Args:` docstring entry per parameter (never `x, y:`), or `Field(description=...)`, which wins over the docstring. Every registration passes `icons=SERVER_ICONS`, one annotation preset (`LOCAL_READ`, `REMOTE_READ`, `BILLED_WRITE`, `BILLED_OVERWRITE` or `LOCAL_OVERWRITE`) and its tags: `billed` when the tool calls Google, plus one group tag (`generation`, `video`, `analysis`, `utility` or `history`). Add the tool to `EXPECTED_ANNOTATIONS`, `EXPECTED_GROUPS` and, when billed, `BILLED_TOOLS` in `tests/unit/test_protocol.py`.
+3. **`server.py`** — Add or update the `@mcp.tool()` handler. This wires validation → API client → response formatting. Annotate parameters with the types from `validation.py` (`OutputFormatParam`, `ThinkingLevelParam`, `ImageCountParam` and so on) so the advertised `inputSchema` carries the same enums and bounds as the input model. Use `one_of`, not `Literal`, where the validator normalises letter case, and keep `Optional[...]` outside `Annotated[...]` so `null` stays valid. Never give `model` an enum. Every parameter needs a description: one `Args:` docstring entry per parameter (never `x, y:`), or `Field(description=...)`, which wins over the docstring. Every registration passes `icons=SERVER_ICONS`, one annotation preset (`LOCAL_READ`, `REMOTE_READ`, `BILLED_WRITE`, `BILLED_OVERWRITE` or `LOCAL_OVERWRITE`) and `tags=tool_tags("<name>")`. Register the tool in `TOOL_CATALOG` (`src/pixelforge_mcp/catalog.py`) with its group (`generation`, `video`, `analysis`, `utility` or `history`), whether it is billed (calls Google) and whether it writes history; the tags (`billed` plus the group) and the `get_server_info` tool listing come from that table, and a test fails when a registered tool is missing from it. Add the tool to `EXPECTED_ANNOTATIONS`, `EXPECTED_GROUPS` and, when billed, `BILLED_TOOLS` in `tests/unit/test_protocol.py`.
 
 Then add tests in `tests/unit/` covering the new validation rules and API client behavior.
+
+**Results are typed.** Result models live in `src/pixelforge_mcp/results.py`, a fourth file next to the three above; this is the one departure from the three-file flow. Add or reuse a model (fields beyond `success`, `message` and `warnings` are optional, so the failure payload conforms too), map the tool in `RESULT_MODELS`, register the tool with `output_schema=result_schema("<name>")`, and build every success with `ok(<Model>(...))`, never a hand-written dict. `ok` sends only the keys the handler set. Image tools go through `_image_payload` (or `format_image_result`), which lists saved files in `images[]` and reports a reported-but-missing file instead of dropping it; video tools go through `_video_payload`. Model-generated lists use lenient item models (`extra="allow"`, declared fields typed `Any`) and pass through `_json_objects`. After an intended result model change, rewrite `tests/unit/fixtures/output_schemas.json` with `PIXELFORGE_UPDATE_SCHEMAS=1 pytest tests/unit/test_results.py`, and update `SKILL_FIELDS` there when a skill starts reading a new field. Removing a deprecated key (`output_path`, `transform_image` `size_bytes`, the flattened `get_generation_details` keys) needs a CHANGELOG note and the skill updates in the same release.
 
 **Failures are MCP error results.** Annotate handlers `-> Dict[str, Any] | ToolResult` and return every failure through `_fail(message, **extra)` (or `_invalid(e)` for a pydantic `ValidationError`), never as a plain `{"success": False, ...}` dict. Both set `isError: true` and keep the `{"success": false, "message": ...}` payload in structured content and the text block. `_invalid` writes `Invalid input: <field>: <reason>` without pydantic's documentation URL, and a list item as `<field>[<i>]` (for example `prompts[1]`). Wrong-type and missing arguments never reach the handler: FastMCP rejects them first with a plain-text error result and no payload. Partial successes (`generate_image` with `partial_failure`, `batch_generate` with at least one image) stay ordinary results. The server runs with `mask_error_details=True`, so an exception that escapes a handler reaches the client only as `Error calling tool '<name>'`: catch setup errors such as missing credentials inside the handler and return them with `_fail` so their hint survives. Direct handler calls in tests get a `ToolResult` back on failure; protocol tests call `call_tool(..., raise_on_error=False)` and assert `is_error` and `structured_content`.
 
@@ -409,6 +413,7 @@ Test files mirror source structure:
 - `test_api_client.py` — API client behavior with mocked google-genai SDK
 - `test_config.py` — configuration loading
 - `test_server.py` — server handler tests (format_image_result, generate_output_path, estimate_cost, `main()`)
+- `test_results.py` — typed results: every tool lists its result model as `outputSchema` (compared with `fixtures/output_schemas.json`), a success of every tool and a failure of every billed tool through `fastmcp.Client` plus `jsonschema`, missing output files, and every field the skills read (`SKILL_FIELDS`) present in the schema
 - `test_protocol.py` — protocol checks through `fastmcp.Client` in both `auto` (2026-07-28) and `legacy` (2025-11-25) modes: the negotiated version, serverInfo, all 22 tools with object input schemas, each tool's annotation hints and tags against a fixed table, the advertised enums, bounds, `model` examples and parameter descriptions against the `validation.py` lists, argument validation and `isError` results for failures, progress notifications (per-image steps, start and end steps, the video heartbeat, nothing without a `progressToken`) and cancellation of in-flight batch calls on a client timeout. A stdio smoke test starts `python -m pixelforge_mcp.server` with no credentials in a temporary directory, lists the tools and calls `estimate_cost`; it fails on any non-JSON line on stdout, a server process left running, or a file written outside its log. Never call a billed tool from these tests
 - `test_transforms.py` — image transform operations
 - `test_dependencies.py` — dependency floors in `pyproject.toml` match `ci/constraints-min.txt` and the installed libraries
