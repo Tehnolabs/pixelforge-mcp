@@ -2442,3 +2442,101 @@ async def test_tools_without_files_get_no_links(
     async with Client(mcp) as client:
         result = await client.call_tool("get_server_info", {})
     assert len(result.content) == 1
+
+
+def _closable_api_client() -> Mock:
+    """A cached API client stand-in whose aclose can be checked."""
+    api_client = Mock(spec=ImagenAPIClient)
+    api_client.aclose = AsyncMock()
+    return api_client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_lifespan_closes_cached_api_client(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Session teardown closes the cached API client and forgets it."""
+    api_client = _closable_api_client()
+    monkeypatch.setattr(server_module, "_client", api_client)
+
+    async with Client(mcp, mode=mode):
+        api_client.aclose.assert_not_awaited()
+
+    api_client.aclose.assert_awaited_once()
+    assert server_module._client is None
+
+
+@pytest.mark.asyncio
+async def test_lifespan_without_client_builds_none(
+    isolated_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no API client created, teardown creates none and needs no credentials."""
+    monkeypatch.setattr(server_module, "_client", None)
+    build = Mock(side_effect=AssertionError("get_api_client called"))
+    monkeypatch.setattr(server_module, "get_api_client", build)
+
+    async with Client(mcp) as client:
+        await client.list_tools()
+
+    build.assert_not_called()
+    assert server_module._client is None
+
+
+@pytest.mark.asyncio
+async def test_sequential_sessions_never_reuse_a_closed_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each session ends with no cached client, so the next one builds afresh."""
+    first, second = _closable_api_client(), _closable_api_client()
+    monkeypatch.setattr(server_module, "_client", first)
+
+    async with Client(mcp):
+        pass
+    assert server_module._client is None
+    first.aclose.assert_awaited_once()
+
+    async with Client(mcp):
+        monkeypatch.setattr(server_module, "_client", second)
+    assert server_module._client is None
+    second.aclose.assert_awaited_once()
+    first.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_teardown_closes_client_built_during_session(
+    isolated_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client built by get_api_client in a session is closed when it ends."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setattr(server_module, "_client", None)
+
+    async with Client(mcp):
+        built = server_module.get_api_client()
+        sdk = built._get_genai_client()
+        assert server_module.get_api_client() is built
+
+    assert server_module._client is None
+    assert built._genai_client is None
+    async with Client(mcp):
+        rebuilt = server_module.get_api_client()
+        assert rebuilt is not built
+        assert rebuilt._get_genai_client() is not sdk
+    assert server_module._client is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_get_server_info_works_without_credentials(
+    mode: str, isolated_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Startup, get_server_info and teardown need no credentials."""
+    monkeypatch.setattr(server_module, "_client", None)
+
+    async with Client(mcp, mode=mode) as client:
+        result = await client.call_tool("get_server_info", {})
+
+    assert result.is_error is False
+    assert result.structured_content is not None
+    assert result.structured_content["success"] is True
+    assert server_module._client is None

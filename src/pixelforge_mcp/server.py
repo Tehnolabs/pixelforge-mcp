@@ -13,6 +13,7 @@ import mcp.types as mt
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_context
+from fastmcp.server.lifespan import lifespan
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 from mcp.shared.exceptions import MCPError
@@ -175,6 +176,22 @@ def tool_timeout(name: str) -> Optional[float]:
 # return per-read hints from them or lower this value.
 CACHE_TTL_SEC = 3600
 
+
+@lifespan
+async def app_lifespan(server: FastMCP[Any]) -> AsyncIterator[dict[str, Any]]:
+    """Close the cached API client when the last session ends.
+
+    The client stays lazy: it is built on the first tool call that needs it,
+    never here, so startup and get_server_info need no credentials. FastMCP
+    runs this teardown each time its session count drops to zero, so a later
+    session in the same process builds a fresh client.
+    """
+    try:
+        yield {}
+    finally:
+        await reset_api_client()
+
+
 # Initialize FastMCP server
 mcp = FastMCP(
     "pixelforge-mcp",
@@ -187,6 +204,7 @@ mcp = FastMCP(
     # Every tool reports its own failures through _fail(); anything that
     # still escapes a handler is a bug, and its text stays in the logs.
     mask_error_details=True,
+    lifespan=app_lifespan,
 )
 
 
@@ -439,6 +457,17 @@ def get_api_client() -> ImagenAPIClient:
             video_http_timeout_sec=TIMEOUTS.video_http_timeout_sec,
         )
     return _client
+
+
+async def reset_api_client() -> None:
+    """Close and forget the cached API client; the next call builds a new one.
+
+    Does nothing when no client was created, so it needs no credentials.
+    """
+    global _client
+    client, _client = _client, None
+    if client is not None:
+        await client.aclose()
 
 
 class OutputPathError(Exception):
