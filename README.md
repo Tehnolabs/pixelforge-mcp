@@ -216,6 +216,18 @@ Verify by asking your client for `get_server_info`: `backend.name` should be `ve
 
 `get_server_info` reports the active backend under `backend.name`.
 
+### File access
+
+Generated files go to one output directory, and `get_server_info` reports it as an absolute path under `storage.output_directory`. Three optional variables control file access from the server side:
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `PIXELFORGE_OUTPUT_DIR` | `generated_images` under the server's working directory | Where every tool writes |
+| `PIXELFORGE_ALLOWED_INPUT_DIRS` | Off | Folders input images and videos must come from (`:`-separated, `;` on Windows); the output directory is always readable |
+| `PIXELFORGE_CONFIG` | `config/config.yaml` | YAML configuration file (standalone installs) |
+
+A tool given an `output_filename` that already exists fails before calling Google unless you pass `overwrite=true`. Input images must be real PNG, JPEG or WEBP files up to 70 MB; videos up to 70 MB, since a video is sent base64-encoded inside Google's 100 MB request limit. Details: [File access](docs/configuration.md#file-access).
+
 ## Available Tools
 
 ### Generation
@@ -289,8 +301,8 @@ Every tool declares MCP annotations so hosts can decide when to ask for confirma
 | Read-only, local | `estimate_cost`, `list_templates`, `apply_template`, `list_history`, `get_generation_details`, `list_available_models`, `get_server_info` |
 | Read-only, sends data to Google | `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt` |
 | Writes new files, calls Google | `batch_generate` |
-| Can replace a file named by `output_filename`, calls Google | `generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `generate_video`, `edit_video` |
-| Can replace a file named by `output_filename`, local | `transform_image` |
+| Can replace a file named by `output_filename` when `overwrite=true`, calls Google | `generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `generate_video`, `edit_video` |
+| Can replace a file named by `output_filename` when `overwrite=true`, local | `transform_image` |
 
 Tools that call Google carry the `billed` tag, and every tool has one group tag (`generation`, `video`, `analysis`, `utility` or `history`). Read-only analysis tools may run without a confirmation prompt in some hosts even though they upload the image and are billed: see [Tool annotations](docs/configuration.md#tool-annotations).
 

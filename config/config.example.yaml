@@ -20,8 +20,14 @@ imagen:
 
 # Storage configuration
 storage:
-  # Directory for generated images
+  # Directory for generated images. A relative path is resolved against the
+  # server's working directory at startup. PIXELFORGE_OUTPUT_DIR overrides it.
   output_dir: "./generated_images"
+
+  # Optional allowlist for input images and videos. Empty allows any readable
+  # file. The output directory is always readable when the list is set. PIXELFORGE_ALLOWED_INPUT_DIRS (":"-separated, ";" on Windows)
+  # overrides it.
+  allowed_input_dirs: []
 
   # S3 storage (optional)
   use_s3: false
