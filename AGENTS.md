@@ -153,6 +153,15 @@ JSON-configured clients take the same two keys in `env`. Verify with `get_server
 
 An `output_filename` that already exists fails before any API call unless the call passes `overwrite=true`. Input images must be PNG, JPEG or WEBP by content (a camera JPEG that Pillow reports as MPO counts as JPEG) and at most 70 MB; videos at most 70 MB, which base64-encodes to about 93 MB inside Google's 100 MB request limit. `evaluate_image`, `generate_video` and `edit_video` send their files inline and also refuse a combined encoded size over 100 MB. The plugin passes the first two variables through in every host. Details: [docs/configuration.md](docs/configuration.md#file-access).
 
+## Billed-call limits
+
+| Variable | Notes |
+|----------|-------|
+| `PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS` | Billed tool calls that run at once (default 4; a call waits up to 30 s for a slot). `0` turns the limit off |
+| `PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE` | Billed units per 60 seconds (default 60): one image, one analysis/evaluation/prompt call, or one second of video. `0` turns the limit off |
+
+The 14 billed tools pass through both limits; local tools never do. A refused call makes no request to Google and returns `isError: true` with `{"success": false, "message": ..., "retry_after_seconds": n}`. YAML: `limits.max_concurrent_billed_calls`, `limits.max_billed_units_per_minute`. `get_server_info` reports them under `limits`. Details: [docs/configuration.md](docs/configuration.md#billed-call-limits).
+
 ## Available Tools (22)
 
 ### Generation
@@ -243,6 +252,8 @@ export PATH="$HOME/.local/bin:$PATH"
 
 **"timed out"** — A request to Google or the tool ran past its time limit; the request may still have been billed, so check the output directory before retrying. Per-attempt limits: `PIXELFORGE_HTTP_TIMEOUT_SEC` (default 90) and `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC` (default 300); tool timeouts (600 s, video 720 s) follow them. See [docs/configuration.md](docs/configuration.md#time-limits).
 
+**"Billed-unit limit reached" / "Concurrent billed-call limit reached"** — The server's own limit on billed tools refused the call before any request to Google. Wait `retry_after_seconds`, or raise `PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE` / `PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS` (`0` turns a limit off). See [docs/configuration.md](docs/configuration.md#billed-call-limits).
+
 **"No credentials found"** — Set an API key, or `GOOGLE_CLOUD_PROJECT` with Application Default Credentials.
 
 **"already exists in ... Pass overwrite=true"** — The `output_filename` is taken in the output directory. Pass `overwrite=true` or choose another name.
@@ -271,7 +282,8 @@ export PATH="$HOME/.local/bin:$PATH"
 src/pixelforge_mcp/
 ├── __init__.py          # Package init
 ├── catalog.py           # TOOL_CATALOG — each tool's group, billing and history flag
-├── config.py            # Pydantic config, YAML loading, VERSION, VertexConfig
+├── config.py            # Pydantic config, YAML loading, VERSION, VertexConfig, LimitsConfig
+├── guard.py             # Billed-call limits: unit weights, concurrency slots, per-minute budget
 ├── results.py           # Pydantic result models: each tool's outputSchema and payload
 ├── server.py            # FastMCP server — 22 async tool definitions + helpers
 ├── timeouts.py          # Retry policy, per-attempt HTTP timeouts, derived tool timeouts
@@ -346,6 +358,8 @@ Then add tests in `tests/unit/` covering the new validation rules and API client
 **Blocking work runs in worker threads.** FastMCP runs async tool bodies on the event loop, so a handler or `ImagenAPIClient` method must not encode or decode images, base64 a file, read or write a whole file, or write history there. Wrap that work in `asyncio.to_thread`: save images with `await asyncio.to_thread(ImagenAPIClient._save_image, image, path, fmt, metadata)` (one encode, metadata included; never re-open a saved file to add metadata), load input images with `_load_image_part` or `_image_parts` (original bytes as a `types.Part`, MIME type from the format Pillow detects, plus the size), build Interactions blocks with `_image_content_blocks` and `asyncio.to_thread(_video_content_block, ...)`, write returned videos with `_save_interaction_video`, and log history with `await _log_history(tool="<name>", ...)`. Image and video outputs go through `write_atomically` (a temporary file in the same directory, then `os.replace`), because a tool timeout cancels the awaiting coroutine but not the worker thread. `write_atomically` gives the file the mode a plain write would (the replaced file's mode, otherwise 0o666 less the umask) and uses a fixed-length temporary name, so long output names still fit. `Image.open` alone reads only the header and may stay on the loop. The google-genai SDK still base64-encodes request payloads on the loop while it builds the request; that step is outside the server's control. `GenerationHistory` holds a lock around every read and write.
 
 **Billed tools are time-bounded.** Every registration of a tool marked `billed` in `TOOL_CATALOG` passes `timeout=tool_timeout("<name>")`; local tools pass none. The values come from `src/pixelforge_mcp/timeouts.py`: the per-attempt HTTP timeout (`PIXELFORGE_HTTP_TIMEOUT_SEC`, default 90 s; `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC`, default 300 s) is set on the google-genai client through `HttpOptions.timeout` (milliseconds), and the tool timeout is derived as attempts × HTTP timeout + backoff + 60 s, rounded up to a minute, so in the usual case the SDK's timeout reaches `_classify_error` before FastMCP's fires. The HTTP timeout limits each connect, write and read wait, not the total time of an attempt, so a slow upload or a response that trickles in can outlast it; FastMCP's tool timeout is the hard upper bound. Video requests use a separate client (`_get_video_client`) with `VIDEO_RETRY_ATTEMPTS = 2`, because `interactions.create` has no per-call retry setting. `ToolTimeoutMiddleware` in `server.py` turns a FastMCP tool timeout, which `mask_error_details=True` would hide, into a `_fail` payload; both timeout messages say the request may have been billed. The plugin's host timeouts (`tool_timeout_sec` in `mcp/codex.json`, `timeout` in milliseconds in `mcp/claude.json`) must exceed the largest tool timeout; `test_plugin_manifests.py` checks this.
+
+**Billed tools are rate-limited.** `BilledCallGuard` in `server.py` is an `on_call_tool` middleware; the state and the unit weights live in `src/pixelforge_mcp/guard.py`. It applies to every tool marked `billed` in `TOOL_CATALOG` (`BILLED_TOOLS` is derived from it, so a new billed tool is covered by its catalogue entry) and never to local tools or other requests such as `tools/list`. Two limits come from `config.limits` (YAML `limits:`, or `PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS` and `PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE`; `0` turns a limit off; a non-integer or negative environment value is ignored with a warning) and are read on every call, so a config reload applies at once. Units are charged at admission in a sliding 60-second window: `generate_image` counts `number_of_images`, `batch_generate` its prompts, `generate_video` `duration_seconds` (default 5), `edit_video` `duration_seconds` or a flat 10, every other billed tool 1; `billed_units` clamps malformed arguments instead of raising, and the tool's own validation still rejects them. The concurrency limit counts tool calls, not requests to Google; a call waits up to `SLOT_WAIT_SEC` (30 s) for a slot and gets its units back when it never runs. A refusal is a `_fail` result with `retry_after_seconds` (null when the call alone exceeds the budget; the key is declared on `ToolResultBase`, so every tool's outputSchema allows it), never a raised error. A tool whose units depend on a new argument needs a case in `billed_units`. Tests reset the shared limiter through an autouse fixture in `tests/unit/conftest.py`.
 
 ## Version Bumping
 
@@ -425,6 +439,7 @@ Test files mirror source structure:
 - `test_transforms.py` — image transform operations
 - `test_offload.py` — blocking work off the event loop: one encode per saved image with PNG text or JPEG/WEBP EXIF metadata and JPEG quality 95, input parts with the detected MIME type, video decode and atomic write in a worker thread, concurrent history writes (the protocol test that two `generate_image` calls save at the same time while `list_templates` answers is in `test_protocol.py`)
 - `test_timeouts.py` — retry backoff budget, derived tool timeouts and the timeout environment variables
+- `test_guard.py` — billed-call limits: unit weights (malformed arguments included), the sliding unit window and its `retry_after_seconds`, refunds and concurrency slots; the protocol tests for the guard (both eras, every billed tool refused and no local tool, calls serialised at one slot) are in `test_protocol.py`
 - `test_dependencies.py` — dependency floors in `pyproject.toml` match `ci/constraints-min.txt` and the installed libraries
 
 pytest turns `FastMCPDeprecationWarning` into an error (`filterwarnings` in `pyproject.toml`), and CI runs the unit tests with `FASTMCP_MCP_CAMELCASE_COMPAT=false`. Use the snake_case protocol fields (`input_schema`, `is_error`, `structured_content`).
