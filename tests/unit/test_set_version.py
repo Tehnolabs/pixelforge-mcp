@@ -41,6 +41,9 @@ def test_sets_every_location(repo_copy: Path) -> None:
         encoding="utf-8"
     )
     assert 'VERSION = "9.8.7"' in config_text
+    server = json.loads((repo_copy / "server.json").read_text(encoding="utf-8"))
+    assert server["version"] == "9.8.7"
+    assert server["packages"][0]["version"] == "9.8.7"
     for rel, keys in module.JSON_LOCATIONS:
         node = json.loads((repo_copy / rel).read_text(encoding="utf-8"))
         for key in keys:
@@ -71,3 +74,9 @@ def test_repository_versions_currently_agree() -> None:
             node = node[key]
         versions.add(node)
     assert len(versions) == 1, versions
+
+
+def test_server_json_versions_are_listed() -> None:
+    module = load_module()
+    assert ("server.json", ("version",)) in module.JSON_LOCATIONS
+    assert ("server.json", ("packages", 0, "version")) in module.JSON_LOCATIONS
