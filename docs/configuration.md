@@ -232,6 +232,7 @@ PixelForge reads and writes local files only where the server configuration allo
 | `PIXELFORGE_OUTPUT_DIR` | `generated_images` under the server's working directory | Folder every tool writes to. A relative value is resolved once, at startup, so `get_server_info` always reports an absolute `storage.output_directory`. Overrides `storage.output_dir` in YAML. |
 | `PIXELFORGE_ALLOWED_INPUT_DIRS` | Empty (off) | Folders that input images and videos must be inside, separated by `:` (`;` on Windows). The output directory is always readable when the list is set, so a result can be fed into the next call. Paths are resolved with symlinks followed, so a link that points outside the list is refused. Overrides `storage.allowed_input_dirs` in YAML. |
 | `PIXELFORGE_CONFIG` | `config/config.yaml` under the working directory | Path of the YAML configuration file. |
+| `PIXELFORGE_RESOURCE_LINKS` | Off | `1`, `true`, `yes` or `on` adds a `resource_link` block for each saved file to tool results. See [Resource links](#resource-links). |
 
 The plugin passes `PIXELFORGE_OUTPUT_DIR` and `PIXELFORGE_ALLOWED_INPUT_DIRS` through in every host: Claude Code asks for them in the plugin settings ("Output directory", "Allowed input folders"), Cursor in its configuration form, and Codex forwards them from the shell that launches it. `PIXELFORGE_CONFIG` is for standalone installs. Empty values and unexpanded placeholders are ignored.
 
@@ -393,6 +394,12 @@ Deprecated for one minor release, kept until then: `output_path` on `transform_i
 A file the API client reported as written but that is missing on disk is reported, never dropped: single-output image and video tools fail with `Output file missing after a successful call: <path>`, a multi-image `generate_image` counts the image as failed (`errors`, `partial_failure`), and a `batch_generate` item fails with that message.
 
 Lists parsed from model-generated JSON (OCR `blocks`, `detections`, decision `answers`) and lists read from local files (history entries, templates, the model catalogue) keep lenient item schemas: the fields the skills read are declared and any other key is allowed. A bare string where an object was expected becomes `{"text": ...}` (OCR) or `{"label": ...}` (detections).
+
+### Resource links
+
+With `PIXELFORGE_RESOURCE_LINKS=1` (also `true`, `yes` or `on`; off by default), the tools that save files add one `resource_link` content block per saved file after the JSON text block: `generate_image`, `edit_image`, `remove_background`, `transform_image`, `upscale_image`, `advanced_edit`, `batch_generate` (one per image that was saved), `generate_video` and `edit_video`. Each link carries the file's absolute `file://` URI, its file name as `name`, its `mimeType` (`image/png`, `image/jpeg`, `image/webp`, `video/mp4`) and its `size` in bytes. `structuredContent` and the advertised `outputSchema` are the same with the flag on or off, so the saved paths stay in `images[].path`, `results[].output_path` and `video_path`.
+
+Failed and refused calls, tools that save no files, and a video that went only to a `gs://` `video_uri` get no links. The server lists no MCP resources, so a host that tries to fetch a link with `resources/read` gets "Resource not found"; the links help only hosts that open local files themselves. That is why the flag is off by default: check how your host handles `file://` links before turning it on. The flag is read on every call.
 
 ## Troubleshooting
 
