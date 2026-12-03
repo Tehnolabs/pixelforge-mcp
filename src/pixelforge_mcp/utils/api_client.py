@@ -266,7 +266,6 @@ class GenerationResult:
     success: bool
     output: str
     error: Optional[str] = None
-    images: Optional[List[Image.Image]] = None
     image_paths: Optional[List[str]] = None
     data: Optional[Dict[str, Any]] = None
 
@@ -1130,7 +1129,6 @@ class ImagenAPIClient:
                 return GenerationResult(
                     success=True,
                     output=(f"Image generated successfully at {output_path}"),
-                    images=images,
                     image_paths=[str(output_path)],
                     data=data,
                 )
@@ -1280,7 +1278,6 @@ class ImagenAPIClient:
                 return GenerationResult(
                     success=True,
                     output=f"Image edited successfully at {output_path}",
-                    images=images,
                     image_paths=[str(output_path)],
                     data=edit_data,
                 )
@@ -1804,7 +1801,6 @@ class ImagenAPIClient:
                     f"Image upscaled ({upscale_factor}, {image_size}) to "
                     f"{output_path}"
                 ),
-                images=[result_img],
                 image_paths=[str(output_path)],
                 data={
                     "upscale_factor": upscale_factor,
@@ -1933,7 +1929,6 @@ class ImagenAPIClient:
             return GenerationResult(
                 success=True,
                 output=f"Advanced edit ({edit_mode}) applied to {output_path}",
-                images=[result_img],
                 image_paths=[str(output_path)],
                 data=data,
             )
