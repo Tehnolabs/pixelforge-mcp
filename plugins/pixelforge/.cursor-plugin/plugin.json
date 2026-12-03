@@ -42,6 +42,16 @@
         "type": "string",
         "title": "Service account key file",
         "description": "Absolute path to a service account JSON key with the Vertex AI User role. Leave empty when using an API key."
+      },
+      "PIXELFORGE_OUTPUT_DIR": {
+        "type": "string",
+        "title": "Output directory",
+        "description": "Absolute folder where generated images and videos are saved. Leave empty to use generated_images in the folder the server starts in."
+      },
+      "PIXELFORGE_ALLOWED_INPUT_DIRS": {
+        "type": "string",
+        "title": "Allowed input folders",
+        "description": "Optional. Absolute folders input images and videos must come from, separated by : (; on Windows). The output directory is always readable. Leave empty to allow any readable file."
       }
     }
   }
