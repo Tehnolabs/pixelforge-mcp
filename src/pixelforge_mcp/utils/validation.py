@@ -903,8 +903,11 @@ def validate_hard_mask_pair(base_path: str, mask_path: str) -> None:
         with PILImage.open(base_path) as base_raw:
             base_oriented = ImageOps.exif_transpose(base_raw)
             base_size = base_oriented.size
-            if base_oriented.mode in ("RGBA", "LA", "PA"):
-                alpha = base_oriented.getchannel("A")
+            has_alpha = base_oriented.mode in ("RGBA", "LA", "PA") or (
+                base_oriented.mode == "P" and "transparency" in base_oriented.info
+            )
+            if has_alpha:
+                alpha = base_oriented.convert("RGBA").getchannel("A")
                 min_alpha, _ = alpha.getextrema()
                 if isinstance(min_alpha, (int, float)) and min_alpha < 255:
                     raise ValueError(

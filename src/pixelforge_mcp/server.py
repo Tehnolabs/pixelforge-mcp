@@ -1779,7 +1779,7 @@ async def advanced_edit(
                     validate_hard_mask_pair, inputs.image_path, inputs.mask_path
                 )
             except ValueError as e:
-                return _fail(f"Invalid input: mask_path: {e}")
+                return _fail(f"Invalid input: {e}")
 
         client = get_api_client()
         adv_kwargs: Dict[str, Any] = {
@@ -1971,7 +1971,7 @@ async def generate_svg(
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
-        logger.error(f"SVG generation error: {e}", exc_info=True)
+        logger.error("SVG generation error: %s", e, exc_info=True)
         return _fail(str(e))
 
 
@@ -2074,7 +2074,7 @@ async def decompose_layers(
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
-        logger.error(f"Layer decomposition error: {e}", exc_info=True)
+        logger.error("Layer decomposition error: %s", e, exc_info=True)
         return _fail(str(e))
 
 
@@ -2185,7 +2185,7 @@ async def segment_objects(
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
-        logger.error(f"Object segmentation error: {e}", exc_info=True)
+        logger.error("Object segmentation error: %s", e, exc_info=True)
         return _fail(str(e))
 
 

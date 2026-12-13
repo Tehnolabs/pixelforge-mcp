@@ -20,6 +20,9 @@ import pytest
 from google.genai import types
 from PIL import Image
 
+from pixelforge_mcp import config as config_module
+from pixelforge_mcp import server as server_module
+from pixelforge_mcp.config import Config, StorageConfig
 from pixelforge_mcp.utils import api_client as api_client_module
 from pixelforge_mcp.utils.api_client import (
     BACKEND_GEMINI_API,
@@ -29,6 +32,7 @@ from pixelforge_mcp.utils.api_client import (
     write_atomically,
 )
 from pixelforge_mcp.utils.history import GenerationHistory
+from pixelforge_mcp.utils.validation import validate_hard_mask_pair
 
 
 def _encoded(fmt: str, size: tuple[int, int] = (16, 12), color: str = "red") -> bytes:
@@ -443,9 +447,6 @@ async def test_hard_mask_pixel_check_runs_off_the_event_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """advanced_edit(mask_mode='hard') runs pixel validation in a worker thread."""
-    from pixelforge_mcp import server as server_module
-    from pixelforge_mcp.utils.validation import validate_hard_mask_pair
-
     base = tmp_path / "base.png"
     mask = tmp_path / "mask.png"
     Image.new("RGB", (600, 600), (100, 100, 100)).save(base, "PNG")
@@ -483,10 +484,6 @@ async def test_hard_mask_claims_output_path_before_decoding_pixels(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An existing output_filename fails before validate_hard_mask_pair decodes."""
-    from pixelforge_mcp import config as config_module
-    from pixelforge_mcp import server as server_module
-    from pixelforge_mcp.config import Config, StorageConfig
-
     out_dir = tmp_path / "out"
     out_dir.mkdir()
     (out_dir / "taken.png").write_bytes(b"original")

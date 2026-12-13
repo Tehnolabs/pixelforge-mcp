@@ -2469,7 +2469,7 @@ class ImagenAPIClient:
 
         except Exception as e:
             error_msg = self._classify_error(e, attempts=VIDEO_RETRY_ATTEMPTS)
-            logger.error(f"SVG generation failed: {error_msg}", exc_info=True)
+            logger.error("SVG generation failed: %s", error_msg, exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
 
     async def decompose_layers(
@@ -2593,7 +2593,7 @@ class ImagenAPIClient:
 
         except Exception as e:
             error_msg = self._classify_error(e, attempts=VIDEO_RETRY_ATTEMPTS)
-            logger.error(f"Layer decomposition failed: {error_msg}", exc_info=True)
+            logger.error("Layer decomposition failed: %s", error_msg, exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
 
     async def segment_objects(
@@ -2735,7 +2735,7 @@ class ImagenAPIClient:
             error_msg = self._classify_error(
                 e, attempts=VIDEO_RETRY_ATTEMPTS if long_timeout else RETRY_ATTEMPTS
             )
-            logger.error(f"Object segmentation failed: {error_msg}", exc_info=True)
+            logger.error("Object segmentation failed: %s", error_msg, exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
 
     # ------------------------------------------------------------------

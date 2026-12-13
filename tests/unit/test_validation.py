@@ -2072,11 +2072,18 @@ class TestNanoBanana3Validation:
         with pytest.raises(ValueError, match="editable white pixels"):
             validate_hard_mask_pair(str(base), str(black_mask))
 
-        # Transparent base image rejected by off-loop pixel check
+        # Transparent base image rejected by off-loop pixel check (RGBA and P+tRNS)
         rgba_base = tmp_path / "rgba.png"
         Image.new("RGBA", (600, 600), (100, 100, 100, 0)).save(rgba_base, "PNG")
         with pytest.raises(ValueError, match="opaque base image"):
             validate_hard_mask_pair(str(rgba_base), str(mask))
+
+        palette_base = tmp_path / "palette_trns.png"
+        p_img = Image.new("P", (600, 600), 0)
+        p_img.putpalette([255, 0, 0] * 256)
+        p_img.save(palette_base, "PNG", transparency=0)
+        with pytest.raises(ValueError, match="opaque base image"):
+            validate_hard_mask_pair(str(palette_base), str(mask))
 
         # Mismatched dimensions rejected
         small_mask = tmp_path / "small.png"
