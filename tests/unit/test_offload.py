@@ -20,6 +20,9 @@ import pytest
 from google.genai import types
 from PIL import Image
 
+from pixelforge_mcp import config as config_module
+from pixelforge_mcp import server as server_module
+from pixelforge_mcp.config import Config, StorageConfig
 from pixelforge_mcp.utils import api_client as api_client_module
 from pixelforge_mcp.utils.api_client import (
     BACKEND_GEMINI_API,
@@ -29,6 +32,7 @@ from pixelforge_mcp.utils.api_client import (
     write_atomically,
 )
 from pixelforge_mcp.utils.history import GenerationHistory
+from pixelforge_mcp.utils.validation import validate_hard_mask_pair
 
 
 def _encoded(fmt: str, size: tuple[int, int] = (16, 12), color: str = "red") -> bytes:
@@ -436,3 +440,113 @@ async def test_concurrent_history_writes_keep_every_entry(tmp_path: Path) -> Non
     assert history.count() == 20
     on_disk = json.loads((tmp_path / ".pixelforge_history.json").read_text())
     assert sorted(e["params"]["i"] for e in on_disk) == list(range(20))
+
+
+@pytest.mark.asyncio
+async def test_hard_mask_pixel_check_runs_off_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """advanced_edit(mask_mode='hard') runs pixel validation in a worker thread."""
+    base = tmp_path / "base.png"
+    mask = tmp_path / "mask.png"
+    Image.new("RGB", (600, 600), (100, 100, 100)).save(base, "PNG")
+    Image.new("L", (600, 600), 0).save(mask, "PNG")  # all black -> rejected
+
+    threads: List[int] = []
+
+    def spy(base_path: str, mask_path: str) -> None:
+        threads.append(threading.get_ident())
+        validate_hard_mask_pair(base_path, mask_path)
+
+    monkeypatch.setattr(server_module, "validate_hard_mask_pair", spy)
+    mock_client = Mock()
+    mock_client.advanced_edit = AsyncMock(side_effect=AssertionError("billed"))
+    monkeypatch.setattr(server_module, "get_api_client", lambda: mock_client)
+
+    result = await server_module.advanced_edit(
+        image_path=str(base),
+        prompt="swap mug",
+        edit_mode="inpaint_insertion",
+        mask_path=str(mask),
+        mask_mode="hard",
+    )
+
+    assert threads and threading.get_ident() not in threads
+    assert getattr(result, "is_error", False) is True
+    assert "editable white pixels" in (result.structured_content or {}).get(
+        "message", ""
+    )
+    mock_client.advanced_edit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_hard_mask_claims_output_path_before_decoding_pixels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An existing output_filename fails before validate_hard_mask_pair decodes."""
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / "taken.png").write_bytes(b"original")
+    monkeypatch.setattr(
+        config_module,
+        "_config",
+        Config(storage=StorageConfig(output_dir=out_dir)),
+    )
+
+    base = tmp_path / "base.png"
+    mask = tmp_path / "mask.png"
+    Image.new("RGB", (600, 600), (100, 100, 100)).save(base, "PNG")
+    Image.new("L", (600, 600), 255).save(mask, "PNG")
+
+    decode_spy = Mock(side_effect=AssertionError("decoded before path claim"))
+    monkeypatch.setattr(server_module, "validate_hard_mask_pair", decode_spy)
+
+    result = await server_module.advanced_edit(
+        image_path=str(base),
+        prompt="swap mug",
+        edit_mode="inpaint_insertion",
+        mask_path=str(mask),
+        mask_mode="hard",
+        output_filename="taken.png",
+    )
+
+    assert getattr(result, "is_error", False) is True
+    assert "already exists" in (result.structured_content or {}).get("message", "")
+    decode_spy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_save_multi_images_runs_off_the_event_loop(tmp_path: Path) -> None:
+    """_save_multi_images runs path collision checks and PNG encoding off-loop."""
+    threads: List[int] = []
+    original = ImagenAPIClient._save_multi_images_sync
+
+    def spy(*args: Any, **kwargs: Any) -> List[str]:
+        threads.append(threading.get_ident())
+        return original(*args, **kwargs)
+
+    # Pre-existing extra path forces fallback unique-name collision handling.
+    (tmp_path / "scene_layer_1.png").write_bytes(b"existing")
+    imgs = [
+        Image.new("RGB", (8, 8), "red"),
+        Image.new("RGBA", (8, 8), (0, 255, 0, 128)),
+    ]
+
+    with patch.object(
+        ImagenAPIClient,
+        "_save_multi_images_sync",
+        classmethod(lambda cls, *a, **kw: spy(*a, **kw)),
+    ):
+        saved = await ImagenAPIClient._save_multi_images(
+            imgs,
+            [tmp_path / "scene_layer_0.png"],
+            suffix_prefix="_layer_",
+            model="gemini-nano-banana-3",
+            index_key="layer",
+        )
+
+    assert threads and threading.get_ident() not in threads
+    assert len(saved) == 2
+    assert Path(saved[0]).name == "scene_layer_0.png"
+    assert Path(saved[1]).name != "scene_layer_1.png"
+    assert (tmp_path / "scene_layer_1.png").read_bytes() == b"existing"

@@ -936,7 +936,7 @@ class ImagenAPIClient:
         return len(data)
 
     @classmethod
-    async def _save_multi_images(
+    def _save_multi_images_sync(
         cls,
         images: Sequence[Image.Image],
         output_paths: Sequence[Path],
@@ -944,7 +944,10 @@ class ImagenAPIClient:
         model: str,
         index_key: str,
     ) -> List[str]:
-        """Save extracted images into pre-claimed paths without clobbering extras."""
+        """Save extracted images into pre-claimed paths without clobbering extras.
+
+        Blocking I/O and encoding: call from a worker thread.
+        """
         saved_paths: List[str] = []
         base = output_paths[0]
         stem = base.stem.removesuffix(f"{suffix_prefix}0")
@@ -958,8 +961,7 @@ class ImagenAPIClient:
                         base.parent
                         / f"{stem}{suffix_prefix}{idx}_{secrets.token_hex(3)}.png"
                     )
-            await asyncio.to_thread(
-                cls._save_image,
+            cls._save_image(
                 img,
                 target,
                 "png",
@@ -967,6 +969,25 @@ class ImagenAPIClient:
             )
             saved_paths.append(str(target))
         return saved_paths
+
+    @classmethod
+    async def _save_multi_images(
+        cls,
+        images: Sequence[Image.Image],
+        output_paths: Sequence[Path],
+        suffix_prefix: str,
+        model: str,
+        index_key: str,
+    ) -> List[str]:
+        """Save extracted images in a worker thread without blocking the event loop."""
+        return await asyncio.to_thread(
+            cls._save_multi_images_sync,
+            images,
+            output_paths,
+            suffix_prefix,
+            model,
+            index_key,
+        )
 
     @staticmethod
     def _load_tagged_image_part(
@@ -2448,7 +2469,7 @@ class ImagenAPIClient:
 
         except Exception as e:
             error_msg = self._classify_error(e, attempts=VIDEO_RETRY_ATTEMPTS)
-            logger.error(f"SVG generation failed: {error_msg}", exc_info=True)
+            logger.error("SVG generation failed: %s", error_msg, exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
 
     async def decompose_layers(
@@ -2572,7 +2593,7 @@ class ImagenAPIClient:
 
         except Exception as e:
             error_msg = self._classify_error(e, attempts=VIDEO_RETRY_ATTEMPTS)
-            logger.error(f"Layer decomposition failed: {error_msg}", exc_info=True)
+            logger.error("Layer decomposition failed: %s", error_msg, exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
 
     async def segment_objects(
@@ -2714,7 +2735,7 @@ class ImagenAPIClient:
             error_msg = self._classify_error(
                 e, attempts=VIDEO_RETRY_ATTEMPTS if long_timeout else RETRY_ATTEMPTS
             )
-            logger.error(f"Object segmentation failed: {error_msg}", exc_info=True)
+            logger.error("Object segmentation failed: %s", error_msg, exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
 
     # ------------------------------------------------------------------

@@ -146,6 +146,7 @@ from .utils.validation import (
     VideoReferenceImagesParam,
     VideoResolutionParam,
     WatermarkPositionParam,
+    validate_hard_mask_pair,
 )
 
 # Logging is configured in main(), never at import, so code that imports or
@@ -1670,8 +1671,7 @@ async def upscale_image(
         if inputs.background is not None:
             upscale_kwargs["background"] = inputs.background
         await _progress(0, 1, _rendering_message(inputs.model or DEFAULT_MODEL))
-        async with _heartbeat("Upscaling image"):
-            result = await client.upscale(**upscale_kwargs)
+        result = await client.upscale(**upscale_kwargs)
         await _progress(1, 1, "Finished")
 
         if result.success:
@@ -1772,6 +1772,14 @@ async def advanced_edit(
             output_format=inputs.output_format,
             overwrite=inputs.overwrite,
         )
+
+        if inputs.mask_mode == "hard" and inputs.mask_path:
+            try:
+                await asyncio.to_thread(
+                    validate_hard_mask_pair, inputs.image_path, inputs.mask_path
+                )
+            except ValueError as e:
+                return _fail(f"Invalid input: {e}")
 
         client = get_api_client()
         adv_kwargs: Dict[str, Any] = {
@@ -1963,7 +1971,7 @@ async def generate_svg(
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
-        logger.error(f"SVG generation error: {e}", exc_info=True)
+        logger.error("SVG generation error: %s", e, exc_info=True)
         return _fail(str(e))
 
 
@@ -2066,7 +2074,7 @@ async def decompose_layers(
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
-        logger.error(f"Layer decomposition error: {e}", exc_info=True)
+        logger.error("Layer decomposition error: %s", e, exc_info=True)
         return _fail(str(e))
 
 
@@ -2177,7 +2185,7 @@ async def segment_objects(
     except ValidationError as e:
         return _invalid(e)
     except Exception as e:
-        logger.error(f"Object segmentation error: {e}", exc_info=True)
+        logger.error("Object segmentation error: %s", e, exc_info=True)
         return _fail(str(e))
 
 

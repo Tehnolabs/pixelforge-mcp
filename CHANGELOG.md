@@ -7,34 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Run hard binary mask pixel checks (`validate_hard_mask_pair`) and multi-layer extra-path checks off the event loop in worker threads, wrapping `OSError` / decompression errors as `ValueError`.
+- Keep `upscale_image` progress notifications strictly increasing instead of mixing `(0, 1)`/`(1, 1)` steps with elapsed-second heartbeats.
+- Update `REVIEW.md` with Nano Banana 3 invariants.
+
 ## [0.13.0] - 2026-12-13
 
-This release adds full support for **Gemini Nano Banana 3 (`gemini-nano-banana-3`)** across existing tools and three new native tools, and aligns model deprecations with December 2026 Gemini API updates.
+This release adds Gemini Nano Banana 3 as the default image model, unlocking native transparent PNGs, 8K and custom dimensions, direct upsampling, hard masks, layered SVGs, and multi-layer cutouts.
 
 ### Added
 
-- **Gemini Nano Banana 3 (`gemini-nano-banana-3`)** as the default image model and `quality="balanced"` preset (same $0.0336/1K, $0.0504/2K, $0.113/4K pricing as `gemini-nano-banana-2.1`, plus `8K` at $0.3402).
-- **Native RGBA alpha transparency** (`background="auto"|"opaque"|"transparent"`) on `generate_image`, `edit_image`, and `upscale_image` (`gemini-nano-banana-3`; incompatible with `output_format="jpeg"`).
-- **`8K` resolution and `custom_dimensions`** (`WIDTHxHEIGHT`, ~`512x512` to `2048x2048`, `1:8` to `8:1`, e.g. `"1200x630"`) on `generate_image` (`gemini-nano-banana-3`).
-- **`generate_svg`** tool (`task="SVG_LAYERING"`): generates editable layered SVGs (`image/svg+xml` with live `<text>` and `<g>` layers) plus a composite PNG preview from text (T2SVG) or an existing PNG/JPEG/WebP graphic (I2SVG), with `.svg` history logging and `resource_link` (`image/svg+xml`) support.
-- **`decompose_layers`** tool: splits an image into 3–6 registered full-canvas PNG layers (Layer 0 opaque inpainted background + Layers 1..N transparent RGBA foregrounds) in one call.
-- **`segment_objects`** tool: extracts 1–6 named subjects onto transparent RGBA PNG cutouts (`placement="canvas_aligned"|"centered"`), with optional `markup_image_path` for disambiguating crowded scenes.
-- **Native direct upsampling** (`task="UPSCALE"`, `2K`/`4K`/`8K`, image-only, exact aspect ratio preservation, zero thinking tokens billed) on `upscale_image` with `target_size` and `background` options on `gemini-nano-banana-3` (failing fast if `8K` is requested on a sub-2K source).
-- **Native hard binary PNG mask editing** (`mask_mode="hard"` using `Part.image_metadata` `BASE_IMAGE`/`MASK`) on `advanced_edit` for `gemini-nano-banana-3`, with pre-API Pillow validation of PNG format, EXIF-oriented dimensions, opaque base image, <=2K resolution bounds, and non-empty white pixels.
+- `gemini-nano-banana-3` as the default image model and `quality="balanced"` preset (same 1K–4K rates as `gemini-nano-banana-2.1`, plus `8K` at $0.3402).
+- Native transparent PNGs (`background="auto"|"opaque"|"transparent"`) on `generate_image`, `edit_image`, and `upscale_image` (`gemini-nano-banana-3`; incompatible with JPEG).
+- `image_size="8K"` and exact `custom_dimensions` (such as `"1200x630"`, from `512x512` to `2048x2048`) on `generate_image`.
+- `generate_svg` tool for editable layered SVGs with live text and layers plus a composite PNG preview, from a prompt or an existing image, with `.svg` history and `resource_link` support.
+- `decompose_layers` tool to split an image into 3–6 aligned PNG layers (inpainted background plus transparent foregrounds) in one call.
+- `segment_objects` tool to extract 1–6 named subjects onto transparent PNGs, with optional visual markup for crowded scenes.
+- Native direct upsampling up to `8K` on `upscale_image` (`target_size` and `background` options; keeps the original aspect ratio and composition without a text prompt; `8K` requires at least a `2K` source).
+- Hard binary PNG mask editing (`mask_mode="hard"`) on `advanced_edit`, preserving unmasked pixels up to 2K.
 - Architecture decision record `docs/adr/006-nano-banana-3.md`.
 
 ### Changed
 
-- **`remove_background`** now returns a true 4-channel transparent RGBA PNG by default via `gemini-nano-banana-3` (`transparent=True`). Pass `transparent=False` for a flat opaque white background (required for JPEG output or earlier models).
-- Raised minimum `google-genai` dependency floor to `>=3.9.0,<4.0.0` in `pyproject.toml` and `ci/constraints-min.txt`.
-- Per-call `GenerateContentConfig.http_options` routes Nano Banana 3 beta fields to `v1beta` on the Gemini Developer API (`v1` on Vertex AI `global`) and uses a 300 s / 2-retry budget for heavy tasks (`4K`/`8K`, direct upsampling, layered SVG, layer decomposition, multi-object segmentation).
-- Deprecated `gemini-4-argon` (auto-routes to `gemini-4-carbon` effective December 15, 2026) and moved it to `DEPRECATED_ANALYSIS_ALIASES` with a warning; noted January 1, 2027 list-rate doubling on `gemini-3.6-flash` and `gemini-3.8-flash` in `list_available_models`.
-- Updated `DEPRECATED_MODEL_ALIASES` and `RETIRED_MODELS` replacements to `gemini-nano-banana-3`, and updated server instructions and bundled plugin skills.
+- **`remove_background` now returns a transparent PNG by default** on `gemini-nano-banana-3`. Pass `transparent=false` for a flat white background or JPEG output.
+- Minimum `google-genai` version raised to `>=3.9.0,<4.0.0`.
+- `gemini-4-argon` is deprecated and now routes to `gemini-4-carbon` with a warning; `list_available_models` notes the January 1, 2027 rate increase on `gemini-3.6-flash` and `gemini-3.8-flash`.
+- Updated retired/deprecated image model replacements to `gemini-nano-banana-3`, along with server instructions and bundled skills.
 
 ### Fixed
 
-- Omit `temperature` on `gemini-nano-banana-3` (which returns HTTP 400 `INVALID_ARGUMENT` if sampling parameters are sent), emitting a warning only when a caller passes a non-default value.
-- Skip interim thought parts (`part.thought is True`) and `image/svg+xml` parts in `_extract_images` so thought images never overwrite final outputs and SVG bytes are never passed to Pillow.
+- Omit `temperature` on `gemini-nano-banana-3`, which rejects sampling parameters with HTTP 400 (use `thinking_level` instead).
+- Skip interim thought images and SVG parts when extracting raster outputs so thought frames never overwrite final images and SVGs are never passed to Pillow.
 
 ## [0.12.0] - 2026-12-03
 
