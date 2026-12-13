@@ -142,6 +142,56 @@ class ImageToolResult(LoggedToolResult):
     mask_used: Optional[bool] = Field(
         default=None, description="advanced_edit: a mask guided the edit"
     )
+    mask_mode: Optional[str] = Field(
+        default=None, description="advanced_edit: 'hard' (binary PNG) or 'soft'"
+    )
+    background: Optional[str] = Field(
+        default=None,
+        description="Background transparency mode ('auto', 'opaque', 'transparent')",
+    )
+    layer_count: Optional[int] = Field(
+        default=None,
+        description="decompose_layers: number of saved raster layers (0 = background)",
+    )
+    object_count: Optional[int] = Field(
+        default=None,
+        description="segment_objects: number of saved transparent RGBA cutouts",
+    )
+
+
+class SvgToolResult(LoggedToolResult):
+    """Result of generate_svg (editable layered SVG + composite PNG preview)."""
+
+    svg_path: Optional[str] = Field(
+        default=None,
+        description=(
+            "Absolute path of the saved .svg file (absent on PNG-only fallback)"
+        ),
+    )
+    svg_size_bytes: Optional[int] = Field(
+        default=None, description="Size of the saved .svg file in bytes"
+    )
+    preview_image: Optional[SavedImage] = Field(
+        default=None, description="Flattened composite PNG preview"
+    )
+    images: List[SavedImage] = Field(
+        default_factory=list,
+        description="Saved raster preview image(s)",
+    )
+    svg_fallback_only: Optional[bool] = Field(
+        default=None,
+        description="True when the model returned only the composite PNG preview",
+    )
+    model: Optional[str] = Field(default=None, description="Image model used")
+    image_size: Optional[str] = Field(
+        default=None, description="Output resolution tier or custom WxH dimensions"
+    )
+    aspect_ratio: Optional[str] = Field(
+        default=None, description="Aspect ratio used, if set"
+    )
+    source_image: Optional[str] = Field(
+        default=None, description="Input image path when converting image to SVG"
+    )
 
 
 class BatchItem(_Strict):
@@ -540,6 +590,9 @@ RESULT_MODELS: Dict[str, type[ToolResultBase]] = {
     "transform_image": ImageToolResult,
     "upscale_image": ImageToolResult,
     "advanced_edit": ImageToolResult,
+    "generate_svg": SvgToolResult,
+    "decompose_layers": ImageToolResult,
+    "segment_objects": ImageToolResult,
     "batch_generate": BatchResult,
     "generate_video": VideoToolResult,
     "edit_video": VideoToolResult,

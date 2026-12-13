@@ -28,7 +28,7 @@ class FakeClock:
 def test_tool_sets_cover_the_catalog_without_overlap() -> None:
     assert BILLED_TOOLS | LOCAL_TOOLS == set(TOOL_CATALOG)
     assert not BILLED_TOOLS & LOCAL_TOOLS
-    assert len(BILLED_TOOLS) == 14
+    assert len(BILLED_TOOLS) == 17
     assert len(LOCAL_TOOLS) == 8
 
 
@@ -49,6 +49,15 @@ def test_tool_sets_cover_the_catalog_without_overlap() -> None:
         ("generate_video", {"duration_seconds": None}, 5),
         ("edit_video", {}, EDIT_VIDEO_FLAT_SECONDS),
         ("edit_video", {"task": "extend", "duration_seconds": 4}, 4),
+        ("generate_svg", {"prompt": "poster"}, 1),
+        ("decompose_layers", {"layers": ["cat", "title"]}, 3),
+        ("decompose_layers", {"layers": ["a", "b", "c", "d", "e"]}, 6),
+        ("decompose_layers", {"layers": ["a"] * 20}, 6),
+        ("decompose_layers", {}, 3),
+        ("segment_objects", {"objects": ["mug"]}, 1),
+        ("segment_objects", {"objects": ["a", "b", "c"]}, 3),
+        ("segment_objects", {"objects": ["a"] * 20}, 6),
+        ("segment_objects", {}, 1),
         ("analyze_image", {"image_path": "x.png"}, 1),
         ("evaluate_image", {}, 1),
         ("optimize_prompt", {"prompt": "cat"}, 1),

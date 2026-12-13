@@ -44,6 +44,15 @@ TOOL_CATALOG: Dict[str, ToolInfo] = {
     "advanced_edit": ToolInfo(
         "generation", billed=True, writes_history=True, writes_files=True
     ),
+    "generate_svg": ToolInfo(
+        "generation", billed=True, writes_history=True, writes_files=True
+    ),
+    "decompose_layers": ToolInfo(
+        "generation", billed=True, writes_history=True, writes_files=True
+    ),
+    "segment_objects": ToolInfo(
+        "generation", billed=True, writes_history=True, writes_files=True
+    ),
     "batch_generate": ToolInfo(
         "generation", billed=True, writes_history=True, writes_files=True
     ),

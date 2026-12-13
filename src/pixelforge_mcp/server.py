@@ -58,6 +58,7 @@ from .results import (
     OptimizePromptResult,
     SavedImage,
     ServerInfoResult,
+    SvgToolResult,
     TemplateListResult,
     TextBlock,
     VideoToolResult,
@@ -88,7 +89,10 @@ from .utils.validation import (
     CostOperationParam,
     DecisionModelParam,
     DecisionQuestionsParam,
+    DecomposeLayersInput,
+    DecomposeLayersParam,
     DetectObjectsInput,
+    DirectUpscaleSizeParam,
     EditImageInput,
     EditVideoInput,
     EstimateCostInput,
@@ -97,17 +101,22 @@ from .utils.validation import (
     ExtractTextInput,
     FlipDirectionParam,
     GenerateImageInput,
+    GenerateSvgInput,
     GenerateVideoInput,
     HistoryLimitParam,
     HistoryOffsetParam,
+    ImageBackgroundParam,
     ImageCountParam,
     ImageGroundingParam,
     ImageModelParam,
     ImageSizeParam,
+    LayerImageSizeParam,
     ListTemplatesInput,
+    MaskModeParam,
     NonNegativeFloatParam,
     OpacityParam,
     OptimizePromptInput,
+    OptionalAspectRatioParam,
     OptionalVideoAspectRatioParam,
     OptionalVideoResolutionParam,
     OutputFormatParam,
@@ -116,7 +125,12 @@ from .utils.validation import (
     QualityParam,
     ReferenceImagesParam,
     RemoveBackgroundInput,
+    RequiredThinkingLevelParam,
     SafetySettingParam,
+    SegmentObjectsInput,
+    SegmentObjectsParam,
+    SegmentPlacementParam,
+    SvgImageSizeParam,
     TemperatureParam,
     ThinkingBudgetParam,
     ThinkingLevelParam,
@@ -153,6 +167,20 @@ _T = TypeVar("_T")
 TIMEOUTS = TimeoutSettings.from_env()
 
 
+# Tools that can run multi-minute Nano Banana 3 calls (8K, direct upsampling,
+# layered SVG, raster layer decomposition, multi-object segmentation) and use
+# the 300s per-attempt / 2-retry budget.
+LONG_IMAGE_TOOLS = frozenset(
+    {
+        "generate_image",
+        "upscale_image",
+        "generate_svg",
+        "decompose_layers",
+        "segment_objects",
+    }
+)
+
+
 def tool_timeout(name: str) -> Optional[float]:
     """FastMCP timeout for a tool, in seconds; None for local tools.
 
@@ -164,7 +192,7 @@ def tool_timeout(name: str) -> Optional[float]:
     info = TOOL_CATALOG[name]
     if not info.billed:
         return None
-    if info.group == "video":
+    if info.group == "video" or name in LONG_IMAGE_TOOLS:
         return TIMEOUTS.video_tool_timeout_sec
     return TIMEOUTS.api_tool_timeout_sec
 
@@ -459,11 +487,14 @@ FILE_TOOLS = frozenset(file_tools())
 def _saved_file_paths(payload: Dict[str, Any]) -> List[str]:
     """Local files a successful result lists, in result order.
 
-    Image tools list ``images[].path``, batch_generate the ``output_path``
-    of each item that succeeded, and the video tools ``video_path`` (absent
-    when the video only went to ``video_uri``, which gets no link).
+    Image tools list ``images[].path``, SVG tools also list ``svg_path``,
+    batch_generate lists the ``output_path`` of each item that succeeded,
+    and video tools list ``video_path`` (absent when the video only went to
+    ``video_uri``, which gets no link).
     """
     paths: List[str] = []
+    if payload.get("svg_path"):
+        paths.append(str(payload["svg_path"]))
     for image in payload.get("images") or []:
         if isinstance(image, dict) and image.get("path"):
             paths.append(str(image["path"]))
@@ -646,6 +677,43 @@ def generate_output_path(
     return _claim_output_path(output_dir / f"{prefix}_{timestamp}{ext}", overwrite)
 
 
+def generate_svg_output_paths(
+    filename: Optional[str] = None,
+    overwrite: bool = False,
+) -> tuple[Path, Path]:
+    """Build and claim both the .svg and composite _preview.png output paths."""
+    output_dir = get_config().storage.output_dir
+    if filename:
+        svg_path = _claim_output_path(output_dir / filename, overwrite)
+        preview_name = f"{svg_path.stem}_preview.png"
+    else:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+        svg_path = _claim_output_path(output_dir / f"svg_{timestamp}.svg", overwrite)
+        preview_name = f"svg_{timestamp}_preview.png"
+    preview_path = _claim_output_path(output_dir / preview_name, overwrite)
+    return svg_path, preview_path
+
+
+def _claim_series_paths(
+    prefix: Optional[str],
+    default_prefix: str,
+    separator: str,
+    count: int,
+    overwrite: bool = False,
+) -> List[Path]:
+    """Build and claim ``count`` numbered PNG output paths before a billed call."""
+    output_dir = get_config().storage.output_dir
+    if prefix:
+        stem = prefix
+    else:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+        stem = f"{default_prefix}_{timestamp}"
+    return [
+        _claim_output_path(output_dir / f"{stem}{separator}{idx}.png", overwrite)
+        for idx in range(count)
+    ]
+
+
 def _fail(message: str, **extra: Any) -> ToolResult:
     """Return a tool failure as an MCP error result (isError=true).
 
@@ -683,6 +751,7 @@ _IMAGE_MIME_TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
+    ".svg": "image/svg+xml",
 }
 
 
@@ -890,6 +959,8 @@ async def generate_image(
     quality: QualityParam = None,
     safety_setting: SafetySettingParam = "preset:strict",
     image_size: ImageSizeParam = None,
+    custom_dimensions: Optional[str] = None,
+    background: ImageBackgroundParam = None,
     number_of_images: ImageCountParam = 1,
     output_format: OutputFormatParam = "png",
     person_generation: PersonGenerationParam = None,
@@ -912,21 +983,31 @@ async def generate_image(
         overwrite: Replace an existing output_filename (default false: the
             call fails before any work when the file exists)
         aspect_ratio: Image dimensions (1:1, 16:9, 9:16, etc.)
-        temperature: Creativity level 0.0-2.0
+        temperature: Creativity level 0.0-2.0 (omitted on
+            gemini-nano-banana-3, which uses thinking_level instead)
         model: Model override. Options:
-            - "gemini-nano-banana-2.1" (default): Best all-round,
-              panoramic, grounding, thinking levels, video references
+            - "gemini-nano-banana-3" (default): Flagship with native RGBA
+              transparency, 8K and custom WxH dimensions, panoramic ratios,
+              grounding, thinking levels, and video references
+            - "gemini-nano-banana-2.1": Previous-gen all-rounder, 1K-4K
             - "gemini-3.1-flash-lite-image": Fastest, cheapest, 1K only
             - "gemini-3.1-flash-image": Deprecated previous-gen, 0.5K tier
             - "gemini-3-pro-image": Best text rendering, complex edits
         quality: Quality preset: "fast" (gemini-3.1-flash-lite-image),
-            "balanced" (gemini-nano-banana-2.1), or "quality"
+            "balanced" (gemini-nano-banana-3), or "quality"
             (gemini-3-pro-image, 2K). Mutually exclusive with 'model'.
         safety_setting: Safety filter: "preset:strict" (default),
             "preset:relaxed", or "preset:none"
         image_size: Resolution: "0.5K" (gemini-3.1-flash-image only),
-            "1K" (default), "2K", or "4K". 2K/4K are not supported by
-            gemini-3.1-flash-lite-image.
+            "1K" (default), "2K", "4K", or "8K" (gemini-nano-banana-3 only).
+            2K/4K/8K are not supported by gemini-3.1-flash-lite-image.
+        custom_dimensions: Optional custom WIDTHxHEIGHT pixel dimensions
+            (gemini-nano-banana-3 only, ~512x512 to ~2048x2048, aspect ratio
+            1:8 to 8:1, e.g. "1200x630"). Mutually exclusive with image_size
+            and non-default aspect_ratio.
+        background: Background transparency mode (gemini-nano-banana-3 only):
+            "auto", "opaque", or "transparent" (true RGBA PNG; incompatible
+            with output_format="jpeg").
         number_of_images: Generate 1-4 variations (default: 1)
         output_format: File format: "png", "jpeg", or "webp"
         person_generation: Accepted for compatibility ("allow",
@@ -934,12 +1015,14 @@ async def generate_image(
             Gemini applies its own built-in restrictions on
             identifiable people.
         reference_images: Paths to reference images for style/character
-            consistency (up to 14 images on gemini-nano-banana-2.1
-            and gemini-3.1-flash-image; 6 on gemini-3-pro-image)
+            consistency (up to 14 images on gemini-nano-banana-3,
+            gemini-nano-banana-2.1, and gemini-3.1-flash-image; 6 on
+            gemini-3-pro-image)
         thinking_budget: Thinking budget for extended reasoning
             (0-24576 tokens). Mutually exclusive with thinking_level.
         thinking_level: Native thinking level: "minimal", "medium", or "high"
-            (gemini-nano-banana-2.1 and gemini-3.1-flash-image).
+            (gemini-nano-banana-3, gemini-nano-banana-2.1, and
+            gemini-3.1-flash-image).
         grounding: Search grounding: "web" or "web_and_image".
         reference_video: Optional local .mp4/.mov/.webm path or YouTube URL.
 
@@ -950,45 +1033,49 @@ async def generate_image(
         generate_image(prompt="A sunset over mountains")
 
         generate_image(
-            prompt="Product photo of a watch",
-            quality="quality"
+            prompt="Isometric ceramic coffee cup game icon, isolated subject",
+            background="transparent",
+            image_size="2K"
         )
 
         generate_image(
-            prompt="Infographic of today's Mars rover milestones",
-            grounding="web_and_image",
-            thinking_level="high"
+            prompt="Minimalist SaaS open-graph banner",
+            custom_dimensions="1200x630"
         )
     """
     logger.info(
         "Generating image: model=%s quality=%s image_size=%s count=%s",
         model or "default",
         quality or "none",
-        image_size or "default",
+        custom_dimensions or image_size or "default",
         number_of_images,
     )
     logger.debug("Image prompt: %s", prompt[:50])
 
     try:
-        inputs = GenerateImageInput(
-            prompt=prompt,
-            output_filename=output_filename,
-            overwrite=overwrite,
-            aspect_ratio=aspect_ratio,
-            temperature=temperature,
-            model=model,
-            quality=quality,
-            safety_setting=safety_setting,
-            image_size=image_size,
-            number_of_images=number_of_images,
-            output_format=output_format,
-            person_generation=person_generation,
-            reference_images=reference_images,
-            thinking_budget=thinking_budget,
-            thinking_level=thinking_level,
-            grounding=grounding,
-            reference_video=reference_video,
-        )
+        input_kwargs: Dict[str, Any] = {
+            "prompt": prompt,
+            "output_filename": output_filename,
+            "overwrite": overwrite,
+            "temperature": temperature,
+            "model": model,
+            "quality": quality,
+            "safety_setting": safety_setting,
+            "image_size": image_size,
+            "custom_dimensions": custom_dimensions,
+            "background": background,
+            "number_of_images": number_of_images,
+            "output_format": output_format,
+            "person_generation": person_generation,
+            "reference_images": reference_images,
+            "thinking_budget": thinking_budget,
+            "thinking_level": thinking_level,
+            "grounding": grounding,
+            "reference_video": reference_video,
+        }
+        if aspect_ratio != "1:1" or custom_dimensions is None:
+            input_kwargs["aspect_ratio"] = aspect_ratio
+        inputs = GenerateImageInput(**input_kwargs)
 
         # Resolve quality preset
         resolved_model: Optional[str]
@@ -1029,7 +1116,9 @@ async def generate_image(
             gen_kwargs: Dict[str, Any] = {
                 "prompt": inputs.prompt,
                 "output_path": path,
-                "aspect_ratio": inputs.aspect_ratio,
+                "aspect_ratio": (
+                    None if inputs.custom_dimensions else inputs.aspect_ratio
+                ),
                 "temperature": inputs.temperature,
                 "model": resolved_model,
                 "safety_setting": inputs.safety_setting,
@@ -1039,6 +1128,10 @@ async def generate_image(
                 "output_format": inputs.output_format,
                 "thinking_budget": inputs.thinking_budget,
             }
+            if inputs.custom_dimensions is not None:
+                gen_kwargs["custom_dimensions"] = inputs.custom_dimensions
+            if inputs.background is not None:
+                gen_kwargs["background"] = inputs.background
             if inputs.thinking_level is not None:
                 gen_kwargs["thinking_level"] = inputs.thinking_level
             if inputs.grounding is not None:
@@ -1119,6 +1212,8 @@ async def edit_image(
     thinking_level: ThinkingLevelParam = None,
     grounding: ImageGroundingParam = None,
     reference_video: Optional[str] = None,
+    background: ImageBackgroundParam = None,
+    image_size: ImageSizeParam = None,
 ) -> Dict[str, Any] | ToolResult:
     """Edit an existing image using a text prompt.
 
@@ -1128,23 +1223,30 @@ async def edit_image(
         output_filename: Custom filename for edited image (optional)
         overwrite: Replace an existing output_filename (default false: the
             call fails before any work when the file exists)
-        temperature: Creativity level 0.0-2.0
-        model: Model override. Default "gemini-nano-banana-2.1";
-            "gemini-3-pro-image" is best for complex multi-turn edits.
+        temperature: Creativity level 0.0-2.0 (omitted on
+            gemini-nano-banana-3, which uses thinking_level instead)
+        model: Model override. Default "gemini-nano-banana-3";
+            "gemini-3-pro-image" is also available for complex edits.
         output_format: File format: "png", "jpeg", or "webp"
         thinking_level: Native thinking level: "minimal", "medium", or "high"
-            (gemini-nano-banana-2.1 and gemini-3.1-flash-image).
+            (gemini-nano-banana-3, gemini-nano-banana-2.1, and
+            gemini-3.1-flash-image).
         grounding: Search grounding: "web" or "web_and_image".
         reference_video: Optional local .mp4/.mov/.webm path or YouTube URL.
+        background: Background transparency mode (gemini-nano-banana-3 only):
+            "auto", "opaque", or "transparent" (preserves or adds RGBA alpha;
+            incompatible with output_format="jpeg").
+        image_size: Optional output resolution tier ("0.5K", "1K", "2K",
+            "4K", or "8K", subject to the chosen model).
 
     Returns:
         Dictionary with editing result and new image path
 
     Example:
         edit_image(
-            prompt="Add a rainbow in the sky",
-            input_image_path="/path/to/image.png",
-            model="gemini-3-pro-image"
+            prompt="Turn the brass into weathered verdigris copper",
+            input_image_path="/path/to/icon.png",
+            background="transparent"
         )
     """
     logger.info(f"Editing image: {input_image_path}")
@@ -1161,6 +1263,8 @@ async def edit_image(
             thinking_level=thinking_level,
             grounding=grounding,
             reference_video=reference_video,
+            background=background,
+            image_size=image_size,
         )
 
         output_path = generate_output_path(
@@ -1185,6 +1289,10 @@ async def edit_image(
             edit_kwargs["grounding"] = inputs.grounding
         if inputs.reference_video is not None:
             edit_kwargs["reference_video"] = inputs.reference_video
+        if inputs.background is not None:
+            edit_kwargs["background"] = inputs.background
+        if inputs.image_size is not None:
+            edit_kwargs["image_size"] = inputs.image_size
         await _progress(0, 1, _rendering_message(inputs.model or client.model_name))
         result = await client.edit(**edit_kwargs)
         await _progress(1, 1, "Finished")
@@ -1218,20 +1326,27 @@ async def remove_background(
     output_filename: Optional[str] = None,
     overwrite: bool = False,
     output_format: OutputFormatParam = "png",
+    transparent: bool = True,
+    model: ImageModelParam = None,
 ) -> Dict[str, Any] | ToolResult:
-    """Remove an image's background, leaving the subject on flat white (no alpha).
+    """Remove an image's background, returning a transparent RGBA PNG by default.
 
-    Re-renders the image with a Gemini image model that keeps the main
-    subject and paints a plain white background; every output is opaque.
-    Best results with clear subjects against distinct backgrounds.
+    Uses gemini-nano-banana-3 native alpha transparency when transparent=true
+    (default), producing a true 4-channel RGBA PNG (or RGBA WebP). Set
+    transparent=false for a flat opaque white background (required for JPEG
+    output or earlier models).
 
     Args:
         image_path: Path to the image
         output_filename: Custom filename for result (optional)
         overwrite: Replace an existing output_filename (default false: the
             call fails before any work when the file exists)
-        output_format: "png" (default), "jpeg", or "webp"; all outputs
-            are opaque
+        output_format: "png" (default, true RGBA alpha), "webp" (RGBA alpha),
+            or "jpeg" (requires transparent=false)
+        transparent: True (default) for native RGBA alpha transparency on
+            gemini-nano-banana-3; false for a flat opaque white background
+        model: Image model override (default gemini-nano-banana-3;
+            transparent=true requires gemini-nano-banana-3)
 
     Returns:
         Dictionary with result and output image path
@@ -1247,6 +1362,8 @@ async def remove_background(
             output_filename=output_filename,
             overwrite=overwrite,
             output_format=output_format,
+            transparent=transparent,
+            model=model,
         )
 
         output_path = generate_output_path(
@@ -1258,11 +1375,16 @@ async def remove_background(
 
         client = get_api_client()
         await _progress(0, 1, "Removing background")
-        result = await client.remove_background(
-            image_path=Path(inputs.image_path),
-            output_path=output_path,
-            output_format=inputs.output_format,
-        )
+        rm_kwargs: Dict[str, Any] = {
+            "image_path": Path(inputs.image_path),
+            "output_path": output_path,
+            "output_format": inputs.output_format,
+        }
+        if not inputs.transparent:
+            rm_kwargs["transparent"] = False
+        if inputs.model is not None:
+            rm_kwargs["model"] = inputs.model
+        result = await client.remove_background(**rm_kwargs)
         await _progress(1, 1, "Finished")
 
         return format_image_result(result, [output_path])
@@ -1478,23 +1600,30 @@ async def transform_image(
 async def upscale_image(
     image_path: str,
     upscale_factor: UpscaleFactorParam = "x2",
+    target_size: DirectUpscaleSizeParam = None,
+    background: ImageBackgroundParam = None,
     model: ImageModelParam = None,
     output_filename: Optional[str] = None,
     overwrite: bool = False,
     output_format: OutputFormatParam = "png",
 ) -> Dict[str, Any] | ToolResult:
-    """Upscale an image to a higher 1K/2K/4K size tier with a Gemini image model.
+    """Upscale an image to 2K, 4K, or 8K with direct upsampling on Nano Banana 3.
 
-    The source is re-rendered at a higher size tier with an instruction to
-    reproduce it exactly. Fine details can differ from the source; for
-    exact pixel scaling use transform_image(operation="resize").
+    On gemini-nano-banana-3 (default), uses Google's native direct upsampling
+    (task="UPSCALE"), preserving exact aspect ratio and composition with zero
+    thinking tokens billed. Earlier models fall back to generative re-rendering
+    capped at 4K. For exact pixel scaling use transform_image(operation="resize").
 
     Args:
         image_path: Path to the image to upscale
-        upscale_factor: "x2" (double) or "x4" (quadruple). The output is
-            the smallest of 1K/2K/4K that fits, capped at 4K.
-        model: Image model to use (default gemini-nano-banana-2.1).
-            gemini-3-pro-image is the other 4K-capable option.
+        upscale_factor: "x2" (double) or "x4" (quadruple). Ignored when
+            target_size is set.
+        target_size: Explicit target tier: "2K", "4K", or "8K" (optional;
+            "8K" requires gemini-nano-banana-3 and at least a 2K input).
+        background: Optional background transparency mode ("auto", "opaque",
+            or "transparent", gemini-nano-banana-3 only).
+        model: Image model to use (default gemini-nano-banana-3).
+            gemini-nano-banana-2.1 and gemini-3-pro-image support up to 4K.
         output_filename: Custom output filename (optional)
         overwrite: Replace an existing output_filename (default false: the
             call fails before any work when the file exists)
@@ -1503,12 +1632,18 @@ async def upscale_image(
     Returns:
         Dictionary with the upscaled image path, size tier, and warnings
     """
-    logger.info(f"Upscaling image: {upscale_factor}")
+    logger.info(
+        "Upscaling image: factor=%s target_size=%s",
+        upscale_factor,
+        target_size or "auto",
+    )
 
     try:
         inputs = UpscaleImageInput(
             image_path=image_path,
             upscale_factor=upscale_factor,
+            target_size=target_size,
+            background=background,
             model=model,
             output_filename=output_filename,
             overwrite=overwrite,
@@ -1523,31 +1658,37 @@ async def upscale_image(
         )
 
         client = get_api_client()
+        upscale_kwargs: Dict[str, Any] = {
+            "image_path": Path(inputs.image_path),
+            "output_path": output_path,
+            "upscale_factor": inputs.upscale_factor,
+            "output_format": inputs.output_format,
+            "model": inputs.model,
+        }
+        if inputs.target_size is not None:
+            upscale_kwargs["target_size"] = inputs.target_size
+        if inputs.background is not None:
+            upscale_kwargs["background"] = inputs.background
         await _progress(0, 1, _rendering_message(inputs.model or DEFAULT_MODEL))
-        result = await client.upscale(
-            image_path=Path(inputs.image_path),
-            output_path=output_path,
-            upscale_factor=inputs.upscale_factor,
-            output_format=inputs.output_format,
-            model=inputs.model,
-        )
+        async with _heartbeat("Upscaling image"):
+            result = await client.upscale(**upscale_kwargs)
         await _progress(1, 1, "Finished")
 
         if result.success:
             data = result.data or {}
-            return _image_payload(
-                result,
-                [output_path],
-                details=False,
-                output_path=str(output_path.absolute()),
-                upscale_factor=inputs.upscale_factor,
-                model=data.get("model"),
-                method=data.get("method"),
-                image_size=data.get("image_size"),
-                source_size=data.get("source_size"),
-                output_size=data.get("output_size"),
-                warnings=[],
-            )
+            extra: Dict[str, Any] = {
+                "output_path": str(output_path.absolute()),
+                "upscale_factor": inputs.upscale_factor,
+                "model": data.get("model"),
+                "method": data.get("method"),
+                "image_size": data.get("image_size"),
+                "source_size": data.get("source_size"),
+                "output_size": data.get("output_size"),
+                "warnings": [],
+            }
+            if data.get("background"):
+                extra["background"] = data["background"]
+            return _image_payload(result, [output_path], details=False, **extra)
         else:
             return _fail(result.error or "Upscaling failed")
 
@@ -1572,6 +1713,7 @@ async def advanced_edit(
     prompt: str,
     edit_mode: AdvancedEditModeParam,
     mask_path: Optional[str] = None,
+    mask_mode: MaskModeParam = "soft",
     model: ImageModelParam = None,
     output_filename: Optional[str] = None,
     overwrite: bool = False,
@@ -1580,28 +1722,35 @@ async def advanced_edit(
 ) -> Dict[str, Any] | ToolResult:
     """Edit an image with a specialized mode using a Gemini image model.
 
-    Each mode wraps the prompt in an instruction tuned for that edit. An
-    optional mask (white = region to change) is passed to the model as
-    guidance; the boundary is interpreted semantically, not pixel-exactly.
+    Each mode wraps the prompt in an instruction tuned for that edit. When
+    mask_path is supplied, mask_mode="hard" on gemini-nano-banana-3 tags the
+    opaque base image and matching lossless binary PNG mask natively so
+    unmasked black pixels stay preserved; mask_mode="soft" (default) uses
+    semantic mask guidance.
 
     Args:
         image_path: Path to the image to edit
         prompt: What to remove, add, replace, or the style to apply
         edit_mode: One of: inpaint_removal, inpaint_insertion, outpaint,
             background_swap, style_transfer, product_image
-        mask_path: Optional mask image for the inpainting modes
-        model: Image model to use (default gemini-nano-banana-2.1)
+        mask_path: Optional mask image (white = region to change, black = keep)
+        mask_mode: Mask handling when mask_path is set: "soft" (semantic
+            guidance, default) or "hard" (gemini-nano-banana-3 native binary
+            PNG mask; base image must be opaque and <=2K with matching PNG
+            mask dimensions)
+        model: Image model to use (default gemini-nano-banana-3)
         output_filename: Custom output filename (optional)
         overwrite: Replace an existing output_filename (default false: the
             call fails before any work when the file exists)
         output_format: Output format (png, jpeg, webp)
         thinking_level: Native thinking level: "minimal", "medium", or "high"
-            (gemini-nano-banana-2.1 and gemini-3.1-flash-image).
+            (gemini-nano-banana-3, gemini-nano-banana-2.1, and
+            gemini-3.1-flash-image).
 
     Returns:
         Dictionary with the edited image path and warnings
     """
-    logger.info(f"Advanced edit: {edit_mode}")
+    logger.info("Advanced edit: mode=%s mask_mode=%s", edit_mode, mask_mode)
 
     try:
         inputs = AdvancedEditInput(
@@ -1609,6 +1758,7 @@ async def advanced_edit(
             prompt=prompt,
             edit_mode=edit_mode,
             mask_path=mask_path,
+            mask_mode=mask_mode,
             model=model,
             output_filename=output_filename,
             overwrite=overwrite,
@@ -1633,6 +1783,8 @@ async def advanced_edit(
             "output_format": inputs.output_format,
             "model": inputs.model,
         }
+        if inputs.mask_mode != "soft":
+            adv_kwargs["mask_mode"] = inputs.mask_mode
         if inputs.thinking_level is not None:
             adv_kwargs["thinking_level"] = inputs.thinking_level
         await _progress(0, 1, _rendering_message(inputs.model or DEFAULT_MODEL))
@@ -1641,18 +1793,18 @@ async def advanced_edit(
 
         if result.success:
             data = result.data or {}
-            return _image_payload(
-                result,
-                [output_path],
-                details=False,
-                output_path=str(output_path.absolute()),
-                edit_mode=inputs.edit_mode,
-                model=data.get("model"),
-                method=data.get("method"),
-                image_size=data.get("image_size"),
-                mask_used=data.get("mask_used", False),
-                warnings=[],
-            )
+            extra: Dict[str, Any] = {
+                "output_path": str(output_path.absolute()),
+                "edit_mode": inputs.edit_mode,
+                "model": data.get("model"),
+                "method": data.get("method"),
+                "image_size": data.get("image_size"),
+                "mask_used": data.get("mask_used", False),
+                "warnings": [],
+            }
+            if data.get("mask_mode"):
+                extra["mask_mode"] = data["mask_mode"]
+            return _image_payload(result, [output_path], details=False, **extra)
         else:
             return _fail(result.error or "Edit failed")
 
@@ -1662,6 +1814,370 @@ async def advanced_edit(
         return _invalid(e)
     except Exception as e:
         logger.error(f"Advanced edit error: {e}", exc_info=True)
+        return _fail(str(e))
+
+
+@mcp.tool(
+    icons=TOOL_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags=tool_tags("generate_svg"),
+    timeout=tool_timeout("generate_svg"),
+    output_schema=result_schema("generate_svg"),
+)
+async def generate_svg(
+    prompt: str,
+    input_image_path: Optional[str] = None,
+    aspect_ratio: OptionalAspectRatioParam = None,
+    image_size: SvgImageSizeParam = "2K",
+    custom_dimensions: Optional[str] = None,
+    thinking_level: ThinkingLevelParam = None,
+    model: ImageModelParam = None,
+    output_filename: Optional[str] = None,
+    overwrite: bool = False,
+) -> Dict[str, Any] | ToolResult:
+    """Generate an editable layered SVG + composite PNG preview via Nano Banana 3.
+
+    Creates a self-contained SVG (image/svg+xml) with live editable <text>
+    elements, named <g> layers, and embedded raster plates (up to 2K) alongside
+    a flattened composite PNG preview. Pass input_image_path to convert an
+    existing PNG, JPEG, or WebP poster/diagram into an editable layered SVG.
+
+    Args:
+        prompt: Design description (quote verbatim text copy and Google Fonts)
+            or image-to-SVG conversion instructions
+        input_image_path: Optional PNG, JPEG, or WebP image to convert to a
+            layered SVG (I2SVG)
+        aspect_ratio: Optional preset aspect ratio (mutually exclusive with
+            custom_dimensions)
+        image_size: Embedded raster resolution tier: "1K" or "2K" (default)
+        custom_dimensions: Optional custom WIDTHxHEIGHT dimensions up to 2K
+            (e.g. "1200x630"); mutually exclusive with aspect_ratio
+        thinking_level: Native thinking level: "minimal", "medium" (default),
+            or "high"
+        model: Model override (default gemini-nano-banana-3)
+        output_filename: Custom .svg filename (optional; preview is saved as
+            <stem>_preview.png)
+        overwrite: Replace existing output files (default false: fails before
+            any work if either file exists)
+
+    Returns:
+        Dictionary with svg_path, preview_image, images, and warnings
+    """
+    logger.info(
+        "Generating layered SVG: model=%s size=%s i2svg=%s",
+        model or DEFAULT_MODEL,
+        custom_dimensions or image_size,
+        bool(input_image_path),
+    )
+    logger.debug("SVG prompt: %s", prompt[:50])
+
+    try:
+        inputs = GenerateSvgInput(
+            prompt=prompt,
+            input_image_path=input_image_path,
+            aspect_ratio=aspect_ratio,
+            image_size=image_size,
+            custom_dimensions=custom_dimensions,
+            thinking_level=thinking_level,
+            model=model,
+            output_filename=output_filename,
+            overwrite=overwrite,
+        )
+
+        svg_path, preview_path = generate_svg_output_paths(
+            filename=inputs.output_filename,
+            overwrite=inputs.overwrite,
+        )
+
+        client = get_api_client()
+        async with _heartbeat("Generating layered SVG"):
+            result = await client.generate_svg(
+                prompt=inputs.prompt,
+                svg_path=svg_path,
+                preview_path=preview_path,
+                input_image_path=(
+                    Path(inputs.input_image_path) if inputs.input_image_path else None
+                ),
+                aspect_ratio=inputs.aspect_ratio,
+                image_size=inputs.image_size,
+                custom_dimensions=inputs.custom_dimensions,
+                thinking_level=inputs.thinking_level,
+                model=inputs.model,
+            )
+
+        if not result.success:
+            return _fail(result.error or "Layered SVG generation failed")
+
+        data = result.data or {}
+        warnings = list(data.get("warnings") or [])
+        saved_svg: Optional[str] = None
+        svg_size_bytes: Optional[int] = None
+        if data.get("svg_path"):
+            p = Path(data["svg_path"])
+            if p.is_file():
+                saved_svg = str(p.absolute())
+                svg_size_bytes = p.stat().st_size
+            else:
+                warnings.append(_missing_output(p))
+
+        preview_saved: Optional[SavedImage] = None
+        images: List[SavedImage] = []
+        if data.get("preview_path"):
+            pp = Path(data["preview_path"])
+            saved = _saved_image(pp)
+            if saved is not None:
+                preview_saved = saved
+                images.append(saved)
+            else:
+                warnings.append(_missing_output(pp))
+
+        if saved_svg is None and preview_saved is None:
+            return _fail(
+                "; ".join(warnings)
+                or "Output files missing after successful SVG generation"
+            )
+
+        fields: Dict[str, Any] = {
+            "success": True,
+            "message": result.output,
+            "model": data.get("model"),
+            "image_size": data.get("image_size"),
+            "svg_fallback_only": saved_svg is None,
+            "images": images,
+        }
+        if saved_svg is not None:
+            fields["svg_path"] = saved_svg
+            fields["svg_size_bytes"] = svg_size_bytes
+        if preview_saved is not None:
+            fields["preview_image"] = preview_saved
+        if data.get("aspect_ratio"):
+            fields["aspect_ratio"] = data["aspect_ratio"]
+        if data.get("source_image"):
+            fields["source_image"] = data["source_image"]
+        if warnings:
+            fields["warnings"] = warnings
+        return ok(SvgToolResult(**fields))
+
+    except OutputPathError as e:
+        return _fail(str(e))
+    except ValidationError as e:
+        return _invalid(e)
+    except Exception as e:
+        logger.error(f"SVG generation error: {e}", exc_info=True)
+        return _fail(str(e))
+
+
+@mcp.tool(
+    icons=TOOL_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags=tool_tags("decompose_layers"),
+    timeout=tool_timeout("decompose_layers"),
+    output_schema=result_schema("decompose_layers"),
+)
+async def decompose_layers(
+    image_path: str,
+    layers: DecomposeLayersParam,
+    aspect_ratio: OptionalAspectRatioParam = None,
+    image_size: LayerImageSizeParam = "2K",
+    thinking_level: RequiredThinkingLevelParam = "high",
+    model: ImageModelParam = None,
+    output_prefix: Optional[str] = None,
+    overwrite: bool = False,
+) -> Dict[str, Any] | ToolResult:
+    """Split an image into 3 to 6 registered raster PNG layers via Nano Banana 3.
+
+    Returns Layer 0 as an opaque inpainted background plate and Layers 1..N as
+    full-canvas transparent RGBA PNGs at their original pixel coordinates and
+    scale. Each returned layer is billed as a separate image at the rendered
+    resolution tier.
+
+    Args:
+        image_path: Path to the source image to decompose
+        layers: 2 to 5 foreground subjects/elements in bottom-to-top order
+            (Layer 0 is always the automatic inpainted background plate)
+        aspect_ratio: Optional aspect ratio override (defaults to nearest
+            ratio matching the source image)
+        image_size: Output resolution tier: "1K", "2K" (default), or "4K"
+        thinking_level: Thinking level: "minimal", "medium", or "high"
+            (default "high" for tight spatial registration)
+        model: Model override (default gemini-nano-banana-3)
+        output_prefix: Optional filename stem for <prefix>_layer_0.png, ...
+        overwrite: Replace existing layer files (default false: fails before
+            any work if any claimed file exists)
+
+    Returns:
+        Dictionary with images[] (in back-to-front order), layer_count, and warnings
+    """
+    logger.info(
+        "Decomposing image into %d layers: size=%s",
+        len(layers) + 1,
+        image_size,
+    )
+
+    try:
+        inputs = DecomposeLayersInput(
+            image_path=image_path,
+            layers=layers,
+            aspect_ratio=aspect_ratio,
+            image_size=image_size,
+            thinking_level=thinking_level,
+            model=model,
+            output_prefix=output_prefix,
+            overwrite=overwrite,
+        )
+
+        claimed = _claim_series_paths(
+            prefix=inputs.output_prefix,
+            default_prefix="layers",
+            separator="_layer_",
+            count=len(inputs.layers) + 1,
+            overwrite=inputs.overwrite,
+        )
+
+        client = get_api_client()
+        async with _heartbeat("Decomposing image layers"):
+            result = await client.decompose_layers(
+                image_path=Path(inputs.image_path),
+                layers=inputs.layers,
+                output_paths=claimed,
+                aspect_ratio=inputs.aspect_ratio,
+                image_size=inputs.image_size,
+                thinking_level=inputs.thinking_level,
+                model=inputs.model,
+            )
+
+        if not result.success:
+            return _fail(result.error or "Layer decomposition failed")
+
+        data = result.data or {}
+        written = [Path(p) for p in (result.image_paths or [])]
+        return _image_payload(
+            result,
+            written or claimed,
+            details=False,
+            model=data.get("model"),
+            image_size=data.get("image_size"),
+            method=data.get("method"),
+            layer_count=data.get("layer_count", len(written)),
+        )
+
+    except OutputPathError as e:
+        return _fail(str(e))
+    except ValidationError as e:
+        return _invalid(e)
+    except Exception as e:
+        logger.error(f"Layer decomposition error: {e}", exc_info=True)
+        return _fail(str(e))
+
+
+@mcp.tool(
+    icons=TOOL_ICONS,
+    annotations=BILLED_OVERWRITE,
+    tags=tool_tags("segment_objects"),
+    timeout=tool_timeout("segment_objects"),
+    output_schema=result_schema("segment_objects"),
+)
+async def segment_objects(
+    image_path: str,
+    objects: SegmentObjectsParam,
+    markup_image_path: Optional[str] = None,
+    placement: SegmentPlacementParam = "canvas_aligned",
+    image_size: LayerImageSizeParam = "2K",
+    thinking_level: ThinkingLevelParam = None,
+    model: ImageModelParam = None,
+    output_prefix: Optional[str] = None,
+    overwrite: bool = False,
+) -> Dict[str, Any] | ToolResult:
+    """Extract 1 to 6 named objects onto transparent RGBA PNGs via Nano Banana 3.
+
+    Preserves fine edges such as hair, fur, foliage, and glass. For crowded
+    scenes with similar items, pass markup_image_path (a copy of image_path
+    with a bold red box, circle, or arrow around the target) while keeping
+    image_path clean so markup pixels never bleed into the cutout.
+
+    Args:
+        image_path: Path to the clean source image
+        objects: 1 to 6 named objects to extract onto transparent RGBA PNGs
+        markup_image_path: Optional annotated copy highlighting the target
+            object in crowded scenes
+        placement: "canvas_aligned" (keep exact original position/scale for
+            re-compositing, default) or "centered" (standalone product/icon)
+        image_size: Output resolution tier: "1K", "2K" (default), or "4K"
+        thinking_level: Thinking level: "minimal", "medium", or "high"
+            (defaults to "high" when extracting multiple objects)
+        model: Model override (default gemini-nano-banana-3)
+        output_prefix: Optional filename stem for <prefix>_0.png, ...
+        overwrite: Replace existing cutout files (default false: fails before
+            any work if any claimed file exists)
+
+    Returns:
+        Dictionary with images[] (transparent RGBA cutouts), object_count, and warnings
+    """
+    logger.info(
+        "Segmenting %d object(s): placement=%s size=%s",
+        len(objects),
+        placement,
+        image_size,
+    )
+
+    try:
+        inputs = SegmentObjectsInput(
+            image_path=image_path,
+            objects=objects,
+            markup_image_path=markup_image_path,
+            placement=placement,
+            image_size=image_size,
+            thinking_level=thinking_level,
+            model=model,
+            output_prefix=output_prefix,
+            overwrite=overwrite,
+        )
+
+        claimed = _claim_series_paths(
+            prefix=inputs.output_prefix,
+            default_prefix="cutout",
+            separator="_",
+            count=len(inputs.objects),
+            overwrite=inputs.overwrite,
+        )
+
+        client = get_api_client()
+        async with _heartbeat("Segmenting objects"):
+            result = await client.segment_objects(
+                image_path=Path(inputs.image_path),
+                objects=inputs.objects,
+                output_paths=claimed,
+                markup_image_path=(
+                    Path(inputs.markup_image_path) if inputs.markup_image_path else None
+                ),
+                placement=inputs.placement,
+                image_size=inputs.image_size,
+                thinking_level=inputs.thinking_level,
+                model=inputs.model,
+            )
+
+        if not result.success:
+            return _fail(result.error or "Object segmentation failed")
+
+        data = result.data or {}
+        written = [Path(p) for p in (result.image_paths or [])]
+        return _image_payload(
+            result,
+            written or claimed,
+            details=False,
+            model=data.get("model"),
+            image_size=data.get("image_size"),
+            background="transparent",
+            method=data.get("method"),
+            object_count=data.get("object_count", len(written)),
+        )
+
+    except OutputPathError as e:
+        return _fail(str(e))
+    except ValidationError as e:
+        return _invalid(e)
+    except Exception as e:
+        logger.error(f"Object segmentation error: {e}", exc_info=True)
         return _fail(str(e))
 
 
@@ -2952,9 +3468,15 @@ async def list_available_models() -> Dict[str, Any] | ToolResult:
                 "message": "Built-in image model list",
                 "models": [
                     {
-                        "name": "gemini-nano-banana-2.1",
-                        "description": "Best all-round, panoramic, grounded",
+                        "name": "gemini-nano-banana-3",
+                        "description": "Flagship: RGBA alpha, 8K, custom WxH, "
+                        "SVG, layers, direct upscale, binary masks",
                         "default": True,
+                    },
+                    {
+                        "name": "gemini-nano-banana-2.1",
+                        "description": "Previous-gen all-round, panoramic, grounded",
+                        "default": False,
                     },
                     {
                         "name": "gemini-3.1-flash-lite-image",
@@ -3046,17 +3568,34 @@ def get_server_info() -> Dict[str, Any] | ToolResult:
             "unit": UNIT_DESCRIPTION,
         },
         "features": {
-            "resolution_control": "0.5K/1K/2K/4K via image_size",
+            "resolution_control": (
+                "0.5K/1K/2K/4K/8K via image_size, plus custom WxH dimensions "
+                "(512x512 to 2048x2048) on gemini-nano-banana-3"
+            ),
             "multi_image": "1-4 variations via number_of_images",
-            "output_formats": "png, jpeg, webp",
+            "output_formats": "png, jpeg, webp, and layered svg (generate_svg)",
             "person_generation": "Accepted for compatibility, not enforced "
             "by the Gemini API",
             "reference_images": "Up to 14 style/character refs",
             "prompt_optimization": "AI-enhanced prompts",
             "ocr": "Text extraction from images",
             "object_detection": "Bounding box detection",
-            "background_removal": "Subject on a flat white background "
-            "(no alpha channel)",
+            "background_removal": (
+                "Native RGBA transparent PNG via gemini-nano-banana-3 "
+                "(set transparent=false for flat white or JPEG)"
+            ),
+            "layered_svg": (
+                "Editable layered SVG + composite PNG preview via generate_svg "
+                "(gemini-nano-banana-3)"
+            ),
+            "layer_decomposition": (
+                "Split scenes into 3-6 registered raster PNG layers via "
+                "decompose_layers (gemini-nano-banana-3)"
+            ),
+            "object_segmentation": (
+                "Extract 1-6 named subjects onto transparent RGBA PNGs via "
+                "segment_objects (gemini-nano-banana-3)"
+            ),
             "image_transforms": "Crop, resize, rotate, flip, "
             "blur, sharpen, grayscale, watermark",
             "image_comparison": "Multi-image analysis",

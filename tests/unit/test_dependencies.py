@@ -56,7 +56,7 @@ def test_protocol_types_import_from_declared_mcp_package() -> None:
         ("fastmcp", "4.2.6"),
         ("mcp", "2.3.0"),
         ("pydantic", "2.12.5"),
-        ("google-genai", "3.6.1"),
+        ("google-genai", "3.9.0"),
     ],
 )
 def test_declared_floor(name: str, minimum: str) -> None:

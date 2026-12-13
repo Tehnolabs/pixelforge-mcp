@@ -153,6 +153,62 @@ def fake_client(monkeypatch: pytest.MonkeyPatch, history: GenerationHistory) -> 
 
     client.upscale = AsyncMock(side_effect=upscale)
     client.advanced_edit = AsyncMock(side_effect=advanced_edit)
+
+    async def generate_svg(**kwargs: Any) -> GenerationResult:
+        svg_path = Path(kwargs["svg_path"])
+        preview_path = Path(kwargs["preview_path"])
+        svg_path.write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+        write_image(preview_path)
+        return GenerationResult(
+            success=True,
+            output=f"Layered SVG generated at {svg_path}",
+            image_paths=[str(preview_path)],
+            data={
+                "model": "gemini-nano-banana-3",
+                "image_size": kwargs.get("image_size", "2K"),
+                "svg_path": str(svg_path),
+                "svg_size_bytes": svg_path.stat().st_size,
+                "preview_path": str(preview_path),
+                "svg_fallback_only": False,
+            },
+        )
+
+    async def decompose_layers(**kwargs: Any) -> GenerationResult:
+        paths = [Path(p) for p in kwargs["output_paths"]]
+        for p in paths:
+            write_image(p)
+        return GenerationResult(
+            success=True,
+            output=f"Decomposed image into {len(paths)} layer(s)",
+            image_paths=[str(p) for p in paths],
+            data={
+                "model": "gemini-nano-banana-3",
+                "image_size": kwargs.get("image_size", "2K"),
+                "layer_count": len(paths),
+                "method": "layer_decomposition",
+            },
+        )
+
+    async def segment_objects(**kwargs: Any) -> GenerationResult:
+        paths = [Path(p) for p in kwargs["output_paths"]]
+        for p in paths:
+            write_image(p)
+        return GenerationResult(
+            success=True,
+            output=f"Segmented {len(paths)} object cutout(s)",
+            image_paths=[str(p) for p in paths],
+            data={
+                "model": "gemini-nano-banana-3",
+                "image_size": kwargs.get("image_size", "2K"),
+                "background": "transparent",
+                "object_count": len(paths),
+                "method": "object_segmentation",
+            },
+        )
+
+    client.generate_svg = AsyncMock(side_effect=generate_svg)
+    client.decompose_layers = AsyncMock(side_effect=decompose_layers)
+    client.segment_objects = AsyncMock(side_effect=segment_objects)
     client.generate_video = _video_call("generate")
     client.edit_video = _video_call("edit")
     client.analyze = _text_result(analysis="A red square.", image_path="x")
@@ -211,6 +267,15 @@ def _success_calls(inputs: Path) -> list[tuple[str, dict[str, Any]]]:
                 "prompt": "watercolor",
                 "edit_mode": "style_transfer",
             },
+        ),
+        ("generate_svg", {"prompt": "minimalist jazz festival poster"}),
+        (
+            "decompose_layers",
+            {"image_path": str(image), "layers": ["foreground subject", "title"]},
+        ),
+        (
+            "segment_objects",
+            {"image_path": str(image), "objects": ["red espresso machine"]},
         ),
         ("batch_generate", {"prompts": ["one", "two"]}),
         ("generate_video", {"prompt": "a red bicycle"}),
@@ -395,6 +460,9 @@ async def test_billed_failures_are_error_results(
         "remove_background",
         "upscale",
         "advanced_edit",
+        "generate_svg",
+        "decompose_layers",
+        "segment_objects",
         "generate_video",
         "edit_video",
         "analyze",
@@ -928,6 +996,9 @@ FILE_TOOL_METHODS = {
     "remove_background": "remove_background",
     "upscale_image": "upscale",
     "advanced_edit": "advanced_edit",
+    "generate_svg": "generate_svg",
+    "decompose_layers": "decompose_layers",
+    "segment_objects": "segment_objects",
     "batch_generate": "generate",
     "generate_video": "generate_video",
     "edit_video": "edit_video",
@@ -956,8 +1027,8 @@ async def _details(client: Client, generation_id: str) -> dict[str, Any]:
     return entry
 
 
-def test_history_covers_the_nine_file_tools() -> None:
-    assert len(HISTORY_TOOLS) == 9
+def test_history_covers_the_twelve_file_tools() -> None:
+    assert len(HISTORY_TOOLS) == 12
     assert all(TOOL_CATALOG[name].writes_history for name in HISTORY_TOOLS)
     assert set(FILE_TOOL_METHODS) == set(HISTORY_TOOLS) - {"transform_image"}
 
@@ -988,9 +1059,15 @@ async def test_every_file_tool_logs_its_success(
                 assert entry["error"] is None, name
                 assert entry["output_paths"], name
                 assert entry["timestamp"].endswith("+00:00"), name
-            if "images" in payload and name != "batch_generate":
+            if "images" in payload and name not in ("batch_generate", "generate_svg"):
                 entry = await _details(client, ids[0])
                 assert entry["output_paths"] == [i["path"] for i in payload["images"]]
+            if name == "generate_svg":
+                entry = await _details(client, ids[0])
+                assert entry["output_paths"] == [
+                    payload["svg_path"],
+                    payload["preview_image"]["path"],
+                ]
             if name in ("generate_video", "edit_video"):
                 entry = await _details(client, ids[0])
                 assert entry["output_paths"] == [payload["video_path"]]
@@ -998,7 +1075,7 @@ async def test_every_file_tool_logs_its_success(
     edit = history.list_entries(tool_filter="edit_image")[0]
     assert edit["params"]["prompt"] == "make it blue"
     assert edit["model"] == "gemini-nano-banana-2.1"
-    assert history.count() == 10  # batch_generate logs each of its 2 prompts
+    assert history.count() == 13  # batch_generate logs each of its 2 prompts
 
 
 @pytest.mark.asyncio
@@ -1043,7 +1120,7 @@ async def test_every_file_tool_logs_its_failure(
         page = await client.call_tool("list_history", {"limit": 100})
     assert page.structured_content is not None
     entries = page.structured_content["entries"]
-    assert len(entries) == 10
+    assert len(entries) == 13
     assert {e["success"] for e in entries} == {False}
     assert {e["tool"] for e in entries} == set(HISTORY_TOOLS)
 

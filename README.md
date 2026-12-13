@@ -254,13 +254,16 @@ A tool given an `output_filename` that already exists fails before calling Googl
 
 | Tool | Description |
 |------|-------------|
-| `generate_image` | Generate images from text (model choice, quality presets, standard and panoramic aspect ratios, parallel multi-image) |
-| `edit_image` | Modify existing images with text prompts |
-| `remove_background` | Remove image background (subject on flat white, no alpha channel) |
+| `generate_image` | Generate images from text (model choice, quality presets, native RGBA transparency, 8K & custom WxH dimensions, standard and panoramic aspect ratios, parallel multi-image) |
+| `edit_image` | Modify existing images with text prompts (supports alpha-preserving RGBA edits on Nano Banana 3) |
+| `remove_background` | Remove image background — returns true RGBA transparency by default via `gemini-nano-banana-3` (`transparent=false` for flat white / JPEG) |
 | `transform_image` | Crop, resize, rotate, flip, blur, sharpen, grayscale, or watermark |
 | `batch_generate` | Generate up to 10 images in parallel from multiple prompts (all inputs checked before any call; each prompt logged to history with its own `generation_id`) |
-| `upscale_image` | Generative upscale to the next 1K/2K/4K tier (re-render with a Gemini image model) |
-| `advanced_edit` | Inpainting, outpainting, background swap, style transfer, product shots (prompt-driven, optional mask guidance) |
+| `upscale_image` | Direct upsampling to 2K/4K/8K on `gemini-nano-banana-3` (preserving aspect ratio and composition), or generative re-render up to 4K on earlier models |
+| `advanced_edit` | Inpainting, outpainting, background swap, style transfer, product shots (`mask_mode="hard"` binary PNG masks on Nano Banana 3, or `"soft"` semantic guidance) |
+| `generate_svg` | Generate editable layered SVGs (T2SVG or I2SVG) with live `<text>` and `<g>` layers plus a composite PNG preview via `gemini-nano-banana-3` |
+| `decompose_layers` | Split an image into 3-6 registered full-canvas PNG layers (opaque inpainted background + transparent RGBA foregrounds) via `gemini-nano-banana-3` |
+| `segment_objects` | Extract 1-6 named objects onto transparent RGBA PNG cutouts (with optional visual markup image for crowded scenes) via `gemini-nano-banana-3` |
 | `generate_video` | Generate 3-15s MP4 video + stereo audio via `gemini-omni-1.2-flash` (`360p`/`720p`/`1080p`/`4K`, frame interpolation, up to 6 reference images) |
 | `edit_video` | Edit, extend (3-10s up to 30s), or upscale video clips via `gemini-omni-1.2-flash` |
 
@@ -274,7 +277,7 @@ A tool given an `output_filename` that already exists fails before calling Googl
 | `compare_images` | Compare 2-10 images for differences |
 | `evaluate_image` | Calibrated `noul` (yes/no), `choice` (A/B/N), and `score` rubric QA on 1-10 images via `gemini-decision-1` (Gemini API `v1beta`) |
 
-Analysis tools and `optimize_prompt` accept a `model` override and optional `thinking_level` (`minimal`, `low`, `medium`, `high`, `xhigh`). The default is `gemini-3.5-flash-lite`; use `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-3.8-flash`, or `gemini-3.6-flash` for harder OCR or reasoning.
+Analysis tools and `optimize_prompt` accept a `model` override and optional `thinking_level` (`minimal`, `low`, `medium`, `high`, `xhigh`). The default is `gemini-3.5-flash-lite`; use `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.8-flash`, or `gemini-3.6-flash` for harder OCR or reasoning (`gemini-4-argon` is deprecated and routes to `gemini-4-carbon` with a warning).
 
 ### Utility
 
@@ -342,7 +345,7 @@ Every tool declares MCP annotations so hosts can decide when to ask for confirma
 | Read-only, local | `estimate_cost`, `list_templates`, `apply_template`, `list_history`, `get_generation_details`, `list_available_models`, `get_server_info` |
 | Read-only, sends data to Google | `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt` |
 | Writes new files, calls Google | `batch_generate` |
-| Can replace a file named by `output_filename` when `overwrite=true`, calls Google | `generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `generate_video`, `edit_video` |
+| Can replace a file named by `output_filename` / `output_prefix` when `overwrite=true`, calls Google | `generate_image`, `edit_image`, `remove_background`, `upscale_image`, `advanced_edit`, `generate_svg`, `decompose_layers`, `segment_objects`, `generate_video`, `edit_video` |
 | Can replace a file named by `output_filename` when `overwrite=true`, local | `transform_image` |
 
 Tools that call Google carry the `billed` tag, and every tool has one group tag (`generation`, `video`, `analysis`, `utility` or `history`). Read-only analysis tools may run without a confirmation prompt in some hosts even though they upload the image and are billed: see [Tool annotations](docs/configuration.md#tool-annotations).
@@ -359,16 +362,17 @@ PixelForge supports **per-request model switching** with stable Gemini image mod
 
 | Use case | Model | Why |
 |----------|-------|-----|
-| General use (default) | `gemini-nano-banana-2.1` | 1K/2K/4K, `web` + `web_and_image` grounding, `thinking_level` (`minimal`/`medium`/`high`), 1:4/4:1/1:8/8:1, up to 14 image refs + `reference_video`. $0.0336/img at 1K |
+| Flagship (default) | `gemini-nano-banana-3` | 1K/2K/4K/8K + custom WxH, native RGBA transparency, layer decomposition, object segmentation, direct upsampling, hard binary PNG masks, layered SVGs, `web` + `web_and_image` grounding, `thinking_level`, panoramic ratios, up to 14 refs + `reference_video`. $0.0336/img at 1K, $0.3402 at 8K |
+| Previous flagship (1K-4K) | `gemini-nano-banana-2.1` | High-efficiency 1K/2K/4K, `web` + `web_and_image` grounding, `thinking_level`, panoramic ratios, up to 14 refs + `reference_video`. $0.0336/img at 1K |
 | Fastest, cheapest | `gemini-3.1-flash-lite-image` | 1K only, no panoramic, no grounding, supports `reference_video`. $0.0336/img |
 | Max text fidelity | `gemini-3-pro-image` | Best text rendering, complex multi-turn edits, `web` grounding. $0.134/img at 1K/2K |
-| Deprecated (`0.5K` tier) | `gemini-3.1-flash-image` | Deprecated 2026-10-06 (use `gemini-nano-banana-2.1`); still active for `0.5K` rapid iteration ($0.045/img at 0.5K) |
+| Deprecated (`0.5K` tier) | `gemini-3.1-flash-image` | Deprecated 2026-10-06 (use `gemini-nano-banana-3`); still active for `0.5K` rapid iteration ($0.045/img at 0.5K) |
 
 `gemini-2.5-flash-image` is deprecated (shutdown announced for `2027-03-15`) and remains only for existing setups; use `gemini-3.1-flash-lite-image` instead. Retired preview IDs (`gemini-2.5-flash-image-preview`, `gemini-2.0-flash-preview-image-generation`, `imagen-4.0-*`) fail fast with a migration hint.
 
-`0.5K` is `gemini-3.1-flash-image` only and is sent to the API as `512px`. `generate_image` rejects a size the chosen model cannot output.
+`0.5K` is `gemini-3.1-flash-image` only and is sent to the API as `512px`. `8K` and `custom_dimensions` are `gemini-nano-banana-3` only. `generate_image` rejects a size the chosen model cannot output.
 
-`upscale_image` and `advanced_edit` re-render with `gemini-nano-banana-2.1` unless `model` is set. `upscale_image` outputs the smallest of 1K/2K/4K that covers the source times the factor (capped at 4K) and needs a model with 2K/4K output (`gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, or `gemini-3-pro-image`); `gemini-3.1-flash-lite-image` is rejected. Both tools pin the nearest aspect ratio the model supports; models without panoramic output get a standard ratio and a warning.
+`upscale_image` uses native direct upsampling (`task="UPSCALE"`, up to `8K`) on `gemini-nano-banana-3` (default), preserving exact aspect ratio and composition with zero thinking tokens billed (`8K` requires at least a `2K` source). Earlier models (`gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, `gemini-3-pro-image`) fall back to generative re-rendering up to `4K`; `gemini-3.1-flash-lite-image` is rejected. `advanced_edit` supports `mask_mode="hard"` binary PNG masks on `gemini-nano-banana-3` (opaque base image up to 2K) or `mask_mode="soft"` semantic guidance across models.
 
 ### Analysis Models (text)
 
@@ -377,12 +381,11 @@ Used by `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, and
 | Model | Notes |
 |-------|-------|
 | `gemini-3.5-flash-lite` (default) | Everyday low-cost analysis; $0.30 in / $2.50 out per 1M tokens |
-| `gemini-3.6-flash` | Balanced Gemini 3.6 workhorse; $0.75 in / $3.75 out per 1M tokens |
-| `gemini-3.8-flash` | Strong OCR & detection; $0.75 in / $3.75 out per 1M tokens |
+| `gemini-3.6-flash` | Balanced Gemini 3.6 workhorse; $0.75/$3.75 per 1M tokens through 2026-12-31 ($1.50/$7.50 starting 2027-01-01) |
+| `gemini-3.8-flash` | Strong OCR & detection; $0.75/$3.75 per 1M tokens through 2026-12-31 ($1.50/$7.50 starting 2027-01-01) |
 | `gemini-4-hydrogen` | Gemini 4 daily driver (`thinking_level` up to `xhigh`); $1.50 in / $7.50 out per 1M tokens |
 | `gemini-4-neon` | Dense OCR, diagrams, charts & UI (`thinking_level` up to `xhigh`); $3.00 in / $15.00 out per 1M tokens |
-| `gemini-4-argon` | Token-efficient frontier Gemini 4 reasoning (`low`/`medium`/`high`); $4.00 in / $20.00 out per 1M tokens |
-| `gemini-4-carbon` | Strongest Gemini 4 multimodal reasoning (`low`/`medium`/`high`); $4.00 in / $20.00 out per 1M tokens |
+| `gemini-4-carbon` | Strongest Gemini 4 multimodal reasoning (`low`/`medium`/`high`); $4.00 in / $20.00 out per 1M tokens (`gemini-4-argon` is deprecated and routes here) |
 
 ### Quality Presets
 
@@ -390,7 +393,7 @@ Instead of choosing a model manually, use quality presets:
 
 ```
 generate_image(prompt="...", quality="fast")      # gemini-3.1-flash-lite-image
-generate_image(prompt="...", quality="balanced")   # gemini-nano-banana-2.1 + 1K
+generate_image(prompt="...", quality="balanced")   # gemini-nano-banana-3 + 1K
 generate_image(prompt="...", quality="quality")    # gemini-3-pro-image + 2K
 ```
 
@@ -413,7 +416,7 @@ generate_image(prompt="...", quality="quality")    # gemini-3-pro-image + 2K
 | `1:8` | Extra tall panoramic* |
 | `8:1` | Extra wide panoramic* |
 
-\* Panoramic ratios require `gemini-nano-banana-2.1` or `gemini-3.1-flash-image`
+\* Panoramic ratios require `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, or `gemini-3.1-flash-image`
 
 ## Troubleshooting
 
