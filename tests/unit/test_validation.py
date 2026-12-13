@@ -69,6 +69,7 @@ from pixelforge_mcp.utils.validation import (
     check_model_thinking_level,
     supported_aspect_ratios,
     supported_image_sizes,
+    validate_hard_mask_pair,
 )
 from tests.unit.images import write_image
 
@@ -2051,32 +2052,9 @@ class TestNanoBanana3Validation:
             mask_mode="hard",
         )
         assert ok_data.mask_mode == "hard"
+        validate_hard_mask_pair(str(base), str(mask))
 
-        # All-black mask rejected
-        black_mask = tmp_path / "black.png"
-        Image.new("L", (600, 600), 0).save(black_mask, "PNG")
-        with pytest.raises(ValidationError, match="editable white pixels"):
-            AdvancedEditInput(
-                image_path=str(base),
-                prompt="swap",
-                edit_mode="inpaint_insertion",
-                mask_path=str(black_mask),
-                mask_mode="hard",
-            )
-
-        # Transparent base image rejected
-        rgba_base = tmp_path / "rgba.png"
-        Image.new("RGBA", (600, 600), (100, 100, 100, 0)).save(rgba_base, "PNG")
-        with pytest.raises(ValidationError, match="opaque base image"):
-            AdvancedEditInput(
-                image_path=str(rgba_base),
-                prompt="swap",
-                edit_mode="inpaint_insertion",
-                mask_path=str(mask),
-                mask_mode="hard",
-            )
-
-        # JPEG mask rejected
+        # JPEG mask rejected at header check inside AdvancedEditInput
         jpg_mask = tmp_path / "mask.jpg"
         mask_img.convert("RGB").save(jpg_mask, "JPEG")
         with pytest.raises(ValidationError, match="lossless PNG mask"):
@@ -2088,18 +2066,28 @@ class TestNanoBanana3Validation:
                 mask_mode="hard",
             )
 
+        # All-black mask rejected by off-loop pixel check
+        black_mask = tmp_path / "black.png"
+        Image.new("L", (600, 600), 0).save(black_mask, "PNG")
+        with pytest.raises(ValueError, match="editable white pixels"):
+            validate_hard_mask_pair(str(base), str(black_mask))
+
+        # Transparent base image rejected by off-loop pixel check
+        rgba_base = tmp_path / "rgba.png"
+        Image.new("RGBA", (600, 600), (100, 100, 100, 0)).save(rgba_base, "PNG")
+        with pytest.raises(ValueError, match="opaque base image"):
+            validate_hard_mask_pair(str(rgba_base), str(mask))
+
         # Mismatched dimensions rejected
         small_mask = tmp_path / "small.png"
         m2 = Image.new("L", (512, 512), 255)
         m2.save(small_mask, "PNG")
-        with pytest.raises(ValidationError, match="must match"):
-            AdvancedEditInput(
-                image_path=str(base),
-                prompt="swap",
-                edit_mode="inpaint_insertion",
-                mask_path=str(small_mask),
-                mask_mode="hard",
-            )
+        with pytest.raises(ValueError, match="must match"):
+            validate_hard_mask_pair(str(base), str(small_mask))
+
+        # Unreadable file raises ValueError (never raw OSError)
+        with pytest.raises(ValueError, match="Cannot read mask image"):
+            validate_hard_mask_pair(str(base), str(tmp_path / "missing.png"))
 
     def test_generate_svg_input(self, tmp_path):
         img = tmp_path / "poster.png"

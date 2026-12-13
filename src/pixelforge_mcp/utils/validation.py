@@ -873,35 +873,46 @@ def _validate_mask_mode(v: str) -> str:
     return v
 
 
-def _validate_hard_mask_pair(base_path: str, mask_path: str) -> None:
-    """Enforce Nano Banana 3 binary PNG mask requirements before any API call."""
-    with PILImage.open(mask_path) as mask_raw:
-        if mask_raw.format != "PNG":
-            raise ValueError(
-                "mask_mode='hard' requires a lossless PNG mask "
-                f"(got {mask_raw.format or 'unknown'})."
-            )
-        mask_oriented = ImageOps.exif_transpose(mask_raw)
-        mask_size = mask_oriented.size
-        mask_gray = mask_oriented.convert("L")
-        _, max_val = mask_gray.getextrema()
-        if not isinstance(max_val, (int, float)) or max_val <= 127:
-            raise ValueError(
-                "Binary mask has no editable white pixels (>127). "
-                "White marks regions to edit; black marks preserved regions."
-            )
+def validate_hard_mask_pair(base_path: str, mask_path: str) -> None:
+    """Enforce Nano Banana 3 binary PNG mask requirements before any API call.
 
-    with PILImage.open(base_path) as base_raw:
-        base_oriented = ImageOps.exif_transpose(base_raw)
-        base_size = base_oriented.size
-        if base_oriented.mode in ("RGBA", "LA", "PA"):
-            alpha = base_oriented.getchannel("A")
-            min_alpha, _ = alpha.getextrema()
-            if isinstance(min_alpha, (int, float)) and min_alpha < 255:
+    Decodes image pixels to verify EXIF-oriented dimensions, opacity, and
+    mask polarity: call this from a worker thread (``asyncio.to_thread``),
+    never directly on the event loop.
+    """
+    try:
+        with PILImage.open(mask_path) as mask_raw:
+            if mask_raw.format != "PNG":
                 raise ValueError(
-                    "mask_mode='hard' requires a fully opaque base image "
-                    "(transparent pixels are rejected by the API)."
+                    "mask_mode='hard' requires a lossless PNG mask "
+                    f"(got {mask_raw.format or 'unknown'})."
                 )
+            mask_oriented = ImageOps.exif_transpose(mask_raw)
+            mask_size = mask_oriented.size
+            mask_gray = mask_oriented.convert("L")
+            _, max_val = mask_gray.getextrema()
+            if not isinstance(max_val, (int, float)) or max_val <= 127:
+                raise ValueError(
+                    "Binary mask has no editable white pixels (>127). "
+                    "White marks regions to edit; black marks preserved regions."
+                )
+    except (OSError, PILImage.DecompressionBombError) as e:
+        raise ValueError(f"Cannot read mask image: {mask_path}") from e
+
+    try:
+        with PILImage.open(base_path) as base_raw:
+            base_oriented = ImageOps.exif_transpose(base_raw)
+            base_size = base_oriented.size
+            if base_oriented.mode in ("RGBA", "LA", "PA"):
+                alpha = base_oriented.getchannel("A")
+                min_alpha, _ = alpha.getextrema()
+                if isinstance(min_alpha, (int, float)) and min_alpha < 255:
+                    raise ValueError(
+                        "mask_mode='hard' requires a fully opaque base image "
+                        "(transparent pixels are rejected by the API)."
+                    )
+    except (OSError, PILImage.DecompressionBombError) as e:
+        raise ValueError(f"Cannot read base image: {base_path}") from e
 
     if base_size != mask_size:
         raise ValueError(
@@ -2322,7 +2333,19 @@ class AdvancedEditInput(BaseModel):
                     f"{effective} does not support mask_mode='hard'. "
                     f"Use {DEFAULT_MODEL} or mask_mode='soft'."
                 )
-            _validate_hard_mask_pair(self.image_path, self.mask_path)
+            # Header-only format check stays safe on the event loop; full pixel
+            # checks (EXIF orientation, opacity, white pixels) run off-loop via
+            # asyncio.to_thread(validate_hard_mask_pair, ...) in the handler.
+            try:
+                with PILImage.open(self.mask_path) as mask_hdr:
+                    mask_fmt = mask_hdr.format
+            except (OSError, PILImage.DecompressionBombError) as e:
+                raise ValueError(f"Cannot read mask image: {self.mask_path}") from e
+            if mask_fmt != "PNG":
+                raise ValueError(
+                    "mask_mode='hard' requires a lossless PNG mask "
+                    f"(got {mask_fmt or 'unknown'})."
+                )
         return self
 
 

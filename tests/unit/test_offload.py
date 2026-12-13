@@ -436,3 +436,43 @@ async def test_concurrent_history_writes_keep_every_entry(tmp_path: Path) -> Non
     assert history.count() == 20
     on_disk = json.loads((tmp_path / ".pixelforge_history.json").read_text())
     assert sorted(e["params"]["i"] for e in on_disk) == list(range(20))
+
+
+@pytest.mark.asyncio
+async def test_hard_mask_pixel_check_runs_off_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """advanced_edit(mask_mode='hard') runs pixel validation in a worker thread."""
+    from pixelforge_mcp import server as server_module
+    from pixelforge_mcp.utils.validation import validate_hard_mask_pair
+
+    base = tmp_path / "base.png"
+    mask = tmp_path / "mask.png"
+    Image.new("RGB", (600, 600), (100, 100, 100)).save(base, "PNG")
+    Image.new("L", (600, 600), 0).save(mask, "PNG")  # all black -> rejected
+
+    threads: List[int] = []
+
+    def spy(base_path: str, mask_path: str) -> None:
+        threads.append(threading.get_ident())
+        validate_hard_mask_pair(base_path, mask_path)
+
+    monkeypatch.setattr(server_module, "validate_hard_mask_pair", spy)
+    mock_client = Mock()
+    mock_client.advanced_edit = AsyncMock(side_effect=AssertionError("billed"))
+    monkeypatch.setattr(server_module, "get_api_client", lambda: mock_client)
+
+    result = await server_module.advanced_edit(
+        image_path=str(base),
+        prompt="swap mug",
+        edit_mode="inpaint_insertion",
+        mask_path=str(mask),
+        mask_mode="hard",
+    )
+
+    assert threads and threading.get_ident() not in threads
+    assert getattr(result, "is_error", False) is True
+    assert "editable white pixels" in (result.structured_content or {}).get(
+        "message", ""
+    )
+    mock_client.advanced_edit.assert_not_called()

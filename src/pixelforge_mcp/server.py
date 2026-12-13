@@ -146,6 +146,7 @@ from .utils.validation import (
     VideoReferenceImagesParam,
     VideoResolutionParam,
     WatermarkPositionParam,
+    validate_hard_mask_pair,
 )
 
 # Logging is configured in main(), never at import, so code that imports or
@@ -1670,8 +1671,7 @@ async def upscale_image(
         if inputs.background is not None:
             upscale_kwargs["background"] = inputs.background
         await _progress(0, 1, _rendering_message(inputs.model or DEFAULT_MODEL))
-        async with _heartbeat("Upscaling image"):
-            result = await client.upscale(**upscale_kwargs)
+        result = await client.upscale(**upscale_kwargs)
         await _progress(1, 1, "Finished")
 
         if result.success:
@@ -1765,6 +1765,14 @@ async def advanced_edit(
             output_format=output_format,
             thinking_level=thinking_level,
         )
+
+        if inputs.mask_mode == "hard" and inputs.mask_path:
+            try:
+                await asyncio.to_thread(
+                    validate_hard_mask_pair, inputs.image_path, inputs.mask_path
+                )
+            except ValueError as e:
+                return _fail(f"Invalid input: mask_path: {e}")
 
         output_path = generate_output_path(
             filename=inputs.output_filename,

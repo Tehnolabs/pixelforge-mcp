@@ -26,7 +26,15 @@ This document defines repository-specific invariants and domain conventions for 
 Verify model names and wire formats against `validation.py` and `api_client.py` before flagging unfamiliar identifiers:
 
 - **Dual backend support:** Most tools run against both the Gemini Developer API (`GOOGLE_API_KEY` / `GEMINI_API_KEY` / `GOOGLE_GENERATIVE_AI_API_KEY`) and Vertex AI (`GOOGLE_CLOUD_PROJECT` + ADC). Verify backend-specific behavior when touching client initialization, auth precedence, or endpoint selection.
-- **`v1` vs `v1beta` routing:** Stable `v1` is the default API version. `_beta_api_version()` selects `v1beta` only when preview features require it (`thinking_level`, `SearchTypes` image search grounding, `reference_video`, `decisions`, and `interactions`).
+- **`v1` vs `v1beta` routing:** Stable `v1` is the default API version. `_beta_api_version()` selects `v1beta` on the Gemini Developer API (leaving `None` on Vertex AI so Vertex uses `v1`/`v1beta1` at `locations/global`) for `decisions`, `interactions`, and Nano Banana 3 beta image fields (`background`, `task`, `8K`, `custom_dimensions`, `Part.image_metadata`) via per-call `GenerateContentConfig.http_options` (`_nb3_http_options`).
+- **Nano Banana 3 (`gemini-nano-banana-3`):**
+  - Default image model and `quality="balanced"` preset. Rejects `temperature`, `topP`, `topK`, `seed`, and `logprobs` with HTTP 400: omit `temperature` on `NO_TEMPERATURE_MODELS`.
+  - `_extract_images` and `_extract_svg_and_preview` must skip interim thought parts (`getattr(part, "thought", None) is True`) and never pass `image/svg+xml` bytes to Pillow.
+  - `ImageConfig.image_output_options` is Vertex-only (`_ImageConfig_to_mldev` rejects it on Gemini API).
+  - Direct upsampling (`task="UPSCALE"`) uses `generateContent` (not Interactions), takes image-only `contents` (no text prompt, no `aspect_ratio`), supports `2K`/`4K`/`8K`, and requires >=2K input for `8K`.
+  - Hard binary masks (`mask_mode="hard"`) tag `Part.image_metadata` (`BASE_IMAGE` / `MASK`), cap at 2K, require a lossless PNG mask matching EXIF-oriented dimensions of an opaque base image with >=1 white pixel, and run pixel inspection off the event loop (`asyncio.to_thread(validate_hard_mask_pair, ...)`).
+  - `decompose_layers` must leave `background` unset (`AUTO`) so Layer 0 stays opaque while foreground layers return RGBA PNGs.
+  - Never mix fixed-total `_progress(0, 1)`/`(1, 1)` with `_heartbeat` (`10, 20, ...`) in the same handler: progress values must stay strictly increasing.
 - **Decisions API (`gemini-decision-1`):**
   - Called via `client.aio.decisions.create` on `v1beta` (Gemini API only; Vertex AI must raise a clear configuration error).
   - Valid Google Decisions API question types are `"noul"` (calibrated yes/no belief in nouls), `"choice"`, and `"score"` (`DECISION_QUESTION_TYPES` in `validation.py`) — `"noul"` is intentional, not a typo for `"bool"`.
@@ -36,6 +44,7 @@ Verify model names and wire formats against `validation.py` and `api_client.py` 
   - `duration` in `VideoResponseFormat` is accepted for generation and `task="extend"`, and rejected by the API when `task="edit"`.
 - **Multimodal analysis (`gemini-4-*` / `gemini-3.6-flash`):**
   - `_call_text_model()` intentionally omits a hardcoded `temperature` override so Gemini 4 thinking models retain their calibrated default sampling.
+  - Deprecated text model IDs live in `DEPRECATED_ANALYSIS_ALIASES`, not active `ANALYSIS_MODELS`.
   - Image-only models (`IMAGE_MODELS`) must be rejected on text/analysis tools with a clear error message.
 
 ## 3. Security & Input Validation
