@@ -1,6 +1,6 @@
 [project]
 name = "pixelforge-mcp"
-version = "0.12.0"
+version = "0.13.0"
 description = "MCP server for image and video generation, editing and analysis with Google Gemini models"
 authors = [{name = "Ahmed Al-Eryani", email = "ahmed@tehnolabs.com"}]
 readme = "README.md"
@@ -24,7 +24,7 @@ classifiers = [
 dependencies = [
     "certifi>=2026.11.20",
     "fastmcp>=4.2.6,<5.0.0",
-    "google-genai>=3.6.1,<4.0.0",
+    "google-genai>=3.9.0,<4.0.0",
     # icons.py imports mcp.types; declare the package that is imported
     # rather than relying on fastmcp's server extra to install it.
     "mcp>=2.3.0,<3.0.0",

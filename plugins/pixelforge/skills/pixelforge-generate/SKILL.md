@@ -1,7 +1,7 @@
 ---
 name: pixelforge-generate
 description: Generates a new image from a text brief with the PixelForge MCP server (Gemini image models), from preset and aspect ratio choice through prompt writing, cost check, generation, verification and one-change-per-pass refinement. Use whenever the user wants a picture made from words, such as "generate an image", "create a logo", "make a hero image", "draw an illustration", "render a product shot", "give me three variations", "concept art", "banner", "poster", "sticker", or hands over a prompt and asks for the image. Also use before any batch of images so cost and model limits are checked first.
-allowed-tools: mcp__plugin_pixelforge_pixelforge__generate_image mcp__plugin_pixelforge_pixelforge__generate_video mcp__plugin_pixelforge_pixelforge__batch_generate mcp__plugin_pixelforge_pixelforge__optimize_prompt mcp__plugin_pixelforge_pixelforge__list_templates mcp__plugin_pixelforge_pixelforge__apply_template mcp__plugin_pixelforge_pixelforge__estimate_cost mcp__plugin_pixelforge_pixelforge__list_available_models mcp__plugin_pixelforge_pixelforge__analyze_image mcp__plugin_pixelforge_pixelforge__extract_text mcp__plugin_pixelforge_pixelforge__edit_image
+allowed-tools: mcp__plugin_pixelforge_pixelforge__generate_image mcp__plugin_pixelforge_pixelforge__generate_svg mcp__plugin_pixelforge_pixelforge__generate_video mcp__plugin_pixelforge_pixelforge__batch_generate mcp__plugin_pixelforge_pixelforge__optimize_prompt mcp__plugin_pixelforge_pixelforge__list_templates mcp__plugin_pixelforge_pixelforge__apply_template mcp__plugin_pixelforge_pixelforge__estimate_cost mcp__plugin_pixelforge_pixelforge__list_available_models mcp__plugin_pixelforge_pixelforge__analyze_image mcp__plugin_pixelforge_pixelforge__extract_text mcp__plugin_pixelforge_pixelforge__edit_image
 ---
 
 # Generate an image from text
@@ -66,15 +66,18 @@ for diagrams and slide visuals `pixelforge-diagrams`; for a recurring character 
 
 | Need | Call |
 |---|---|
-| Everyday image, no text | `quality="balanced"` (gemini-nano-banana-2.1 at 1K) |
+| Everyday image, no text | `quality="balanced"` (gemini-nano-banana-3 at 1K) |
 | Draft, placeholder, many cheap images | `quality="fast"` (gemini-3.1-flash-lite-image, 1K only) |
-| Text in the image, faces, brand assets | `quality="quality"` (gemini-3-pro-image at 2K) |
-| 2K or 4K on the default model | `model="gemini-nano-banana-2.1"`, `image_size="2K"` or `"4K"` |
-| Panoramic ratio (`1:4`, `4:1`, `1:8`, `8:1`) | `model="gemini-nano-banana-2.1"` |
+| Text in the image, faces, brand assets | `quality="quality"` (gemini-3-pro-image at 2K) or `gemini-nano-banana-3` at `2K` |
+| Transparent RGBA cutout / sticker / game icon | `model="gemini-nano-banana-3"`, `background="transparent"`, `output_format="png"` (never mention "checkerboard" or "white background" in the prompt) |
+| Exact custom pixel size (`512x512` to `2048x2048`) | `model="gemini-nano-banana-3"`, `custom_dimensions="1200x630"` (omit `aspect_ratio` and `image_size`) |
+| 2K, 4K, or 8K on the default model | `model="gemini-nano-banana-3"`, `image_size="2K"`, `"4K"`, or `"8K"` |
+| Editable layered SVG poster or graphic | `generate_svg` (`gemini-nano-banana-3`, returns `.svg` + PNG preview) |
+| Panoramic ratio (`1:4`, `4:1`, `1:8`, `8:1`) | `model="gemini-nano-banana-3"` or `gemini-nano-banana-2.1` |
 | Small 0.5K drafts | `model="gemini-3.1-flash-image"`, `image_size="0.5K"` (deprecated except for 0.5K) |
 | Style, character, or video references | `reference_images=[...]` or `reference_video="..."`; see `pixelforge-characters` |
-| Real-world facts or visual references | `grounding="web"` or `grounding="web_and_image"` on `gemini-nano-banana-2.1` |
-| Complex layout with many elements | `quality="quality"` (gemini-3-pro-image, thinking always on); or `thinking_level="high"` on `gemini-nano-banana-2.1` |
+| Real-world facts or visual references | `grounding="web"` or `grounding="web_and_image"` on `gemini-nano-banana-3` |
+| Complex layout with many elements | `quality="quality"` (gemini-3-pro-image, thinking always on); or `thinking_level="high"` on `gemini-nano-banana-3` |
 | Short video clip with stereo audio (3-15s) | `generate_video` (`gemini-omni-1.2-flash`, `16:9` or `9:16`, `360p`/`720p`/`1080p`/`4K`, optional `first_frame_image` / `last_frame_image` or up to 6 `reference_images`) |
 
 A preset fixes the tier: `balanced` is always 1K and `quality` always 2K, whatever
@@ -96,25 +99,13 @@ A preset fixes the tier: `balanced` is always 1K and `quality` always 2K, whatev
 
 ## Gotchas
 
-- No transparency, ever. Output is opaque even as PNG; a prompt asking for a transparent
-  background yields white, a flat colour or a drawn checkerboard. For a cutout, generate
-  on a solid key colour the subject does not contain and key it outside the server.
-- Text in images needs `gemini-3-pro-image`, the exact words in double quotes inside the
-  prompt, a font description, and an `extract_text` round-trip afterwards. Draft the copy
-  before the prompt; fix one wrong label per `edit_image` pass.
-- Panoramic ratios are honoured only by `gemini-nano-banana-2.1` and
-  `gemini-3.1-flash-image`. Other models, including both the `fast` and `quality`
-  presets, render a standard shape with no error.
-- `image_size` limits are enforced when `model` is set: `0.5K` only on `gemini-3.1-flash-image`;
-  `gemini-3.1-flash-lite-image` is `1K` only, so `quality="fast"` with `image_size="2K"`
-  is rejected; `2K` and `4K` need gemini-nano-banana-2.1, gemini-3.1-flash-image or
-  gemini-3-pro-image.
-- `gemini-3.1-flash-lite-image` is also not optimized for reference images or multi-turn
-  edits; switch model when either matters.
-- `generate_image` and `edit_image` support `grounding="web"` (Nano Banana 2.1, 3.1 Flash Image, 3 Pro Image) and `grounding="web_and_image"` (Nano Banana 2.1, 3.1 Flash Image), returning `grounding_sources` when grounded; `gemini-3.1-flash-lite-image` and `batch_generate` have no grounding.
-- Prefer `thinking_level` (`"minimal"`, `"medium"`, `"high"`) over `thinking_budget` on `gemini-nano-banana-2.1`; `thinking_level` and `thinking_budget` are mutually exclusive, and `gemini-3-pro-image` has thinking always on.
-- `reference_images` takes up to 14 paths on gemini-nano-banana-2.1 and
-  gemini-3.1-flash-image and 6 on gemini-3-pro-image; `reference_video` accepts a local `.mp4`/`.mov`/`.webm` file or YouTube `https://` URL on `gemini-nano-banana-2.1` and `gemini-3.1-flash-lite-image` (not `gemini-3-pro-image`).
+- Native alpha transparency is supported on `gemini-nano-banana-3` via `background="transparent"` with `output_format="png"` or `"webp"` (`"jpeg"` is rejected). Never write "checkerboard", "white background", or "solid background" in the prompt when requesting transparency. Earlier models always output opaque pixels.
+- Text in images needs `gemini-3-pro-image` or `gemini-nano-banana-3` at `2K` (or `generate_svg` for live editable text), the exact words in double quotes inside the prompt, a font description, and an `extract_text` round-trip afterwards.
+- Panoramic ratios are honoured by `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, and `gemini-3.1-flash-image`. Other models render a standard shape with no error.
+- `image_size` limits are enforced per model: `8K` and `custom_dimensions` are `gemini-nano-banana-3` only; `0.5K` is `gemini-3.1-flash-image` only; `gemini-3.1-flash-lite-image` is `1K` only.
+- `gemini-nano-banana-3` omits `temperature` (use `thinking_level` in `"minimal"`, `"medium"`, `"high"` instead).
+- `generate_image` and `edit_image` support `grounding="web"` (Nano Banana 3, 2.1, 3.1 Flash Image, 3 Pro Image) and `grounding="web_and_image"` (Nano Banana 3, 2.1, 3.1 Flash Image), returning `grounding_sources` when grounded; `gemini-3.1-flash-lite-image` and `batch_generate` have no grounding.
+- `reference_images` takes up to 14 paths on `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, and `gemini-3.1-flash-image` (6 on `gemini-3-pro-image`); `reference_video` accepts a local `.mp4`/`.mov`/`.webm` file or YouTube `https://` URL on `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, and `gemini-3.1-flash-lite-image` (not `gemini-3-pro-image`).
 - "No image returned (finish_reason=...)" means the model answered with text or a filter
   stopped it. Start the prompt with "Create an image of" and remove ambiguous phrasing.
   "Content blocked by safety filter" on a harmless prompt: reword, then retry with

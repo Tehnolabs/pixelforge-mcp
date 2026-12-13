@@ -34,6 +34,7 @@ from pixelforge_mcp.timeouts import (
 )
 
 from .validation import (
+    ALPHA_TRANSPARENCY_MODELS,
     DEFAULT_ANALYSIS_MODEL,
     DEFAULT_DECISION_MODEL,
     DEFAULT_MODEL,
@@ -41,8 +42,12 @@ from .validation import (
     DEPRECATED_ANALYSIS_ALIASES,
     DEPRECATED_MODEL_ALIASES,
     DEPRECATED_VIDEO_ALIASES,
+    DIRECT_UPSCALE_MODELS,
     IMAGE_SIZE_PIXELS,
+    MIN_8K_UPSCALE_AREA_PX,
+    MIN_8K_UPSCALE_LONG_EDGE_PX,
     MODEL_THINKING_LEVELS,
+    NO_TEMPERATURE_MODELS,
     RETIRED_MODEL_DATES,
     RETIRED_MODELS,
     RETIRED_VIDEO_MODELS,
@@ -357,12 +362,48 @@ class ImagenAPIClient:
         """Return 'v1beta' on the Gemini Developer API, or None on Vertex AI.
 
         google-genai 3.x defaults the Gemini Developer API to v1, while
-        endpoints such as Decisions and Interactions are served on v1beta
-        (and on Vertex AI through its default v1beta1 project/location prefix).
+        endpoints such as Decisions, Interactions, and Nano Banana 3 beta
+        image fields (background, task, 8K, custom WxH, image_metadata) are
+        served on v1beta (and on Vertex AI through its default project/location
+        prefix).
         """
         if self.backend == BACKEND_GEMINI_API:
             return "v1beta"
         return None
+
+    def _nb3_http_options(self, *, long_timeout: bool = False) -> Any:
+        """Per-call HttpOptions for Nano Banana 3 v1beta / long-running tasks."""
+        timeout_sec = (
+            max(self.http_timeout_sec, self.video_http_timeout_sec)
+            if long_timeout
+            else self.http_timeout_sec
+        )
+        attempts = VIDEO_RETRY_ATTEMPTS if long_timeout else RETRY_ATTEMPTS
+        return self._http_options(
+            api_version=self._beta_api_version(),
+            timeout_sec=timeout_sec,
+            attempts=attempts,
+        )
+
+    @staticmethod
+    def _sdk_background(background: Optional[str]) -> Optional[Any]:
+        """Map a tool-facing background mode string to types.Background."""
+        if not background:
+            return None
+        from google.genai import types
+
+        return getattr(types.Background, background.upper(), None)
+
+    def _vertex_png_output_options(self) -> Optional[Any]:
+        """Request PNG output via image_output_options on Vertex AI only.
+
+        The SDK rejects image_output_options in Gemini Developer API mode.
+        """
+        if self.backend != BACKEND_VERTEX_AI:
+            return None
+        from google.genai import types
+
+        return types.ImageConfigImageOutputOptions(mime_type="image/png")
 
     def _build_genai_client(self, http_options: Any) -> Any:
         """Create a google-genai client for the active backend."""
@@ -729,11 +770,12 @@ class ImagenAPIClient:
 
     @staticmethod
     def _extract_images(response: Any) -> Tuple[List[Image.Image], Optional[str]]:
-        """Return the images in a response, or the reason none came back.
+        """Return non-thought raster images in a response, or the reason none came back.
 
         A response can carry no candidates, a candidate without content,
         or content whose parts are None (for example when generation was
-        stopped by an image safety filter).
+        stopped by an image safety filter). Interim thought images
+        (``part.thought == True``) and SVG parts are skipped.
         """
         candidate = response.candidates[0] if response.candidates else None
         content = getattr(candidate, "content", None) if candidate else None
@@ -742,9 +784,15 @@ class ImagenAPIClient:
         images: List[Image.Image] = []
         undecodable = 0
         for part in parts:
-            if getattr(part, "inline_data", None) and part.inline_data.data:
+            if getattr(part, "thought", None) is True:
+                continue
+            inline = getattr(part, "inline_data", None)
+            if inline and inline.data:
+                mime = getattr(inline, "mime_type", None)
+                if isinstance(mime, str) and "svg" in mime.lower():
+                    continue
                 try:
-                    images.append(Image.open(BytesIO(part.inline_data.data)))
+                    images.append(Image.open(BytesIO(inline.data)))
                 except UnidentifiedImageError:
                     undecodable += 1
         if images:
@@ -760,11 +808,67 @@ class ImagenAPIClient:
         if undecodable:
             reason += f"; {undecodable} undecodable image part(s)"
         for part in parts:
+            if getattr(part, "thought", None) is True:
+                continue
             text = getattr(part, "text", None)
             if text:
                 reason += f": {text.strip()[:200]}"
                 break
         return [], reason
+
+    @staticmethod
+    def _extract_svg_and_preview(
+        response: Any,
+    ) -> Tuple[Optional[bytes], Optional[bytes], Optional[str]]:
+        """Extract (svg_bytes, preview_png_bytes, error_reason) from SVG_LAYERING.
+
+        Inspects ``part.inline_data.mime_type`` directly so SVG XML bytes are
+        never passed to Pillow. Skips ``part.thought`` parts.
+        """
+        candidate = response.candidates[0] if response.candidates else None
+        content = getattr(candidate, "content", None) if candidate else None
+        parts = getattr(content, "parts", None) or []
+
+        svg_bytes: Optional[bytes] = None
+        preview_bytes: Optional[bytes] = None
+        for part in parts:
+            if getattr(part, "thought", None) is True:
+                continue
+            inline = getattr(part, "inline_data", None)
+            if not inline or not inline.data:
+                continue
+            raw = (
+                bytes(inline.data)
+                if isinstance(inline.data, (bytes, bytearray))
+                else str(inline.data).encode("utf-8")
+            )
+            mime_raw = getattr(inline, "mime_type", None)
+            mime = mime_raw.lower() if isinstance(mime_raw, str) else ""
+            if "svg" in mime:
+                if svg_bytes is None:
+                    svg_bytes = raw
+            elif mime.startswith("image/") or raw.startswith(b"\x89PNG"):
+                if preview_bytes is None:
+                    preview_bytes = raw
+
+        if svg_bytes is not None or preview_bytes is not None:
+            return svg_bytes, preview_bytes, None
+
+        finish = getattr(candidate, "finish_reason", None) if candidate else None
+        finish_name = getattr(finish, "name", None)
+        if not isinstance(finish_name, str):
+            finish_name = str(finish) if isinstance(finish, str) else "unknown"
+        if candidate is None:
+            finish_name = "no candidates"
+        reason = f"No SVG or preview image returned (finish_reason={finish_name})"
+        for part in parts:
+            if getattr(part, "thought", None) is True:
+                continue
+            text = getattr(part, "text", None)
+            if text:
+                reason += f": {text.strip()[:200]}"
+                break
+        return None, None, reason
 
     @staticmethod
     def _sdk_image_size(image_size: Optional[str]) -> Optional[str]:
@@ -817,12 +921,71 @@ class ImagenAPIClient:
         )
 
     @staticmethod
-    def _size_tier_for_edge(long_edge: int) -> str:
-        """Smallest 1K/2K/4K tier whose longest edge covers ``long_edge``."""
-        for tier in ("1K", "2K", "4K"):
+    def _size_tier_for_edge(long_edge: int, *, allow_8k: bool = False) -> str:
+        """Smallest 1K/2K/4K (or 8K) tier whose longest edge covers ``long_edge``."""
+        tiers = ("1K", "2K", "4K", "8K") if allow_8k else ("1K", "2K", "4K")
+        for tier in tiers:
             if long_edge <= IMAGE_SIZE_PIXELS[tier]:
                 return tier
-        return "4K"
+        return tiers[-1]
+
+    @staticmethod
+    def _save_raw_bytes(data: bytes, output_path: Path) -> int:
+        """Write raw bytes atomically in a worker thread and return byte count."""
+        write_atomically(output_path, lambda fh: fh.write(data))
+        return len(data)
+
+    @classmethod
+    async def _save_multi_images(
+        cls,
+        images: Sequence[Image.Image],
+        output_paths: Sequence[Path],
+        suffix_prefix: str,
+        model: str,
+        index_key: str,
+    ) -> List[str]:
+        """Save extracted images into pre-claimed paths without clobbering extras."""
+        saved_paths: List[str] = []
+        base = output_paths[0]
+        stem = base.stem.removesuffix(f"{suffix_prefix}0")
+        for idx, img in enumerate(images):
+            if idx < len(output_paths):
+                target = output_paths[idx]
+            else:
+                target = base.parent / f"{stem}{suffix_prefix}{idx}.png"
+                while target.exists():
+                    target = (
+                        base.parent
+                        / f"{stem}{suffix_prefix}{idx}_{secrets.token_hex(3)}.png"
+                    )
+            await asyncio.to_thread(
+                cls._save_image,
+                img,
+                target,
+                "png",
+                {"model": model, index_key: idx},
+            )
+            saved_paths.append(str(target))
+        return saved_paths
+
+    @staticmethod
+    def _load_tagged_image_part(
+        path: Path | str, reference_type: str
+    ) -> Tuple[Any, Tuple[int, int]]:
+        """Read a local image as a Part tagged with ImageMetadata.reference_type.
+
+        Reads the whole file: call from a worker thread.
+        """
+        from google.genai import types
+
+        data = Path(path).read_bytes()
+        mime_type, size = detected_image_mime_type(data)
+        ref_enum = getattr(types.ImageReferenceType, reference_type.upper())
+        part = types.Part(
+            inline_data=types.Blob(data=data, mime_type=mime_type),
+            image_metadata=types.ImageMetadata(reference_type=ref_enum),
+        )
+        return part, size
 
     @staticmethod
     def _save_image(
@@ -1028,6 +1191,8 @@ class ImagenAPIClient:
         temperature: Optional[float] = None,
         safety_setting: Optional[str] = None,
         image_size: Optional[str] = None,
+        custom_dimensions: Optional[str] = None,
+        background: Optional[str] = None,
         person_generation: Optional[str] = None,
         reference_images: Optional[List[str]] = None,
         output_format: str = "png",
@@ -1045,10 +1210,17 @@ class ImagenAPIClient:
 
             # Build ImageConfig
             image_config_params: Dict[str, Any] = {}
-            if aspect_ratio:
-                image_config_params["aspect_ratio"] = aspect_ratio
-            if image_size:
-                image_config_params["image_size"] = self._sdk_image_size(image_size)
+            if custom_dimensions:
+                image_config_params["image_size"] = custom_dimensions
+            else:
+                if aspect_ratio:
+                    image_config_params["aspect_ratio"] = aspect_ratio
+                if image_size:
+                    image_config_params["image_size"] = self._sdk_image_size(image_size)
+            if background:
+                bg_enum = self._sdk_background(background)
+                if bg_enum is not None:
+                    image_config_params["background"] = bg_enum
             # NOTE: person_generation is NOT passed to ImageConfig.
             # The Gemini API (generate_content) does not support it —
             # the SDK raises ValueError in _ImageConfig_to_mldev().
@@ -1057,7 +1229,15 @@ class ImagenAPIClient:
             config_params: Dict[str, Any] = {
                 "response_modalities": ["IMAGE"],
             }
-            if temperature is not None:
+            temp_warning: Optional[str] = None
+            if model in NO_TEMPERATURE_MODELS:
+                # Nano Banana 3 rejects temperature with HTTP 400 INVALID_ARGUMENT.
+                if temperature is not None and temperature != 0.7:
+                    temp_warning = (
+                        f"{model} does not accept 'temperature' (omitted); "
+                        "use 'thinking_level' to tune quality and latency."
+                    )
+            elif temperature is not None:
                 config_params["temperature"] = temperature
             if image_config_params:
                 config_params["image_config"] = types.ImageConfig(**image_config_params)
@@ -1076,6 +1256,13 @@ class ImagenAPIClient:
             grounding_tools = self._build_image_grounding_tools(grounding)
             if grounding_tools is not None:
                 config_params["tools"] = grounding_tools
+
+            needs_beta = bool(background or custom_dimensions or image_size == "8K")
+            long_timeout = image_size in ("4K", "8K")
+            if needs_beta or long_timeout:
+                config_params["http_options"] = self._nb3_http_options(
+                    long_timeout=long_timeout
+                )
 
             config = types.GenerateContentConfig(**config_params)
 
@@ -1102,6 +1289,8 @@ class ImagenAPIClient:
             images, no_image_reason = self._extract_images(response)
 
             if images:
+                reported_temp = None if model in NO_TEMPERATURE_MODELS else temperature
+                effective_size = custom_dimensions or image_size
                 await asyncio.to_thread(
                     self._save_image,
                     images[0],
@@ -1110,21 +1299,23 @@ class ImagenAPIClient:
                     {
                         "prompt": prompt,
                         "model": model or self.model_name,
-                        "aspect_ratio": aspect_ratio,
-                        "temperature": temperature,
+                        "aspect_ratio": None if custom_dimensions else aspect_ratio,
+                        "temperature": reported_temp,
                         "timestamp": datetime.now().isoformat(),
                     },
                 )
                 data: Dict[str, Any] = {
                     "model": model,
-                    "aspect_ratio": aspect_ratio,
-                    "temperature": temperature,
-                    "image_size": image_size,
+                    "aspect_ratio": None if custom_dimensions else aspect_ratio,
+                    "temperature": reported_temp,
+                    "image_size": effective_size,
                     "person_generation": None,
                     "reference_images_count": (
                         len(reference_images) if reference_images else 0
                     ),
                 }
+                if background:
+                    data["background"] = background
                 if thinking_level:
                     data["thinking_level"] = thinking_level
                 if reference_video:
@@ -1138,6 +1329,8 @@ class ImagenAPIClient:
                 warnings: List[str] = []
                 if alias_warning:
                     warnings.append(alias_warning)
+                if temp_warning:
+                    warnings.append(temp_warning)
                 if person_generation:
                     warnings.append(
                         f"person_generation='{person_generation}' is accepted"
@@ -1161,7 +1354,14 @@ class ImagenAPIClient:
                 )
 
         except Exception as e:
-            error_msg = self._classify_error(e)
+            error_msg = self._classify_error(
+                e,
+                attempts=(
+                    VIDEO_RETRY_ATTEMPTS
+                    if image_size in ("4K", "8K")
+                    else RETRY_ATTEMPTS
+                ),
+            )
             logger.error(f"SDK image generation failed: {error_msg}", exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
 
@@ -1174,6 +1374,8 @@ class ImagenAPIClient:
         model: Optional[str] = None,
         safety_setting: Optional[str] = None,
         image_size: Optional[str] = None,
+        custom_dimensions: Optional[str] = None,
+        background: Optional[str] = None,
         person_generation: Optional[str] = None,
         reference_images: Optional[List[str]] = None,
         output_format: str = "png",
@@ -1204,6 +1406,8 @@ class ImagenAPIClient:
             temperature=temperature,
             safety_setting=safety_setting,
             image_size=image_size,
+            custom_dimensions=custom_dimensions,
+            background=background,
             person_generation=person_generation,
             reference_images=reference_images,
             output_format=output_format,
@@ -1225,6 +1429,8 @@ class ImagenAPIClient:
         thinking_level: Optional[str] = None,
         grounding: Optional[str] = None,
         reference_video: Optional[str] = None,
+        background: Optional[str] = None,
+        image_size: Optional[str] = None,
     ) -> GenerationResult:
         """Edit an existing image with a text prompt via direct SDK."""
         use_model = model or self.model_name
@@ -1252,14 +1458,40 @@ class ImagenAPIClient:
             config_params: Dict[str, Any] = {
                 "response_modalities": ["IMAGE"],
             }
-            if temperature is not None:
+            temp_warning: Optional[str] = None
+            if use_model in NO_TEMPERATURE_MODELS:
+                if temperature is not None and temperature != 0.7:
+                    temp_warning = (
+                        f"{use_model} does not accept 'temperature' (omitted); "
+                        "use 'thinking_level' to tune quality and latency."
+                    )
+            elif temperature is not None:
                 config_params["temperature"] = temperature
+
+            image_config_params: Dict[str, Any] = {}
+            if image_size:
+                image_config_params["image_size"] = self._sdk_image_size(image_size)
+            if background:
+                bg_enum = self._sdk_background(background)
+                if bg_enum is not None:
+                    image_config_params["background"] = bg_enum
+            if image_config_params:
+                config_params["image_config"] = types.ImageConfig(**image_config_params)
+
             thinking_cfg = self._build_thinking_config(thinking_level=thinking_level)
             if thinking_cfg is not None:
                 config_params["thinking_config"] = thinking_cfg
             grounding_tools = self._build_image_grounding_tools(grounding)
             if grounding_tools is not None:
                 config_params["tools"] = grounding_tools
+
+            needs_beta = bool(background or image_size == "8K")
+            long_timeout = image_size in ("4K", "8K")
+            if needs_beta or long_timeout:
+                config_params["http_options"] = self._nb3_http_options(
+                    long_timeout=long_timeout
+                )
+
             config = types.GenerateContentConfig(**config_params)
 
             # Call Gemini API with image + edit prompt
@@ -1282,8 +1514,14 @@ class ImagenAPIClient:
                 )
                 edit_data: Dict[str, Any] = {
                     "model": use_model,
-                    "temperature": temperature,
+                    "temperature": (
+                        None if use_model in NO_TEMPERATURE_MODELS else temperature
+                    ),
                 }
+                if background:
+                    edit_data["background"] = background
+                if image_size:
+                    edit_data["image_size"] = image_size
                 if thinking_level:
                     edit_data["thinking_level"] = thinking_level
                 if reference_video:
@@ -1294,8 +1532,13 @@ class ImagenAPIClient:
                     edit_data["grounding_sources"] = grounding_sources
                 elif grounding_sources:
                     edit_data["grounding_sources"] = grounding_sources
+                warnings: List[str] = []
                 if alias_warning:
-                    edit_data["warnings"] = [alias_warning]
+                    warnings.append(alias_warning)
+                if temp_warning:
+                    warnings.append(temp_warning)
+                if warnings:
+                    edit_data["warnings"] = warnings
                 return GenerationResult(
                     success=True,
                     output=f"Image edited successfully at {output_path}",
@@ -1310,7 +1553,14 @@ class ImagenAPIClient:
                 )
 
         except Exception as e:
-            error_msg = self._classify_error(e)
+            error_msg = self._classify_error(
+                e,
+                attempts=(
+                    VIDEO_RETRY_ATTEMPTS
+                    if image_size in ("4K", "8K")
+                    else RETRY_ATTEMPTS
+                ),
+            )
             logger.error(f"Image editing failed: {error_msg}", exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
 
@@ -1632,26 +1882,54 @@ class ImagenAPIClient:
         image_path: Path,
         output_path: Path,
         output_format: str = "png",
+        transparent: bool = True,
+        model: Optional[str] = None,
     ) -> GenerationResult:
         """Remove background from an image via direct SDK.
 
-        Delegates to edit() with a fixed background-removal prompt.
+        Uses native RGBA alpha transparency on gemini-nano-banana-3 when
+        ``transparent=True``, or falls back to a flat opaque white background
+        when ``transparent=False``.
         """
-        result = await self.edit(
-            prompt=(
+        use_model = model or self.model_name
+        resolved_model, _ = self._resolve_deprecated_alias(use_model)
+
+        if transparent:
+            prompt = (
+                "Extract only the main subject onto a transparent background. "
+                "Keep the subject at its original scale, position, lighting, "
+                "and fine edge detail. Remove all other objects and the entire "
+                "background."
+            )
+            background: Optional[str] = "transparent"
+        else:
+            prompt = (
                 "Remove the background completely. Keep only the "
                 "main subject, unchanged, on a plain pure-white "
                 "background."
-            ),
+            )
+            background = (
+                "opaque" if resolved_model in ALPHA_TRANSPARENCY_MODELS else None
+            )
+
+        result = await self.edit(
+            prompt=prompt,
             input_path=image_path,
             output_path=output_path,
+            model=model,
             output_format=output_format,
+            background=background,
         )
         # Adjust response for remove_background semantics
         if result.success:
             result.output = f"Background removed. Saved to {output_path}"
-            warnings = (result.data or {}).get("warnings")
-            result.data = {"image_path": str(output_path)}
+            prev = result.data or {}
+            warnings = prev.get("warnings")
+            result.data = {
+                "image_path": str(output_path),
+                "model": prev.get("model") or resolved_model,
+                "background": "transparent" if transparent else "opaque",
+            }
             if warnings:
                 result.data["warnings"] = warnings
         elif result.error == "No images generated":
@@ -1705,25 +1983,30 @@ class ImagenAPIClient:
 
     @staticmethod
     def _upscale_target(
-        width: int, height: int, upscale_factor: str
+        width: int,
+        height: int,
+        upscale_factor: str,
+        *,
+        allow_8k: bool = False,
     ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         """Choose the output size tier for an upscale.
 
         Returns (image_size, warning, error). The tier is the smallest of
-        1K/2K/4K whose longest edge covers ``longest edge * factor``,
-        capped at 4K.
+        1K/2K/4K (or 8K when allow_8k=True) whose longest edge covers
+        ``longest edge * factor``, capped at the maximum supported tier.
         """
         factor = UPSCALE_FACTORS[upscale_factor]
         long_edge = max(width, height)
         wanted = long_edge * factor
-        tier = ImagenAPIClient._size_tier_for_edge(wanted)
+        tier = ImagenAPIClient._size_tier_for_edge(wanted, allow_8k=allow_8k)
         tier_px = IMAGE_SIZE_PIXELS[tier]
+        max_label = "8K (8192px)" if allow_8k else "4K (4096px)"
         if tier_px <= long_edge:
             return (
                 None,
                 None,
                 f"Image is already {long_edge}px on its longest edge; the "
-                "maximum output is 4K (4096px).",
+                f"maximum output is {max_label}.",
             )
         warning = None
         if wanted > tier_px:
@@ -1740,17 +2023,23 @@ class ImagenAPIClient:
         upscale_factor: str = "x2",
         output_format: str = "png",
         model: Optional[str] = None,
+        target_size: Optional[str] = None,
+        background: Optional[str] = None,
     ) -> GenerationResult:
-        """Upscale an image by re-rendering it at a higher size tier.
+        """Upscale via direct upsampling on Nano Banana 3 or generative fallback.
 
-        The source image is passed as a reference together with an
-        instruction to reproduce it exactly; the model outputs 2K or 4K.
+        On gemini-nano-banana-3, sends an image-only request with
+        ``ImageConfig(task=ImageTask.UPSCALE, image_size="2K"|"4K"|"8K")`` via
+        generateContent, preserving exact aspect ratio and composition with
+        zero thinking tokens billed. Other models re-render with an upscale
+        instruction capped at 4K.
         """
         use_model = model or DEFAULT_MODEL
         retired = self._retired_model_error(use_model)
         if retired is not None:
             return retired
         use_model, alias_warning = self._resolve_deprecated_alias(use_model)
+        is_direct = use_model in DIRECT_UPSCALE_MODELS
 
         try:
             from google.genai import types
@@ -1758,11 +2047,19 @@ class ImagenAPIClient:
             source, (width, height) = await asyncio.to_thread(
                 self._load_image_part, image_path
             )
-            image_size, cap_warning, error = self._upscale_target(
-                width, height, upscale_factor
-            )
-            if error or image_size is None:
-                return GenerationResult(success=False, output="", error=error)
+            cap_warning: Optional[str] = None
+            if target_size is not None:
+                image_size = target_size.upper()
+            else:
+                computed_size, cap_warning, error = self._upscale_target(
+                    width, height, upscale_factor, allow_8k=is_direct
+                )
+                if error or computed_size is None:
+                    return GenerationResult(success=False, output="", error=error)
+                image_size = computed_size
+                if is_direct and image_size == "1K":
+                    # Direct upsampling supports 2K/4K/8K only.
+                    image_size = "2K"
 
             supported = supported_image_sizes(use_model)
             if supported is not None and image_size not in supported:
@@ -1775,23 +2072,60 @@ class ImagenAPIClient:
                     ),
                 )
 
-            aspect_ratio = self._nearest_aspect_ratio(width, height, use_model)
-            ratio_warning = self._aspect_ratio_warning(
-                width, height, aspect_ratio, use_model
-            )
-            client = self._get_genai_client()
-            config = types.GenerateContentConfig(
-                response_modalities=["IMAGE"],
-                image_config=types.ImageConfig(
-                    aspect_ratio=aspect_ratio,
-                    image_size=self._sdk_image_size(image_size),
-                ),
-            )
-            response = await client.aio.models.generate_content(
-                model=use_model,
-                contents=[source, UPSCALE_INSTRUCTION],
-                config=config,
-            )
+            if is_direct:
+                if image_size == "8K" and not (
+                    width * height > MIN_8K_UPSCALE_AREA_PX
+                    or max(width, height) >= MIN_8K_UPSCALE_LONG_EDGE_PX
+                ):
+                    return GenerationResult(
+                        success=False,
+                        output="",
+                        error=(
+                            f"Direct 8K upsampling requires at least a 2K input "
+                            f"(>2.1 MP or longest edge >= 4096px; got "
+                            f"{width}x{height}). Upscale to 2K first, then "
+                            "upscale the 2K output to 8K."
+                        ),
+                    )
+                direct_image_cfg: Dict[str, Any] = {
+                    "task": types.ImageTask.UPSCALE,
+                    "image_size": self._sdk_image_size(image_size),
+                }
+                if background:
+                    bg_enum = self._sdk_background(background)
+                    if bg_enum is not None:
+                        direct_image_cfg["background"] = bg_enum
+                client = self._get_genai_client()
+                config = types.GenerateContentConfig(
+                    response_modalities=["IMAGE"],
+                    image_config=types.ImageConfig(**direct_image_cfg),
+                    http_options=self._nb3_http_options(long_timeout=True),
+                )
+                # Direct upsampling requires image-only input (no text prompt,
+                # no aspect_ratio).
+                response = await client.aio.models.generate_content(
+                    model=use_model,
+                    contents=[source],
+                    config=config,
+                )
+            else:
+                aspect_ratio = self._nearest_aspect_ratio(width, height, use_model)
+                ratio_warning = self._aspect_ratio_warning(
+                    width, height, aspect_ratio, use_model
+                )
+                client = self._get_genai_client()
+                config = types.GenerateContentConfig(
+                    response_modalities=["IMAGE"],
+                    image_config=types.ImageConfig(
+                        aspect_ratio=aspect_ratio,
+                        image_size=self._sdk_image_size(image_size),
+                    ),
+                )
+                response = await client.aio.models.generate_content(
+                    model=use_model,
+                    contents=[source, UPSCALE_INSTRUCTION],
+                    config=config,
+                )
 
             blocked = self._check_safety_block(response)
             if blocked is not None:
@@ -1809,13 +2143,27 @@ class ImagenAPIClient:
             await asyncio.to_thread(
                 self._save_image, result_img, output_path, output_format
             )
-            warnings: List[str] = [GENERATIVE_UPSCALE_WARNING]
+            warnings: List[str] = []
+            if not is_direct:
+                warnings.append(GENERATIVE_UPSCALE_WARNING)
             if cap_warning:
                 warnings.append(cap_warning)
-            if ratio_warning:
+            if not is_direct and ratio_warning:
                 warnings.append(ratio_warning)
             if alias_warning:
                 warnings.append(alias_warning)
+            data: Dict[str, Any] = {
+                "upscale_factor": upscale_factor,
+                "model": use_model,
+                "method": "direct_upsampling" if is_direct else "generative",
+                "image_size": image_size,
+                "source_size": [width, height],
+                "output_size": list(result_img.size),
+                "image_path": str(output_path),
+                "warnings": warnings,
+            }
+            if background:
+                data["background"] = background
             return GenerationResult(
                 success=True,
                 output=(
@@ -1823,20 +2171,13 @@ class ImagenAPIClient:
                     f"{output_path}"
                 ),
                 image_paths=[str(output_path)],
-                data={
-                    "upscale_factor": upscale_factor,
-                    "model": use_model,
-                    "method": "generative",
-                    "image_size": image_size,
-                    "source_size": [width, height],
-                    "output_size": list(result_img.size),
-                    "image_path": str(output_path),
-                    "warnings": warnings,
-                },
+                data=data,
             )
 
         except Exception as e:
-            error_msg = self._classify_error(e)
+            error_msg = self._classify_error(
+                e, attempts=VIDEO_RETRY_ATTEMPTS if is_direct else RETRY_ATTEMPTS
+            )
             logger.error(f"Upscaling failed: {error_msg}", exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
 
@@ -1847,6 +2188,7 @@ class ImagenAPIClient:
         edit_mode: str,
         output_path: Path,
         mask_path: Optional[Path] = None,
+        mask_mode: str = "soft",
         output_format: str = "png",
         model: Optional[str] = None,
         thinking_level: Optional[str] = None,
@@ -1854,7 +2196,11 @@ class ImagenAPIClient:
         """Mode-driven editing (inpaint, outpaint, background swap, ...).
 
         Each mode wraps the prompt in an instruction tuned for that edit.
-        An optional mask is sent as a second image that guides the model.
+        When ``mask_path`` is provided with ``mask_mode="hard"`` on
+        gemini-nano-banana-3, tags the base image and binary PNG mask with
+        ``Part.image_metadata`` (``BASE_IMAGE`` / ``MASK``) so unmasked pixels
+        are strongly preserved. Otherwise passes the mask as soft semantic
+        guidance.
         """
         template = EDIT_MODE_INSTRUCTIONS.get(edit_mode)
         if template is None:
@@ -1869,43 +2215,66 @@ class ImagenAPIClient:
         if retired is not None:
             return retired
         use_model, alias_warning = self._resolve_deprecated_alias(use_model)
+        use_hard_mask = bool(mask_path and mask_mode == "hard")
 
         try:
             from google.genai import types
 
-            loaded = await self._image_parts(
-                [image_path, mask_path] if mask_path else [image_path]
-            )
-            source, (width, height) = loaded[0]
-
-            # Match the source resolution where the model allows it.
-            image_size = self._size_tier_for_edge(max(width, height))
-            supported = supported_image_sizes(use_model)
-            if supported is not None and image_size not in supported:
-                image_size = supported[-1]
-
-            image_config_params: Dict[str, Any] = {
-                "image_size": self._sdk_image_size(image_size),
-            }
             ratio_warning: Optional[str] = None
-            if edit_mode != "outpaint":
-                aspect_ratio = self._nearest_aspect_ratio(width, height, use_model)
-                image_config_params["aspect_ratio"] = aspect_ratio
-                ratio_warning = self._aspect_ratio_warning(
-                    width, height, aspect_ratio, use_model
-                )
-
-            contents: List[Any] = [source]
-            if mask_path:
-                contents.append(loaded[1][0])
-                contents.append(MASK_INSTRUCTION)
-            contents.append(template.format(prompt=prompt))
-
-            client = self._get_genai_client()
             adv_config_params: Dict[str, Any] = {
                 "response_modalities": ["IMAGE"],
-                "image_config": types.ImageConfig(**image_config_params),
             }
+
+            if use_hard_mask and mask_path is not None:
+                base_part, (width, height) = await asyncio.to_thread(
+                    self._load_tagged_image_part, image_path, "BASE_IMAGE"
+                )
+                mask_part, _ = await asyncio.to_thread(
+                    self._load_tagged_image_part, mask_path, "MASK"
+                )
+                image_size = self._size_tier_for_edge(max(width, height))
+                # Hard mask outputs always match BASE_IMAGE dimensions;
+                # passing 4K/8K returns HTTP 400.
+                contents: List[Any] = [
+                    base_part,
+                    mask_part,
+                    template.format(prompt=prompt),
+                ]
+                adv_config_params["http_options"] = self._nb3_http_options(
+                    long_timeout=False
+                )
+            else:
+                loaded = await self._image_parts(
+                    [image_path, mask_path] if mask_path else [image_path]
+                )
+                source, (width, height) = loaded[0]
+
+                # Match the source resolution where the model allows it.
+                image_size = self._size_tier_for_edge(max(width, height))
+                supported = supported_image_sizes(use_model)
+                if supported is not None and image_size not in supported:
+                    image_size = supported[-1]
+
+                image_config_params: Dict[str, Any] = {
+                    "image_size": self._sdk_image_size(image_size),
+                }
+                if edit_mode != "outpaint":
+                    aspect_ratio = self._nearest_aspect_ratio(width, height, use_model)
+                    image_config_params["aspect_ratio"] = aspect_ratio
+                    ratio_warning = self._aspect_ratio_warning(
+                        width, height, aspect_ratio, use_model
+                    )
+
+                contents = [source]
+                if mask_path:
+                    contents.append(loaded[1][0])
+                    contents.append(MASK_INSTRUCTION)
+                contents.append(template.format(prompt=prompt))
+                adv_config_params["image_config"] = types.ImageConfig(
+                    **image_config_params
+                )
+
+            client = self._get_genai_client()
             thinking_cfg = self._build_thinking_config(thinking_level=thinking_level)
             if thinking_cfg is not None:
                 adv_config_params["thinking_config"] = thinking_cfg
@@ -1931,7 +2300,7 @@ class ImagenAPIClient:
                 self._save_image, result_img, output_path, output_format
             )
             warnings: List[str] = []
-            if mask_path:
+            if mask_path and not use_hard_mask:
                 warnings.append(MASK_GUIDANCE_WARNING)
             if ratio_warning:
                 warnings.append(ratio_warning)
@@ -1940,11 +2309,13 @@ class ImagenAPIClient:
             data: Dict[str, Any] = {
                 "edit_mode": edit_mode,
                 "model": use_model,
-                "method": "generative",
+                "method": "hard_mask" if use_hard_mask else "generative",
                 "mask_used": mask_path is not None,
                 "image_size": image_size,
                 "image_path": str(output_path),
             }
+            if mask_path:
+                data["mask_mode"] = "hard" if use_hard_mask else "soft"
             if warnings:
                 data["warnings"] = warnings
             return GenerationResult(
@@ -1957,6 +2328,393 @@ class ImagenAPIClient:
         except Exception as e:
             error_msg = self._classify_error(e)
             logger.error(f"Advanced edit failed: {error_msg}", exc_info=True)
+            return GenerationResult(success=False, output="", error=error_msg)
+
+    # ------------------------------------------------------------------
+    # Nano Banana 3 native tools: SVG layering, layer decomposition, segmentation
+    # ------------------------------------------------------------------
+
+    async def generate_svg(
+        self,
+        prompt: str,
+        svg_path: Path,
+        preview_path: Path,
+        input_image_path: Optional[Path] = None,
+        aspect_ratio: Optional[str] = None,
+        image_size: str = "2K",
+        custom_dimensions: Optional[str] = None,
+        thinking_level: Optional[str] = None,
+        model: Optional[str] = None,
+    ) -> GenerationResult:
+        """Generate an editable layered SVG + composite PNG preview via NB3."""
+        use_model = model or DEFAULT_MODEL
+        retired = self._retired_model_error(use_model)
+        if retired is not None:
+            return retired
+        use_model, alias_warning = self._resolve_deprecated_alias(use_model)
+
+        try:
+            from google.genai import types
+
+            client = self._get_genai_client()
+            contents: List[Any] = []
+            if input_image_path is not None:
+                input_part, _ = await asyncio.to_thread(
+                    self._load_image_part, input_image_path
+                )
+                contents.append(input_part)
+            contents.append(prompt)
+
+            image_config_params: Dict[str, Any] = {
+                "task": types.ImageTask.SVG_LAYERING,
+                "image_size": custom_dimensions or image_size,
+            }
+            if aspect_ratio and not custom_dimensions:
+                image_config_params["aspect_ratio"] = aspect_ratio
+
+            config_params: Dict[str, Any] = {
+                "response_modalities": ["TEXT", "IMAGE"],
+                "image_config": types.ImageConfig(**image_config_params),
+                "http_options": self._nb3_http_options(long_timeout=True),
+            }
+            thinking_cfg = self._build_thinking_config(thinking_level=thinking_level)
+            if thinking_cfg is not None:
+                config_params["thinking_config"] = thinking_cfg
+
+            response = await client.aio.models.generate_content(
+                model=use_model,
+                contents=contents,
+                config=types.GenerateContentConfig(**config_params),
+            )
+
+            blocked = self._check_safety_block(response)
+            if blocked is not None:
+                return blocked
+
+            svg_bytes, preview_bytes, err_reason = self._extract_svg_and_preview(
+                response
+            )
+            if err_reason:
+                return GenerationResult(success=False, output="", error=err_reason)
+
+            saved_svg_path: Optional[str] = None
+            svg_size_bytes: Optional[int] = None
+            saved_preview_path: Optional[str] = None
+            warnings: List[str] = []
+            if alias_warning:
+                warnings.append(alias_warning)
+
+            if svg_bytes is not None:
+                svg_size_bytes = await asyncio.to_thread(
+                    self._save_raw_bytes, svg_bytes, svg_path
+                )
+                saved_svg_path = str(svg_path)
+            else:
+                warnings.append(
+                    "Model omitted the image/svg+xml part and returned only "
+                    "the flattened composite PNG preview."
+                )
+
+            if preview_bytes is not None:
+                await asyncio.to_thread(
+                    self._save_raw_bytes, preview_bytes, preview_path
+                )
+                saved_preview_path = str(preview_path)
+
+            data: Dict[str, Any] = {
+                "model": use_model,
+                "image_size": custom_dimensions or image_size,
+                "svg_fallback_only": saved_svg_path is None,
+            }
+            if aspect_ratio and not custom_dimensions:
+                data["aspect_ratio"] = aspect_ratio
+            if input_image_path is not None:
+                data["source_image"] = str(input_image_path)
+            if saved_svg_path is not None:
+                data["svg_path"] = saved_svg_path
+                data["svg_size_bytes"] = svg_size_bytes
+            if saved_preview_path is not None:
+                data["preview_path"] = saved_preview_path
+            if warnings:
+                data["warnings"] = warnings
+
+            destination = saved_svg_path or saved_preview_path or str(svg_path)
+            return GenerationResult(
+                success=True,
+                output=f"Layered SVG generated at {destination}",
+                image_paths=[saved_preview_path] if saved_preview_path else [],
+                data=data,
+            )
+
+        except Exception as e:
+            error_msg = self._classify_error(e, attempts=VIDEO_RETRY_ATTEMPTS)
+            logger.error(f"SVG generation failed: {error_msg}", exc_info=True)
+            return GenerationResult(success=False, output="", error=error_msg)
+
+    async def decompose_layers(
+        self,
+        image_path: Path,
+        layers: List[str],
+        output_paths: List[Path],
+        aspect_ratio: Optional[str] = None,
+        image_size: str = "2K",
+        thinking_level: str = "high",
+        model: Optional[str] = None,
+    ) -> GenerationResult:
+        """Decompose an image into registered background + transparent RGBA layers."""
+        use_model = model or DEFAULT_MODEL
+        retired = self._retired_model_error(use_model)
+        if retired is not None:
+            return retired
+        use_model, alias_warning = self._resolve_deprecated_alias(use_model)
+
+        try:
+            from google.genai import types
+
+            source, (width, height) = await asyncio.to_thread(
+                self._load_image_part, image_path
+            )
+            chosen_ratio = aspect_ratio or self._nearest_aspect_ratio(
+                width, height, use_model
+            )
+            ratio_warning = (
+                None
+                if aspect_ratio
+                else self._aspect_ratio_warning(width, height, chosen_ratio, use_model)
+            )
+            total_requested = len(layers) + 1
+            fg_clauses = ", ".join(
+                f"({i + 2}) {desc} isolated at its exact original position and "
+                "size on a transparent background"
+                for i, desc in enumerate(layers)
+            )
+            prompt = (
+                f"Decompose this image into {total_requested} separate "
+                "full-canvas registered layers in back-to-front order, keeping "
+                "every element at its EXACT original pixel coordinates and "
+                "scale (do not re-center, enlarge, or crop any layer): "
+                "(1) the clean, fully inpainted opaque background with all "
+                f"foreground subjects removed, and {fg_clauses}."
+            )
+
+            # Leave background unset (AUTO) so Layer 0 stays opaque while
+            # Layers 1..N return transparent RGBA PNGs.
+            image_config_params: Dict[str, Any] = {
+                "aspect_ratio": chosen_ratio,
+                "image_size": self._sdk_image_size(image_size),
+            }
+            vertex_png = self._vertex_png_output_options()
+            if vertex_png is not None:
+                image_config_params["image_output_options"] = vertex_png
+
+            config_params: Dict[str, Any] = {
+                "response_modalities": ["TEXT", "IMAGE"],
+                "image_config": types.ImageConfig(**image_config_params),
+                "http_options": self._nb3_http_options(long_timeout=True),
+            }
+            thinking_cfg = self._build_thinking_config(thinking_level=thinking_level)
+            if thinking_cfg is not None:
+                config_params["thinking_config"] = thinking_cfg
+
+            client = self._get_genai_client()
+            response = await client.aio.models.generate_content(
+                model=use_model,
+                contents=[source, prompt],
+                config=types.GenerateContentConfig(**config_params),
+            )
+
+            blocked = self._check_safety_block(response)
+            if blocked is not None:
+                return blocked
+
+            images, no_image_reason = self._extract_images(response)
+            if not images:
+                return GenerationResult(
+                    success=False,
+                    output="",
+                    error=no_image_reason or "Layer decomposition produced no layers",
+                )
+
+            saved_paths = await self._save_multi_images(
+                images,
+                output_paths,
+                suffix_prefix="_layer_",
+                model=use_model,
+                index_key="layer",
+            )
+
+            warnings: List[str] = []
+            if len(images) != total_requested:
+                warnings.append(
+                    f"Requested {total_requested} layers (1 background + "
+                    f"{len(layers)} foreground); model returned {len(images)}."
+                )
+            if ratio_warning:
+                warnings.append(ratio_warning)
+            if alias_warning:
+                warnings.append(alias_warning)
+
+            data: Dict[str, Any] = {
+                "model": use_model,
+                "image_size": image_size,
+                "aspect_ratio": chosen_ratio,
+                "layer_count": len(saved_paths),
+                "method": "layer_decomposition",
+            }
+            if warnings:
+                data["warnings"] = warnings
+            return GenerationResult(
+                success=True,
+                output=f"Decomposed image into {len(saved_paths)} layer(s)",
+                image_paths=saved_paths,
+                data=data,
+            )
+
+        except Exception as e:
+            error_msg = self._classify_error(e, attempts=VIDEO_RETRY_ATTEMPTS)
+            logger.error(f"Layer decomposition failed: {error_msg}", exc_info=True)
+            return GenerationResult(success=False, output="", error=error_msg)
+
+    async def segment_objects(
+        self,
+        image_path: Path,
+        objects: List[str],
+        output_paths: List[Path],
+        markup_image_path: Optional[Path] = None,
+        placement: str = "canvas_aligned",
+        image_size: str = "2K",
+        thinking_level: Optional[str] = None,
+        model: Optional[str] = None,
+    ) -> GenerationResult:
+        """Extract 1 to N objects onto transparent RGBA PNGs via Nano Banana 3."""
+        use_model = model or DEFAULT_MODEL
+        retired = self._retired_model_error(use_model)
+        if retired is not None:
+            return retired
+        use_model, alias_warning = self._resolve_deprecated_alias(use_model)
+        long_timeout = len(objects) > 1 or image_size == "4K"
+
+        try:
+            from google.genai import types
+
+            load_list = (
+                [image_path, markup_image_path]
+                if markup_image_path is not None
+                else [image_path]
+            )
+            loaded = await self._image_parts(load_list)
+            contents: List[Any] = [part for part, _ in loaded]
+
+            placement_text = (
+                "Center each isolated object on the canvas with even "
+                "transparent margins and preserve all fine details."
+                if placement == "centered"
+                else "Keep each object at its original canvas position, scale, "
+                "lighting, and fine edge detail."
+            )
+            if markup_image_path is not None:
+                target_list = ", ".join(objects)
+                prompt = (
+                    "Image 1 is the clean original photo. Image 2 has visual "
+                    "markup highlighting the target object(s). Extract ONLY "
+                    f"the marked target ({target_list}) from Image 1 onto a "
+                    f"transparent background. {placement_text} Do not include "
+                    "the markup or any neighboring objects."
+                )
+            elif len(objects) == 1:
+                prompt = (
+                    f"Segment and extract only {objects[0]} onto a transparent "
+                    f"background. {placement_text} Remove all other objects, "
+                    "shadows on the surface, and the background."
+                )
+            else:
+                numbered = ", ".join(
+                    f"({i + 1}) {obj}" for i, obj in enumerate(objects)
+                )
+                prompt = (
+                    f"Extract {len(objects)} separate transparent cutouts from "
+                    f"this image, returning one image per object in order: "
+                    f"{numbered}. {placement_text}"
+                )
+            contents.append(prompt)
+
+            effective_thinking = thinking_level or (
+                "high" if len(objects) > 1 else None
+            )
+            image_config_params: Dict[str, Any] = {
+                "background": types.Background.TRANSPARENT,
+                "image_size": self._sdk_image_size(image_size),
+            }
+            config_params: Dict[str, Any] = {
+                "response_modalities": (
+                    ["TEXT", "IMAGE"] if len(objects) > 1 else ["IMAGE"]
+                ),
+                "image_config": types.ImageConfig(**image_config_params),
+                "http_options": self._nb3_http_options(long_timeout=long_timeout),
+            }
+            thinking_cfg = self._build_thinking_config(
+                thinking_level=effective_thinking
+            )
+            if thinking_cfg is not None:
+                config_params["thinking_config"] = thinking_cfg
+
+            client = self._get_genai_client()
+            response = await client.aio.models.generate_content(
+                model=use_model,
+                contents=contents,
+                config=types.GenerateContentConfig(**config_params),
+            )
+
+            blocked = self._check_safety_block(response)
+            if blocked is not None:
+                return blocked
+
+            images, no_image_reason = self._extract_images(response)
+            if not images:
+                return GenerationResult(
+                    success=False,
+                    output="",
+                    error=no_image_reason or "Object segmentation produced no cutouts",
+                )
+
+            saved_paths = await self._save_multi_images(
+                images,
+                output_paths,
+                suffix_prefix="_",
+                model=use_model,
+                index_key="object_index",
+            )
+
+            warnings: List[str] = []
+            if len(images) != len(objects):
+                warnings.append(
+                    f"Requested {len(objects)} cutout(s); model returned "
+                    f"{len(images)}."
+                )
+            if alias_warning:
+                warnings.append(alias_warning)
+
+            data: Dict[str, Any] = {
+                "model": use_model,
+                "image_size": image_size,
+                "background": "transparent",
+                "object_count": len(saved_paths),
+                "method": "object_segmentation",
+            }
+            if warnings:
+                data["warnings"] = warnings
+            return GenerationResult(
+                success=True,
+                output=f"Segmented {len(saved_paths)} object cutout(s)",
+                image_paths=saved_paths,
+                data=data,
+            )
+
+        except Exception as e:
+            error_msg = self._classify_error(
+                e, attempts=VIDEO_RETRY_ATTEMPTS if long_timeout else RETRY_ATTEMPTS
+            )
+            logger.error(f"Object segmentation failed: {error_msg}", exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
 
     # ------------------------------------------------------------------
@@ -2296,20 +3054,69 @@ class ImagenAPIClient:
         temperature = {"min": 0.0, "max": 2.0, "default": 1.0}
         models: List[Dict[str, Any]] = [
             {
+                "name": "gemini-nano-banana-3",
+                "nickname": "Nano Banana 3",
+                "speed": "fast",
+                "quality": "excellent",
+                "default": True,
+                "description": "Google's flagship multimodal image model "
+                "(released 2026-12-08). Adds native RGBA transparency, layer "
+                "decomposition, object segmentation, direct 2K/4K/8K "
+                "upsampling, hard binary PNG mask editing, editable layered "
+                "SVGs, custom WxH dimensions, and 8K output at the same "
+                "1K-4K pricing as Nano Banana 2.1.",
+                "best_for": [
+                    "General-purpose generation and editing (default)",
+                    "Transparent RGBA PNG cutouts and background removal",
+                    "Editable layered SVGs (generate_svg) and raster layer "
+                    "decomposition (decompose_layers)",
+                    "Direct upsampling to 2K/4K/8K and binary PNG mask editing",
+                    "Custom WxH pixel dimensions (512x512 to 2048x2048) and "
+                    "panoramic ratios (1:4, 4:1, 1:8, 8:1)",
+                    "Grounded generation (web + Google Image Search) and up to "
+                    "14 reference images or reference video",
+                ],
+                "capabilities": {
+                    "text_rendering": "excellent",
+                    "complex_scenes": "excellent",
+                    "editing": "multi-turn + binary mask",
+                    "resolution": "1K/2K/4K/8K + custom WxH",
+                    "alpha_transparency": True,
+                    "layer_decomposition": True,
+                    "object_segmentation": True,
+                    "direct_upsampling": "2K/4K/8K",
+                    "layered_svg": True,
+                    "hard_mask_editing": True,
+                    "person_generation": False,
+                    "grounding": "web search + Google Image Search",
+                    "thinking": "minimal/medium/high",
+                    "panoramic": True,
+                    "reference_images": 14,
+                    "reference_video": True,
+                },
+                "temperature": None,
+                "pricing": {
+                    "0.5K": None,
+                    "1K": 0.0336,
+                    "2K": 0.0504,
+                    "4K": 0.113,
+                    "8K": 0.3402,
+                },
+            },
+            {
                 "name": "gemini-nano-banana-2.1",
                 "nickname": "Nano Banana 2.1",
                 "speed": "fast",
                 "quality": "excellent",
-                "default": True,
-                "description": "Google's recommended default. Excellent quality "
-                "at Flash speed with grounding, thinking levels, and "
-                "panoramic ratios.",
+                "default": False,
+                "description": "High-efficiency previous flagship with "
+                "grounding, thinking levels, panoramic ratios, and 1K-4K "
+                "output. Remains active with no announced shutdown date.",
                 "best_for": [
-                    "General-purpose generation (default)",
+                    "High-volume generation and editing up to 4K",
                     "Panoramic aspect ratios (1:4, 4:1, 1:8, 8:1)",
                     "Grounded generation (web + Google Image Search)",
                     "Multi-turn editing and up to 14 reference images",
-                    "Output up to 4K",
                 ],
                 "capabilities": {
                     "text_rendering": "excellent",
@@ -2363,10 +3170,10 @@ class ImagenAPIClient:
                 "default": False,
                 "description": "Deprecated previous-generation workhorse "
                 "(deprecated 2026-10-06; still active with unique 0.5K tier). "
-                "Prefer gemini-nano-banana-2.1 unless 0.5K is needed.",
+                "Prefer gemini-nano-banana-3 unless 0.5K is needed.",
                 "best_for": [
                     "0.5K rapid iteration tier",
-                    "Existing workflows migrating to gemini-nano-banana-2.1",
+                    "Existing workflows migrating to gemini-nano-banana-3",
                 ],
                 "capabilities": {
                     "text_rendering": "excellent",
@@ -2383,7 +3190,7 @@ class ImagenAPIClient:
                 "temperature": dict(temperature),
                 "pricing": {"0.5K": 0.045, "1K": 0.067, "2K": 0.101, "4K": 0.151},
                 "deprecated": True,
-                "replacement": "gemini-nano-banana-2.1",
+                "replacement": "gemini-nano-banana-3",
             },
             {
                 "name": "gemini-3-pro-image",
@@ -2464,7 +3271,8 @@ class ImagenAPIClient:
                 "nickname": "Gemini 3.6 Flash",
                 "default": False,
                 "description": "Balanced Gemini 3.6 workhorse with free-tier "
-                "availability and fast multimodal reasoning.",
+                "availability and fast multimodal reasoning. List rates double "
+                "to $1.50/$7.50 on 2027-01-01 (matching gemini-4-hydrogen).",
                 "best_for": [
                     "General screenshot and document understanding",
                     "Balanced speed and accuracy",
@@ -2477,7 +3285,8 @@ class ImagenAPIClient:
                 "nickname": "Gemini 3.8 Flash",
                 "default": False,
                 "description": "High-accuracy Gemini 3.8 analysis model for "
-                "hard OCR and object detection.",
+                "hard OCR and object detection. List rates double to "
+                "$1.50/$7.50 on 2027-01-01 (matching gemini-4-hydrogen).",
                 "best_for": [
                     "Hard OCR and structured extraction",
                     "Precise object detection",
@@ -2510,19 +3319,6 @@ class ImagenAPIClient:
                 ],
                 "thinking_levels": MODEL_THINKING_LEVELS["gemini-4-neon"],
                 "pricing_per_1m_tokens": {"input": 3.00, "output": 15.00},
-            },
-            {
-                "name": "gemini-4-argon",
-                "nickname": "Gemini 4 Argon",
-                "default": False,
-                "description": "Token-efficient frontier Gemini 4 reasoning "
-                "model for complex multi-step visual analysis.",
-                "best_for": [
-                    "Token-efficient deep multimodal reasoning",
-                    "Structured multi-criteria audits",
-                ],
-                "thinking_levels": MODEL_THINKING_LEVELS["gemini-4-argon"],
-                "pricing_per_1m_tokens": {"input": 4.00, "output": 20.00},
             },
             {
                 "name": "gemini-4-carbon",
@@ -2589,8 +3385,11 @@ class ImagenAPIClient:
                 "video_models": video_models,
                 "recommendation": (
                     "Use quality presets: fast (gemini-3.1-flash-lite-image), "
-                    "balanced (gemini-nano-banana-2.1, default), "
+                    "balanced (gemini-nano-banana-3, default), "
                     "quality (gemini-3-pro-image). "
+                    "gemini-nano-banana-3 adds transparent RGBA PNGs, 8K and "
+                    "custom WxH dimensions, direct upsampling, hard binary "
+                    "masks, generate_svg, decompose_layers, and segment_objects. "
                     "Analysis tools default to gemini-3.5-flash-lite; pass "
                     "model='gemini-4-hydrogen' for daily Gemini 4 analysis, "
                     "'gemini-4-neon' or 'gemini-3.8-flash' for dense OCR, "

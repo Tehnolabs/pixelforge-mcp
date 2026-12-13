@@ -51,30 +51,39 @@ from pixelforge_mcp.utils.validation import (
     COST_TABLE,
     DECISION_MODELS,
     DEFAULT_MODEL,
+    DIRECT_UPSCALE_SIZES,
     FLIP_DIRECTIONS,
+    IMAGE_BACKGROUND_MODES,
     IMAGE_GROUNDING_MODES,
     IMAGE_MODELS,
     IMAGE_SIZES,
+    LAYER_IMAGE_SIZES,
+    MASK_MODES,
     MAX_BATCH_PROMPTS,
     MAX_COMPARE_IMAGES,
     MAX_COST_ESTIMATE_IMAGES,
     MAX_DECISION_QUESTIONS,
+    MAX_DECOMPOSE_LAYERS,
     MAX_EVALUATE_IMAGES,
     MAX_HISTORY_PAGE,
     MAX_IMAGES_PER_CALL,
     MAX_REFERENCE_IMAGES,
+    MAX_SEGMENT_OBJECTS,
     MAX_TEMPERATURE,
     MAX_THINKING_BUDGET,
     MAX_VIDEO_EXTEND_SECONDS,
     MAX_VIDEO_REFERENCE_IMAGES,
     MAX_VIDEO_SECONDS,
     MIN_COMPARE_IMAGES,
+    MIN_DECOMPOSE_LAYERS,
     MIN_VIDEO_SECONDS,
     OUTPUT_FORMATS,
     PERSON_GENERATION_OPTIONS,
     PROMPT_STYLES,
     QUALITY_PRESETS,
     SAFETY_SETTINGS,
+    SEGMENT_PLACEMENTS,
+    SVG_IMAGE_SIZES,
     THINKING_LEVELS,
     TRANSFORM_OPERATIONS,
     UPSCALE_FACTORS,
@@ -138,7 +147,7 @@ async def test_get_server_info_matches_server_info(
         assert client.server_info.version == VERSION
 
 
-EXPECTED_TOOLS = 22
+EXPECTED_TOOLS = 25
 LATEST_PROTOCOL = "2026-07-28"
 LEGACY_PROTOCOL = "2025-11-25"
 
@@ -334,6 +343,9 @@ EXPECTED_ANNOTATIONS: dict[str, tuple[bool | None, ...]] = {
     "remove_background": BILLED_OVERWRITE,
     "upscale_image": BILLED_OVERWRITE,
     "advanced_edit": BILLED_OVERWRITE,
+    "generate_svg": BILLED_OVERWRITE,
+    "decompose_layers": BILLED_OVERWRITE,
+    "segment_objects": BILLED_OVERWRITE,
     "generate_video": BILLED_OVERWRITE,
     "edit_video": BILLED_OVERWRITE,
     "transform_image": LOCAL_OVERWRITE,
@@ -346,6 +358,9 @@ EXPECTED_GROUPS = {
     "transform_image": "generation",
     "upscale_image": "generation",
     "advanced_edit": "generation",
+    "generate_svg": "generation",
+    "decompose_layers": "generation",
+    "segment_objects": "generation",
     "batch_generate": "generation",
     "generate_video": "video",
     "edit_video": "video",
@@ -371,6 +386,9 @@ BILLED_TOOLS = {
     "remove_background",
     "upscale_image",
     "advanced_edit",
+    "generate_svg",
+    "decompose_layers",
+    "segment_objects",
     "batch_generate",
     "generate_video",
     "edit_video",
@@ -438,16 +456,16 @@ async def test_catalog_matches_registered_tools(mode: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
-async def test_remove_background_advertises_no_transparency(mode: str) -> None:
-    """Neither the description nor any parameter text promises alpha."""
+async def test_remove_background_advertises_rgba_transparency(mode: str) -> None:
+    """remove_background advertises RGBA alpha on NB3 and transparent=false fallback."""
     async with Client(mcp, mode=mode) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
     tool = tools["remove_background"]
-    texts = [tool.description or ""] + [
-        prop.get("description", "") for prop in tool.input_schema["properties"].values()
-    ]
-    assert all("transparen" not in text.lower() for text in texts)
-    assert "no alpha" in (tool.description or "")
+    desc = (tool.description or "").lower()
+    assert "rgba" in desc
+    assert "gemini-nano-banana-3" in desc
+    assert "transparent" in tool.input_schema["properties"]
+    assert tool.input_schema["properties"]["transparent"]["default"] is True
 
 
 @pytest.mark.asyncio
@@ -839,6 +857,9 @@ THINKING_TOOLS = (
     "generate_image",
     "edit_image",
     "advanced_edit",
+    "generate_svg",
+    "decompose_layers",
+    "segment_objects",
     "analyze_image",
     "extract_text",
     "detect_objects",
@@ -859,7 +880,19 @@ OUTPUT_FORMAT_TOOLS = (
 EXPECTED_ENUMS: dict[tuple[str, str], list[str]] = {
     ("generate_image", "aspect_ratio"): ASPECT_RATIOS,
     ("batch_generate", "aspect_ratio"): ASPECT_RATIOS,
+    ("generate_svg", "aspect_ratio"): ASPECT_RATIOS,
+    ("decompose_layers", "aspect_ratio"): ASPECT_RATIOS,
     ("generate_image", "image_size"): IMAGE_SIZES,
+    ("edit_image", "image_size"): IMAGE_SIZES,
+    ("generate_svg", "image_size"): SVG_IMAGE_SIZES,
+    ("decompose_layers", "image_size"): LAYER_IMAGE_SIZES,
+    ("segment_objects", "image_size"): LAYER_IMAGE_SIZES,
+    ("generate_image", "background"): IMAGE_BACKGROUND_MODES,
+    ("edit_image", "background"): IMAGE_BACKGROUND_MODES,
+    ("upscale_image", "background"): IMAGE_BACKGROUND_MODES,
+    ("upscale_image", "target_size"): DIRECT_UPSCALE_SIZES,
+    ("advanced_edit", "mask_mode"): MASK_MODES,
+    ("segment_objects", "placement"): SEGMENT_PLACEMENTS,
     ("generate_image", "quality"): list(QUALITY_PRESETS),
     ("batch_generate", "quality"): list(QUALITY_PRESETS),
     ("generate_image", "safety_setting"): SAFETY_SETTINGS,
@@ -895,6 +928,14 @@ EXPECTED_BOUNDS: dict[tuple[str, str], dict[str, int | float]] = {
         "maximum": MAX_THINKING_BUDGET,
     },
     ("generate_image", "reference_images"): {"maxItems": MAX_REFERENCE_IMAGES},
+    ("decompose_layers", "layers"): {
+        "minItems": MIN_DECOMPOSE_LAYERS,
+        "maxItems": MAX_DECOMPOSE_LAYERS,
+    },
+    ("segment_objects", "objects"): {
+        "minItems": 1,
+        "maxItems": MAX_SEGMENT_OBJECTS,
+    },
     ("generate_video", "duration_seconds"): {
         "minimum": MIN_VIDEO_SECONDS,
         "maximum": MAX_VIDEO_SECONDS,
@@ -929,8 +970,12 @@ EXPECTED_BOUNDS: dict[tuple[str, str], dict[str, int | float]] = {
 MODEL_EXAMPLES: dict[str, list[str]] = {
     "generate_image": IMAGE_MODELS,
     "edit_image": IMAGE_MODELS,
+    "remove_background": IMAGE_MODELS,
     "upscale_image": IMAGE_MODELS,
     "advanced_edit": IMAGE_MODELS,
+    "generate_svg": IMAGE_MODELS,
+    "decompose_layers": IMAGE_MODELS,
+    "segment_objects": IMAGE_MODELS,
     "batch_generate": IMAGE_MODELS,
     "analyze_image": ANALYSIS_MODELS,
     "extract_text": ANALYSIS_MODELS,
@@ -2242,7 +2287,13 @@ async def test_server_info_reports_limits(isolated_config: Config) -> None:
 # Optional resource_link blocks (PIXELFORGE_RESOURCE_LINKS)
 # ------------------------------------------------------------------
 
-FILE_TOOLS = {*OUTPUT_TOOLS, "batch_generate"}
+FILE_TOOLS = {
+    *OUTPUT_TOOLS,
+    "batch_generate",
+    "generate_svg",
+    "decompose_layers",
+    "segment_objects",
+}
 
 
 def test_catalog_marks_every_file_tool() -> None:
@@ -2572,3 +2623,95 @@ async def test_get_server_info_works_without_credentials(
     assert result.structured_content is not None
     assert result.structured_content["success"] is True
     assert server_module._client is None
+
+
+@pytest.mark.asyncio
+async def test_generate_svg_links_svg_and_preview_and_respects_overwrite(
+    output_config: Config,
+    fake_client: Mock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """generate_svg links both image/svg+xml and image/png and refuses clobbering."""
+    monkeypatch.setenv(RESOURCE_LINKS_ENV, "1")
+
+    async def fake_svg(**kwargs: Any) -> GenerationResult:
+        svg_path = Path(kwargs["svg_path"])
+        preview_path = Path(kwargs["preview_path"])
+        svg_path.write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+        write_image(preview_path)
+        return GenerationResult(
+            success=True,
+            output=f"Layered SVG generated at {svg_path}",
+            image_paths=[str(preview_path)],
+            data={
+                "model": "gemini-nano-banana-3",
+                "image_size": "2K",
+                "svg_path": str(svg_path),
+                "svg_size_bytes": svg_path.stat().st_size,
+                "preview_path": str(preview_path),
+                "svg_fallback_only": False,
+            },
+        )
+
+    fake_client.generate_svg = AsyncMock(side_effect=fake_svg)
+    async with Client(mcp) as client:
+        ok_res = await client.call_tool(
+            "generate_svg",
+            {"prompt": "Jazz poster", "output_filename": "jazz.svg"},
+        )
+        links = _text_and_links(ok_res)
+        assert len(links) == 2
+        _assert_link(links[0], "image/svg+xml")
+        _assert_link(links[1], "image/png")
+
+        # Second call without overwrite=true fails before calling the API again.
+        refused = await client.call_tool(
+            "generate_svg",
+            {"prompt": "Jazz poster", "output_filename": "jazz.svg"},
+            raise_on_error=False,
+        )
+        assert refused.is_error is True
+        assert refused.structured_content is not None
+        assert "already exists" in refused.structured_content["message"]
+    assert fake_client.generate_svg.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_decompose_and_segment_refuse_overwrite_before_billing(
+    output_config: Config,
+    fake_client: Mock,
+    input_dir: Path,
+    tmp_path: Path,
+) -> None:
+    """Pre-claimed layer/cutout paths fail before any billed API call."""
+    src = write_image(input_dir / "scene.png")
+    (tmp_path / "poster_layer_1.png").write_bytes(b"taken")
+    (tmp_path / "cut_0.png").write_bytes(b"taken")
+    fake_client.decompose_layers = AsyncMock(side_effect=AssertionError("billed"))
+    fake_client.segment_objects = AsyncMock(side_effect=AssertionError("billed"))
+
+    async with Client(mcp) as client:
+        dec = await client.call_tool(
+            "decompose_layers",
+            {
+                "image_path": str(src),
+                "layers": ["gate", "cat"],
+                "output_prefix": "poster",
+            },
+            raise_on_error=False,
+        )
+        assert dec.is_error is True
+        assert "already exists" in (dec.structured_content or {}).get("message", "")
+
+        seg = await client.call_tool(
+            "segment_objects",
+            {
+                "image_path": str(src),
+                "objects": ["mug"],
+                "output_prefix": "cut",
+            },
+            raise_on_error=False,
+        )
+        assert seg.is_error is True
+        assert "already exists" in (seg.structured_content or {}).get("message", "")

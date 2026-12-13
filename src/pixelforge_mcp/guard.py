@@ -33,9 +33,12 @@ from typing import Any, Deque, Optional
 from .catalog import TOOL_CATALOG
 from .utils.validation import (
     MAX_BATCH_PROMPTS,
+    MAX_DECOMPOSE_LAYERS,
     MAX_IMAGES_PER_CALL,
+    MAX_SEGMENT_OBJECTS,
     MAX_VIDEO_EXTEND_SECONDS,
     MAX_VIDEO_SECONDS,
+    MIN_DECOMPOSE_LAYERS,
     MIN_VIDEO_SECONDS,
 )
 
@@ -108,6 +111,17 @@ def billed_units(name: str, args: Optional[Mapping[str, Any]]) -> int:
             MIN_VIDEO_SECONDS,
             MAX_VIDEO_EXTEND_SECONDS,
         )
+    if name == "decompose_layers":
+        layers = args.get("layers")
+        if isinstance(layers, list):
+            fg = max(MIN_DECOMPOSE_LAYERS, min(MAX_DECOMPOSE_LAYERS, len(layers)))
+            return fg + 1  # foreground layers plus the inpainted background plate
+        return MIN_DECOMPOSE_LAYERS + 1
+    if name == "segment_objects":
+        objects = args.get("objects")
+        if isinstance(objects, list):
+            return max(1, min(MAX_SEGMENT_OBJECTS, len(objects)))
+        return 1
     return 1
 
 

@@ -1,7 +1,7 @@
 ---
 name: pixelforge-edit
 description: Edits an image file the user already has with the PixelForge MCP tools and chooses the right tool for each change. Use it whenever the request is about changing an existing picture, such as "remove the background", "cut out the product", "make the background transparent", "crop this to 16:9", "resize to 512 px", "rotate", "flip", "blur", "sharpen", "grayscale", "watermark it", "remove the person from the photo", "add a lamp on the desk", "extend the image", "outpaint", "swap the background", "inpaint this area", "restyle it as watercolor", "turn this into a product shot", "upscale to 4K", "make it higher resolution", "enlarge for print", or "change only X and keep everything else". Also use it to check that an edit changed nothing else.
-allowed-tools: mcp__plugin_pixelforge_pixelforge__transform_image mcp__plugin_pixelforge_pixelforge__edit_image mcp__plugin_pixelforge_pixelforge__advanced_edit mcp__plugin_pixelforge_pixelforge__remove_background mcp__plugin_pixelforge_pixelforge__upscale_image mcp__plugin_pixelforge_pixelforge__edit_video mcp__plugin_pixelforge_pixelforge__compare_images mcp__plugin_pixelforge_pixelforge__generate_image mcp__plugin_pixelforge_pixelforge__analyze_image mcp__plugin_pixelforge_pixelforge__extract_text mcp__plugin_pixelforge_pixelforge__estimate_cost mcp__plugin_pixelforge_pixelforge__list_available_models mcp__plugin_pixelforge_pixelforge__get_server_info
+allowed-tools: mcp__plugin_pixelforge_pixelforge__transform_image mcp__plugin_pixelforge_pixelforge__edit_image mcp__plugin_pixelforge_pixelforge__advanced_edit mcp__plugin_pixelforge_pixelforge__remove_background mcp__plugin_pixelforge_pixelforge__upscale_image mcp__plugin_pixelforge_pixelforge__decompose_layers mcp__plugin_pixelforge_pixelforge__segment_objects mcp__plugin_pixelforge_pixelforge__generate_svg mcp__plugin_pixelforge_pixelforge__edit_video mcp__plugin_pixelforge_pixelforge__compare_images mcp__plugin_pixelforge_pixelforge__generate_image mcp__plugin_pixelforge_pixelforge__analyze_image mcp__plugin_pixelforge_pixelforge__extract_text mcp__plugin_pixelforge_pixelforge__estimate_cost mcp__plugin_pixelforge_pixelforge__list_available_models mcp__plugin_pixelforge_pixelforge__get_server_info
 ---
 
 # Editing an existing image with PixelForge
@@ -28,22 +28,29 @@ Work down the list and stop at the first match.
 3. Any other change described in words (colour, expression, lighting, materials, text,
    a small composition tweak): call `edit_image` with a prompt that names the one thing
    to change and says to keep everything else exactly the same.
-4. More resolution: `upscale_image` re-renders and invents detail; `transform_image`
-   with `operation="resize"` keeps the pixels exactly (pixel art, screenshots, UI,
-   anything whose text must not be redrawn).
-5. A cutout: `remove_background` gives the subject on flat white, never transparency.
-   For a real alpha channel follow "Real cutouts" below.
+4. More resolution: `upscale_image` uses native direct upsampling up to `8K` on
+   `gemini-nano-banana-3` (preserving exact aspect ratio and composition; `8K` needs
+   at least a `2K` source) and generative re-render up to `4K` on earlier models;
+   `transform_image` with `operation="resize"` keeps the pixels exact (pixel art, UI).
+5. Cutouts, layers, and SVG conversion (`gemini-nano-banana-3`): `remove_background`
+   returns a true transparent RGBA PNG by default (pass `transparent=false` for flat
+   white or JPEG); `segment_objects` isolates 1-6 named subjects onto RGBA PNGs
+   (with optional `markup_image_path` for crowded scenes); `decompose_layers` splits
+   a scene into 3-6 registered PNG layers (Layer 0 inpainted background + transparent
+   foregrounds); `generate_svg` with `input_image_path` converts a graphic to an
+   editable layered SVG.
 6. An existing video clip (`.mp4`, `.mov`, `.webm`): call `edit_video` (`gemini-omni-1.2-flash`) with `task="edit"`, `task="extend"` (3-10s continuation up to 30s), or `task="upscale"`. Retired `veo-*` model IDs are rejected with a migration error.
 
 ## Workflow for a model-driven edit
 
 1. Note the source's pixel size (`file image.png` prints it) and keep the original
    untouched. Every retry starts from the original, not from a previous output.
-2. Pick the model. Default `gemini-nano-banana-2.1` (supports `thinking_level` in `minimal`/`medium`/`high`, `grounding="web_and_image"`, and `reference_video` on `edit_image`). Pass `model="gemini-3-pro-image"`
-   when the image carries text that must survive, when faces or product details drift,
-   or when a chain of edits keeps degrading. `gemini-3.1-flash-image` is deprecated in favour of `gemini-nano-banana-2.1`. Do not edit with
-   `gemini-3.1-flash-lite-image` (1K only, not built for multi-turn editing;
-   `upscale_image` rejects it outright).
+2. Pick the model. Default `gemini-nano-banana-3` (supports `background="transparent"`,
+   `mask_mode="hard"` binary PNG masks, direct upsampling up to `8K`, `thinking_level`
+   in `minimal`/`medium`/`high`, `grounding="web_and_image"`, and `reference_video`).
+   `gemini-nano-banana-2.1` stays active for 1K-4K. Pass `model="gemini-3-pro-image"`
+   when complex text or multi-turn edits benefit from it. Do not edit with
+   `gemini-3.1-flash-lite-image` (`upscale_image` rejects it outright).
 3. Cost gate: for more than a few edits, or any source over 1024 px on its longest edge
    going through `advanced_edit` or `upscale_image`, call `estimate_cost` with
    `operation="edit"` (1K price) and read the per-tier prices in `list_available_models`.
@@ -98,26 +105,20 @@ Facts the server enforces:
   canvas must be exact. Panoramic sources (1:4, 4:1, 1:8, 8:1) keep their shape only on
   `gemini-nano-banana-2.1` or `gemini-3.1-flash-image`; other models get a standard
   ratio and a warning.
-- `mask_path` is a png/jpg/jpeg/webp file that exists; draw it at the source's
-  dimensions. White marks the region to change, black the region to keep. The server
-  sends it as a second image with that instruction, and the model reads it semantically,
-  so the boundary is not pixel-exact and unmasked areas are not guaranteed untouched. Use
-  a mask when the prompt alone keeps picking the wrong object; draw it with Pillow (black
-  canvas, white rectangle; snippet in the reference file).
+- `mask_path` accepts white = edit, black = keep. Pass `mask_mode="hard"` on
+  `gemini-nano-banana-3` for native binary PNG mask editing that strongly preserves
+  unmasked pixels (requires an opaque base image `512x512` to `2K` and a matching
+  lossless PNG mask with at least one white pixel). Leave `mask_mode="soft"` (default)
+  for semantic guidance, edits above `2K`, or soft lighting/shadow updates.
 
 ## Real cutouts
 
-`remove_background` is `edit_image` with a fixed prompt that asks for the unchanged
-subject on a plain pure-white background. The model paints pixels, so the result is the
-subject on flat white, and saving as png does not add alpha. Use it when a white
-backdrop is the deliverable (catalogue shots), then stage with `advanced_edit`
-`product_image` or `background_swap`. For a transparent PNG:
-
-1. Call `advanced_edit` with `edit_mode="background_swap"` and
-   `prompt="a flat, uniform, pure green (#00FF00) backdrop with no gradient, texture or shadow"`.
-   Pick a key colour the subject does not contain (magenta for plants, green for people).
-2. Key it out in code outside the server (Pillow or ImageMagick, snippets in the
-   reference file).
+`remove_background` uses `gemini-nano-banana-3` native alpha transparency by default
+(`transparent=true`), returning a 4-channel RGBA PNG (or RGBA WebP). Pass
+`transparent=false` when you need a flat white backdrop or JPEG output. To isolate
+specific named objects (or disambiguate a crowded shelf with a red box on a copy), use
+`segment_objects`; to split an entire poster or scene into an inpainted background plus
+movable foreground PNGs, use `decompose_layers`.
 3. Check the edges with `analyze_image`; widen the tolerance if a coloured fringe remains.
 
 ## upscale_image

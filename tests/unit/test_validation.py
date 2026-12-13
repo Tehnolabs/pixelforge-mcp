@@ -47,6 +47,7 @@ from pixelforge_mcp.utils.validation import (
     AnalyzeImageInput,
     BatchGenerateInput,
     CompareImagesInput,
+    DecomposeLayersInput,
     DetectObjectsInput,
     EditImageInput,
     EditVideoInput,
@@ -54,9 +55,11 @@ from pixelforge_mcp.utils.validation import (
     EvaluateImageInput,
     ExtractTextInput,
     GenerateImageInput,
+    GenerateSvgInput,
     GenerateVideoInput,
     OptimizePromptInput,
     RemoveBackgroundInput,
+    SegmentObjectsInput,
     TransformImageInput,
     UpscaleImageInput,
     _validate_image_path,
@@ -199,9 +202,10 @@ class TestGenerateImageSize:
     """Tests for image_size validation."""
 
     def test_valid_image_sizes(self):
-        """Test all valid image sizes are accepted."""
+        """Test all valid image sizes are accepted on models that support them."""
         for size in IMAGE_SIZES:
-            input_data = GenerateImageInput(prompt="test", image_size=size)
+            model = "gemini-3.1-flash-image" if size == "0.5K" else None
+            input_data = GenerateImageInput(prompt="test", image_size=size, model=model)
             assert input_data.image_size == size
 
     def test_image_size_case_insensitive(self):
@@ -215,13 +219,15 @@ class TestGenerateImageSize:
     def test_half_k_size_accepted(self):
         """Test 0.5K (gemini-3.1-flash-image only) is accepted and normalized."""
         assert "0.5K" in IMAGE_SIZES
-        input_data = GenerateImageInput(prompt="test", image_size="0.5k")
+        input_data = GenerateImageInput(
+            prompt="test", model="gemini-3.1-flash-image", image_size="0.5k"
+        )
         assert input_data.image_size == "0.5K"
 
     def test_invalid_image_size_rejected(self):
         """Test invalid image sizes are rejected."""
         with pytest.raises(ValidationError, match="Invalid image size"):
-            GenerateImageInput(prompt="test", image_size="8K")
+            GenerateImageInput(prompt="test", image_size="16K")
 
     def test_none_image_size_accepted(self):
         """Test None image_size is accepted (uses API default)."""
@@ -362,7 +368,7 @@ class TestQualityPresets:
             "image_size": None,
         }
         assert QUALITY_PRESETS["balanced"] == {
-            "model": "gemini-nano-banana-2.1",
+            "model": "gemini-nano-banana-3",
             "image_size": "1K",
         }
         assert QUALITY_PRESETS["quality"] == {
@@ -866,7 +872,7 @@ class TestConstants:
 
     def test_default_models(self):
         """Test default image and analysis models are listed."""
-        assert DEFAULT_MODEL == "gemini-nano-banana-2.1"
+        assert DEFAULT_MODEL == "gemini-nano-banana-3"
         assert DEFAULT_MODEL in IMAGE_MODELS
         assert DEFAULT_ANALYSIS_MODEL == "gemini-3.5-flash-lite"
         assert DEFAULT_ANALYSIS_MODEL in ANALYSIS_MODELS
@@ -888,7 +894,7 @@ class TestConstants:
         """Test preview IDs map to the replacements Google names."""
         assert DEPRECATED_MODEL_ALIASES == {
             "gemini-3-pro-image-preview": "gemini-3-pro-image",
-            "gemini-3.1-flash-image-preview": "gemini-nano-banana-2.1",
+            "gemini-3.1-flash-image-preview": "gemini-nano-banana-3",
         }
 
     def test_retired_models_are_imagen_4_and_shutdown_previews(self):
@@ -1203,7 +1209,13 @@ class TestModelImageSizeCombos:
 
     def test_size_pixels(self):
         """Pixel widths per tier."""
-        assert IMAGE_SIZE_PIXELS == {"0.5K": 512, "1K": 1024, "2K": 2048, "4K": 4096}
+        assert IMAGE_SIZE_PIXELS == {
+            "0.5K": 512,
+            "1K": 1024,
+            "2K": 2048,
+            "4K": 4096,
+            "8K": 8192,
+        }
 
     def test_model_sizes_use_known_models_and_sizes(self):
         """Every entry names a listed model and only valid sizes."""
@@ -1529,10 +1541,10 @@ class TestGemini4AnalysisAndThinkingValidation:
             "gemini-3.8-flash",
             "gemini-4-hydrogen",
             "gemini-4-neon",
-            "gemini-4-argon",
             "gemini-4-carbon",
         }
         assert expected <= set(ANALYSIS_MODELS)
+        assert DEPRECATED_ANALYSIS_ALIASES["gemini-4-argon"] == "gemini-4-carbon"
 
     @pytest.mark.parametrize("model", ANALYSIS_MODELS)
     def test_all_analysis_models_accepted(self, tmp_path, model):
@@ -1936,6 +1948,216 @@ class TestTransformImageInput:
     def test_negative_radius_and_factor_rejected(self, image, field):
         with pytest.raises(ValidationError):
             TransformImageInput(image_path=image, operation="blur", **{field: -1.0})
+
+
+class TestNanoBanana3Validation:
+    """Validation rules for Nano Banana 3 options and native tools."""
+
+    def test_generate_image_8k_only_on_nb3(self):
+        data = GenerateImageInput(prompt="cat", image_size="8k")
+        assert data.image_size == "8K"
+        with pytest.raises(ValidationError, match="cannot output 8K"):
+            GenerateImageInput(
+                prompt="cat", model="gemini-nano-banana-2.1", image_size="8K"
+            )
+
+    def test_custom_dimensions_rules(self):
+        data = GenerateImageInput(prompt="banner", custom_dimensions="1200X630")
+        assert data.custom_dimensions == "1200x630"
+
+        with pytest.raises(ValidationError, match="mutually exclusive"):
+            GenerateImageInput(
+                prompt="banner", image_size="2K", custom_dimensions="1200x630"
+            )
+        with pytest.raises(ValidationError, match="cannot be combined"):
+            GenerateImageInput(
+                prompt="banner", aspect_ratio="16:9", custom_dimensions="1200x630"
+            )
+        with pytest.raises(ValidationError, match="does not support custom_dimensions"):
+            GenerateImageInput(
+                prompt="banner",
+                model="gemini-nano-banana-2.1",
+                custom_dimensions="1200x630",
+            )
+        with pytest.raises(ValidationError, match="512x512"):
+            GenerateImageInput(prompt="tiny", custom_dimensions="256x256")
+        with pytest.raises(ValidationError, match="2048x2048"):
+            GenerateImageInput(prompt="huge", custom_dimensions="4096x4096")
+        with pytest.raises(ValidationError, match="1:8 and 8:1"):
+            GenerateImageInput(prompt="thin", custom_dimensions="2500x200")
+
+    def test_background_transparency_rules(self, tmp_path):
+        img = tmp_path / "in.png"
+        write_image(img)
+
+        data = GenerateImageInput(prompt="icon", background="TRANSPARENT")
+        assert data.background == "transparent"
+        with pytest.raises(
+            ValidationError, match="incompatible with output_format='jpeg'"
+        ):
+            GenerateImageInput(
+                prompt="icon", background="transparent", output_format="jpeg"
+            )
+        with pytest.raises(ValidationError, match="does not support background"):
+            GenerateImageInput(
+                prompt="icon",
+                model="gemini-nano-banana-2.1",
+                background="transparent",
+            )
+
+        edit_ok = EditImageInput(
+            prompt="recolor", input_image_path=str(img), background="transparent"
+        )
+        assert edit_ok.background == "transparent"
+
+        # remove_background defaults to transparent=True
+        rm_ok = RemoveBackgroundInput(image_path=str(img))
+        assert rm_ok.transparent is True
+        with pytest.raises(
+            ValidationError, match="incompatible with output_format='jpeg'"
+        ):
+            RemoveBackgroundInput(image_path=str(img), output_format="jpeg")
+        rm_white = RemoveBackgroundInput(
+            image_path=str(img), output_format="jpeg", transparent=False
+        )
+        assert rm_white.transparent is False
+
+    def test_upscale_target_size_and_background(self, tmp_path):
+        img = tmp_path / "in.png"
+        write_image(img)
+        data = UpscaleImageInput(
+            image_path=str(img), target_size="8k", background="transparent"
+        )
+        assert data.target_size == "8K"
+        assert data.background == "transparent"
+        with pytest.raises(ValidationError, match="cannot output 8K"):
+            UpscaleImageInput(
+                image_path=str(img), model="gemini-nano-banana-2.1", target_size="8K"
+            )
+
+    def test_hard_mask_validation(self, tmp_path):
+        base = tmp_path / "base.png"
+        mask = tmp_path / "mask.png"
+        Image.new("RGB", (600, 600), (100, 120, 140)).save(base, "PNG")
+        mask_img = Image.new("L", (600, 600), 0)
+        mask_img.putpixel((10, 10), 255)
+        mask_img.save(mask, "PNG")
+
+        ok_data = AdvancedEditInput(
+            image_path=str(base),
+            prompt="swap mug",
+            edit_mode="inpaint_insertion",
+            mask_path=str(mask),
+            mask_mode="hard",
+        )
+        assert ok_data.mask_mode == "hard"
+
+        # All-black mask rejected
+        black_mask = tmp_path / "black.png"
+        Image.new("L", (600, 600), 0).save(black_mask, "PNG")
+        with pytest.raises(ValidationError, match="editable white pixels"):
+            AdvancedEditInput(
+                image_path=str(base),
+                prompt="swap",
+                edit_mode="inpaint_insertion",
+                mask_path=str(black_mask),
+                mask_mode="hard",
+            )
+
+        # Transparent base image rejected
+        rgba_base = tmp_path / "rgba.png"
+        Image.new("RGBA", (600, 600), (100, 100, 100, 0)).save(rgba_base, "PNG")
+        with pytest.raises(ValidationError, match="opaque base image"):
+            AdvancedEditInput(
+                image_path=str(rgba_base),
+                prompt="swap",
+                edit_mode="inpaint_insertion",
+                mask_path=str(mask),
+                mask_mode="hard",
+            )
+
+        # JPEG mask rejected
+        jpg_mask = tmp_path / "mask.jpg"
+        mask_img.convert("RGB").save(jpg_mask, "JPEG")
+        with pytest.raises(ValidationError, match="lossless PNG mask"):
+            AdvancedEditInput(
+                image_path=str(base),
+                prompt="swap",
+                edit_mode="inpaint_insertion",
+                mask_path=str(jpg_mask),
+                mask_mode="hard",
+            )
+
+        # Mismatched dimensions rejected
+        small_mask = tmp_path / "small.png"
+        m2 = Image.new("L", (512, 512), 255)
+        m2.save(small_mask, "PNG")
+        with pytest.raises(ValidationError, match="must match"):
+            AdvancedEditInput(
+                image_path=str(base),
+                prompt="swap",
+                edit_mode="inpaint_insertion",
+                mask_path=str(small_mask),
+                mask_mode="hard",
+            )
+
+    def test_generate_svg_input(self, tmp_path):
+        img = tmp_path / "poster.png"
+        write_image(img)
+        data = GenerateSvgInput(
+            prompt="Jazz poster",
+            input_image_path=str(img),
+            output_filename="jazz_poster",
+        )
+        assert data.output_filename == "jazz_poster.svg"
+        assert data.image_size == "2K"
+
+        with pytest.raises(ValidationError, match="1K, 2K"):
+            GenerateSvgInput(prompt="poster", image_size="4K")
+        with pytest.raises(ValidationError, match="layered SVG"):
+            GenerateSvgInput(prompt="poster", model="gemini-nano-banana-2.1")
+        with pytest.raises(ValidationError, match="cannot be combined"):
+            GenerateSvgInput(
+                prompt="poster", aspect_ratio="3:4", custom_dimensions="1200x630"
+            )
+
+    def test_decompose_layers_and_segment_objects_inputs(self, tmp_path):
+        img = tmp_path / "scene.png"
+        markup = tmp_path / "marked.png"
+        write_image(img)
+        write_image(markup)
+
+        dec = DecomposeLayersInput(
+            image_path=str(img),
+            layers=["torii gate", "cat", "title text"],
+            output_prefix="kyoto",
+        )
+        assert dec.thinking_level == "high"
+        assert dec.output_prefix == "kyoto"
+        with pytest.raises(ValidationError, match="at least 2"):
+            DecomposeLayersInput(image_path=str(img), layers=["only one"])
+        with pytest.raises(ValidationError, match="layer decomposition"):
+            DecomposeLayersInput(
+                image_path=str(img),
+                layers=["a", "b"],
+                model="gemini-nano-banana-2.1",
+            )
+
+        seg = SegmentObjectsInput(
+            image_path=str(img),
+            objects=["red espresso machine"],
+            markup_image_path=str(markup),
+            placement="centered",
+        )
+        assert seg.placement == "centered"
+        with pytest.raises(ValidationError, match="At least 1"):
+            SegmentObjectsInput(image_path=str(img), objects=[])
+        with pytest.raises(ValidationError, match="transparent object segmentation"):
+            SegmentObjectsInput(
+                image_path=str(img),
+                objects=["mug"],
+                model="gemini-nano-banana-2.1",
+            )
 
 
 # ---------------------------------------------------------------------------

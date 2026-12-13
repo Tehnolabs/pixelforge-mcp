@@ -737,7 +737,7 @@ class TestGenerateImageModelResolution:
         "quality,expected_model,expected_size",
         [
             ("fast", "gemini-3.1-flash-lite-image", None),
-            ("balanced", "gemini-nano-banana-2.1", "1K"),
+            ("balanced", "gemini-nano-banana-3", "1K"),
             ("quality", "gemini-3-pro-image", "2K"),
         ],
     )
@@ -836,7 +836,7 @@ class TestGenerateImageModelResolution:
 
         assert result["success"] is False
         assert "retired" in result["errors"][0]
-        assert "gemini-nano-banana-2.1" in result["errors"][0]
+        assert "gemini-nano-banana-3" in result["errors"][0]
         client._genai_client.aio.models.generate_content.assert_not_called()
 
 
@@ -975,7 +975,7 @@ class TestListAvailableModels:
         assert result["success"] is True
         assert [m["name"] for m in result["models"]] == IMAGE_MODELS
         assert [m["name"] for m in result["analysis_models"]] == ANALYSIS_MODELS
-        assert "gemini-nano-banana-2.1" in result["recommendation"]
+        assert "gemini-nano-banana-3" in result["recommendation"]
 
     @pytest.mark.asyncio
     @patch("pixelforge_mcp.server.get_api_client")
@@ -991,13 +991,14 @@ class TestListAvailableModels:
 
         names = [m["name"] for m in result["models"]]
         assert names == [
+            "gemini-nano-banana-3",
             "gemini-nano-banana-2.1",
             "gemini-3.1-flash-lite-image",
             "gemini-3.1-flash-image",
             "gemini-3-pro-image",
         ]
         assert [m["name"] for m in result["models"] if m["default"]] == [
-            "gemini-nano-banana-2.1"
+            "gemini-nano-banana-3"
         ]
 
 
@@ -1012,11 +1013,11 @@ class TestGetServerInfo:
         assert "not enforced" in text
         assert "Imagen" not in text
 
-    def test_default_model_is_nano_banana_2_1(self):
+    def test_default_model_is_nano_banana_3(self):
         """The reported default model is the stable default."""
         info = server_module.get_server_info()
 
-        assert info["imagen"]["default_model"] == "gemini-nano-banana-2.1"
+        assert info["imagen"]["default_model"] == "gemini-nano-banana-3"
 
     def test_generation_tools_include_upscale_and_advanced_edit(self):
         """The formerly Vertex-only tools are ordinary generation tools."""
@@ -1025,6 +1026,9 @@ class TestGetServerInfo:
         generation = info["tools"]["generation"]
         assert "upscale_image" in generation
         assert "advanced_edit" in generation
+        assert "generate_svg" in generation
+        assert "decompose_layers" in generation
+        assert "segment_objects" in generation
         assert "features" not in info["vertex_ai"]
 
     def test_tool_listing_comes_from_the_catalog(self):
@@ -1032,7 +1036,7 @@ class TestGetServerInfo:
         info = server_module.get_server_info()
 
         listed = [name for names in info["tools"].values() for name in names]
-        assert len(listed) == len(set(listed)) == len(TOOL_CATALOG) == 22
+        assert len(listed) == len(set(listed)) == len(TOOL_CATALOG) == 25
         assert set(listed) == set(TOOL_CATALOG)
         assert "batch_generate" in info["tools"]["generation"]
         assert "batch_generate" not in info["tools"]["history"]
@@ -1040,7 +1044,7 @@ class TestGetServerInfo:
             assert all(TOOL_CATALOG[name].group == group for name in names)
 
     def test_history_and_background_text_match_behaviour(self):
-        """History is not called append-only; background removal is opaque."""
+        """History is not called append-only; background removal advertises RGBA."""
         features = server_module.get_server_info()["features"]
 
         history = features["generation_history"]
@@ -1048,14 +1052,14 @@ class TestGetServerInfo:
         assert "all operations" not in history
         for name in history_tools():
             assert name in history
-        assert "transparen" not in features["background_removal"].lower()
-        assert "no alpha" in features["background_removal"]
+        assert "rgba" in features["background_removal"].lower()
+        assert "gemini-nano-banana-3" in features["background_removal"]
 
     def test_catalog_history_flags_match_history_logging(self):
         """Every tool that writes files logs to history, and only those."""
         assert set(history_tools()) == set(file_tools())
         assert server_module.HISTORY_TOOLS == frozenset(history_tools())
-        assert len(history_tools()) == 9
+        assert len(history_tools()) == 12
 
     @patch("pixelforge_mcp.server.get_config")
     def test_version_ignores_config_file_value(self, mock_config, tmp_path):
@@ -1667,10 +1671,10 @@ class TestToolCount:
     """The documented tool count and MCP icons must match the registered tools."""
 
     @pytest.mark.asyncio
-    async def test_twenty_two_tools_registered(self):
-        """Twenty-two tools are registered, each with annotations."""
+    async def test_twenty_five_tools_registered(self):
+        """Twenty-five tools are registered, each with annotations."""
         tools = await server_module.mcp.list_tools()
-        assert len(tools) == 22
+        assert len(tools) == 25
         for tool in tools:
             assert tool.annotations is not None, tool.name
 
@@ -1690,7 +1694,7 @@ class TestToolCount:
         assert [icon.sizes for icon in TOOL_ICONS] == [["32x32"]]
 
         tools = await server_module.mcp.list_tools()
-        assert len(tools) == 22
+        assert len(tools) == 25
         for tool in tools:
             assert tool.icons == TOOL_ICONS, tool.name
 

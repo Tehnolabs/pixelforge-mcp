@@ -2,9 +2,10 @@
 
 import re
 from pathlib import Path
-from typing import Annotated, Any, Dict, Iterable, List, Optional, TypedDict
+from typing import Annotated, Any, Dict, Iterable, List, Optional, Tuple, TypedDict
 
 from PIL import Image as PILImage
+from PIL import ImageOps
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -36,12 +37,16 @@ ASPECT_RATIOS = [
 # Ratios wider or taller than 21:9. Only some models honour them.
 PANORAMIC_RATIOS = ["1:4", "4:1", "1:8", "8:1"]
 
-# Models that honour the panoramic ratios (Gemini API docs, 2026-10). Other
+# Models that honour the panoramic ratios (Gemini API docs, 2026-12). Other
 # known models render a standard shape instead of failing.
-PANORAMIC_MODELS = {"gemini-nano-banana-2.1", "gemini-3.1-flash-image"}
+PANORAMIC_MODELS = {
+    "gemini-nano-banana-3",
+    "gemini-nano-banana-2.1",
+    "gemini-3.1-flash-image",
+}
 
 # Supported image sizes as exposed by the tools.
-IMAGE_SIZES = ["0.5K", "1K", "2K", "4K"]
+IMAGE_SIZES = ["0.5K", "1K", "2K", "4K", "8K"]
 
 # Values the API expects for ImageConfig.image_size. Google documents the
 # smallest tier as "512px"; "0.5K" is rejected by Vertex AI.
@@ -50,6 +55,7 @@ SDK_IMAGE_SIZE_VALUES: Dict[str, str] = {
     "1K": "1K",
     "2K": "2K",
     "4K": "4K",
+    "8K": "8K",
 }
 
 # Longest output edge in pixels per size tier.
@@ -58,16 +64,46 @@ IMAGE_SIZE_PIXELS: Dict[str, int] = {
     "1K": 1024,
     "2K": 2048,
     "4K": 4096,
+    "8K": 8192,
 }
 
-# Sizes each model can output (Google model cards, 2026-10).
+# Sizes each model can output (Google model cards, 2026-12).
 MODEL_IMAGE_SIZES: Dict[str, List[str]] = {
+    "gemini-nano-banana-3": ["1K", "2K", "4K", "8K"],
     "gemini-nano-banana-2.1": ["1K", "2K", "4K"],
     "gemini-3.1-flash-lite-image": ["1K"],
     "gemini-3.1-flash-image": ["0.5K", "1K", "2K", "4K"],
     "gemini-3-pro-image": ["1K", "2K", "4K"],
     "gemini-2.5-flash-image": ["1K"],
 }
+
+# Nano Banana 3 capability sets and limits (Google model cards, 2026-12).
+CUSTOM_DIMENSIONS_MODELS = {"gemini-nano-banana-3"}
+CUSTOM_DIMENSIONS_PATTERN = re.compile(r"^(\d+)[xX](\d+)$")
+MIN_CUSTOM_DIMENSION_PX = 16
+MIN_CUSTOM_AREA_PX = 512 * 512  # ~0.26 MP
+MAX_CUSTOM_AREA_PX = 2048 * 2048  # ~4.19 MP
+MIN_CUSTOM_ASPECT = 1 / 8
+MAX_CUSTOM_ASPECT = 8.0
+
+IMAGE_BACKGROUND_MODES = ["auto", "opaque", "transparent"]
+ALPHA_TRANSPARENCY_MODELS = {"gemini-nano-banana-3"}
+DIRECT_UPSCALE_MODELS = {"gemini-nano-banana-3"}
+DIRECT_UPSCALE_SIZES = ["2K", "4K", "8K"]
+MIN_8K_UPSCALE_AREA_PX = 2_097_152  # ~2.1 MP (2K tier threshold)
+MIN_8K_UPSCALE_LONG_EDGE_PX = 4096
+HARD_MASK_MODELS = {"gemini-nano-banana-3"}
+MASK_MODES = ["soft", "hard"]
+MAX_HARD_MASK_AREA_PX = 4_250_000  # ~4.2 MP (2K tier cap)
+SVG_LAYERING_MODELS = {"gemini-nano-banana-3"}
+SVG_IMAGE_SIZES = ["1K", "2K"]
+LAYER_DECOMPOSITION_MODELS = {"gemini-nano-banana-3"}
+LAYER_IMAGE_SIZES = ["1K", "2K", "4K"]
+MIN_DECOMPOSE_LAYERS = 2
+MAX_DECOMPOSE_LAYERS = 5
+MAX_SEGMENT_OBJECTS = 6
+SEGMENT_PLACEMENTS = ["canvas_aligned", "centered"]
+NO_TEMPERATURE_MODELS = {"gemini-nano-banana-3"}
 
 
 def supported_image_sizes(model: str) -> Optional[List[str]]:
@@ -149,6 +185,7 @@ PROMPT_STYLES = [
 
 # Stable Gemini image models (all served via generate_content)
 IMAGE_MODELS: List[str] = [
+    "gemini-nano-banana-3",
     "gemini-nano-banana-2.1",
     "gemini-3.1-flash-lite-image",
     "gemini-3.1-flash-image",
@@ -163,7 +200,6 @@ ANALYSIS_MODELS: List[str] = [
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
     "gemini-4-neon",
-    "gemini-4-argon",
     "gemini-4-carbon",
 ]
 
@@ -209,14 +245,15 @@ VIDEO_EDIT_TASKS = ["edit", "extend", "upscale"]
 
 COST_OPERATIONS = ["generate", "edit", "analyze", "evaluate", "video"]
 
-DEFAULT_MODEL = "gemini-nano-banana-2.1"
+DEFAULT_MODEL = "gemini-nano-banana-3"
 DEFAULT_ANALYSIS_MODEL = "gemini-3.5-flash-lite"
 
 # Supported thinking levels across Gemini 3.5+, 3.8, and Gemini 4 models.
 THINKING_LEVELS: List[str] = ["minimal", "low", "medium", "high", "xhigh"]
 
-# Per-model supported thinking_level values (Gemini API & Vertex AI, 2026-11).
+# Per-model supported thinking_level values (Gemini API & Vertex AI, 2026-12).
 MODEL_THINKING_LEVELS: Dict[str, List[str]] = {
+    "gemini-nano-banana-3": ["minimal", "medium", "high"],
     "gemini-nano-banana-2.1": ["minimal", "medium", "high"],
     "gemini-3.1-flash-image": ["minimal", "medium", "high"],
     "gemini-3-pro-image": [],
@@ -235,6 +272,7 @@ MODEL_THINKING_LEVELS: Dict[str, List[str]] = {
 IMAGE_GROUNDING_MODES: List[str] = ["web", "web_and_image"]
 
 MODEL_IMAGE_GROUNDING: Dict[str, List[str]] = {
+    "gemini-nano-banana-3": ["web", "web_and_image"],
     "gemini-nano-banana-2.1": ["web", "web_and_image"],
     "gemini-3.1-flash-image": ["web", "web_and_image"],
     "gemini-3-pro-image": ["web"],
@@ -252,6 +290,7 @@ VIDEO_MIME_TYPES: Dict[str, str] = {
 }
 
 VIDEO_REFERENCE_IMAGE_MODELS = {
+    "gemini-nano-banana-3",
     "gemini-nano-banana-2.1",
     "gemini-3.1-flash-image",
     "gemini-3.1-flash-lite-image",
@@ -268,7 +307,7 @@ YOUTUBE_URL_PREFIXES = (
 # replacements named on the Gemini API deprecations page.
 DEPRECATED_MODEL_ALIASES: Dict[str, str] = {
     "gemini-3-pro-image-preview": "gemini-3-pro-image",
-    "gemini-3.1-flash-image-preview": "gemini-nano-banana-2.1",
+    "gemini-3.1-flash-image-preview": "gemini-nano-banana-3",
 }
 
 # Deprecated or retired text/multimodal model IDs mapped to active analysis models.
@@ -280,15 +319,16 @@ DEPRECATED_ANALYSIS_ALIASES: Dict[str, str] = {
     "gemini-3.5-flash": "gemini-3.6-flash",
     "gemini-3.7-flash": "gemini-3.8-flash",
     "gemini-3.1-pro-preview": "gemini-4-neon",
+    "gemini-4-argon": "gemini-4-carbon",
 }
 
 # Retired image generation models that return 404 on the Gemini API.
 RETIRED_MODELS: Dict[str, str] = {
-    "imagen-4.0-generate-001": "gemini-nano-banana-2.1",
-    "imagen-4.0-fast-generate-001": "gemini-nano-banana-2.1",
-    "imagen-4.0-ultra-generate-001": "gemini-nano-banana-2.1",
-    "gemini-2.5-flash-image-preview": "gemini-nano-banana-2.1",
-    "gemini-2.0-flash-preview-image-generation": "gemini-nano-banana-2.1",
+    "imagen-4.0-generate-001": "gemini-nano-banana-3",
+    "imagen-4.0-fast-generate-001": "gemini-nano-banana-3",
+    "imagen-4.0-ultra-generate-001": "gemini-nano-banana-3",
+    "gemini-2.5-flash-image-preview": "gemini-nano-banana-3",
+    "gemini-2.0-flash-preview-image-generation": "gemini-nano-banana-3",
 }
 
 RETIRED_MODEL_DATES: Dict[str, str] = {
@@ -302,8 +342,12 @@ RETIRED_MODEL_DATES: Dict[str, str] = {
 # Cost per operation per model (USD).
 # Image models: price per image at 1K for generate/edit.
 # Analysis models: per-call estimate for a single image plus a short prompt
-# (Gemini 4 Carbon and Argon reflect standard post-Nov-30 list rates).
+# (Gemini 4 Carbon reflects standard post-Nov-30 list rates).
 COST_TABLE = {
+    "gemini-nano-banana-3": {
+        "generate": 0.0336,
+        "edit": 0.0336,
+    },
     "gemini-nano-banana-2.1": {
         "generate": 0.0336,
         "edit": 0.0336,
@@ -339,9 +383,6 @@ COST_TABLE = {
     "gemini-4-neon": {
         "analyze": 0.010,
     },
-    "gemini-4-argon": {
-        "analyze": 0.014,
-    },
     "gemini-4-carbon": {
         "analyze": 0.016,
     },
@@ -368,7 +409,7 @@ QUALITY_PRESETS: Dict[str, QualityPreset] = {
         "image_size": None,
     },
     "balanced": {
-        "model": "gemini-nano-banana-2.1",
+        "model": "gemini-nano-banana-3",
         "image_size": "1K",
     },
     "quality": {
@@ -724,6 +765,202 @@ def check_model_video_reference(
         )
 
 
+def _validate_image_background(v: Optional[str]) -> Optional[str]:
+    """Validate optional background transparency mode (auto, opaque, transparent)."""
+    if v is None:
+        return None
+    v = v.strip().lower()
+    if not v:
+        return None
+    if v not in IMAGE_BACKGROUND_MODES:
+        raise ValueError(
+            f"Invalid background '{v}'. "
+            f"Must be one of: {', '.join(IMAGE_BACKGROUND_MODES)}"
+        )
+    return v
+
+
+def check_model_image_background(
+    model: Optional[str],
+    background: Optional[str],
+    output_format: str = "png",
+    default_model: str = DEFAULT_MODEL,
+) -> None:
+    """Raise ValueError when model or output_format rejects background."""
+    if not background:
+        return
+    effective = DEPRECATED_MODEL_ALIASES.get(
+        model or default_model, model or default_model
+    )
+    if effective in IMAGE_MODELS and effective not in ALPHA_TRANSPARENCY_MODELS:
+        raise ValueError(
+            f"{effective} does not support background='{background}'. "
+            f"Use {DEFAULT_MODEL} for native alpha transparency."
+        )
+    if background == "transparent" and output_format.lower() == "jpeg":
+        raise ValueError(
+            "background='transparent' is incompatible with output_format='jpeg' "
+            "(JPEG has no alpha channel). Use output_format='png' or 'webp'."
+        )
+
+
+def parse_custom_dimensions(value: str) -> Tuple[int, int]:
+    """Parse and validate a custom WIDTHxHEIGHT string for Nano Banana 3."""
+    raw = value.strip()
+    match = CUSTOM_DIMENSIONS_PATTERN.match(raw)
+    if not match:
+        raise ValueError(
+            f"Invalid custom_dimensions '{value}'. "
+            "Use '<width>x<height>' (for example '1200x630' or '1536x768')."
+        )
+    width, height = int(match.group(1)), int(match.group(2))
+    if width < MIN_CUSTOM_DIMENSION_PX or height < MIN_CUSTOM_DIMENSION_PX:
+        raise ValueError(
+            f"custom_dimensions '{width}x{height}' sides must be at least "
+            f"{MIN_CUSTOM_DIMENSION_PX}px."
+        )
+    area = width * height
+    if area < MIN_CUSTOM_AREA_PX or area > MAX_CUSTOM_AREA_PX:
+        raise ValueError(
+            f"custom_dimensions '{width}x{height}' ({area:,} px) must be between "
+            "512x512 (~0.26 MP) and 2048x2048 (~4.2 MP)."
+        )
+    ratio = width / height
+    if ratio < MIN_CUSTOM_ASPECT or ratio > MAX_CUSTOM_ASPECT:
+        raise ValueError(
+            f"custom_dimensions '{width}x{height}' aspect ratio must be "
+            "between 1:8 and 8:1."
+        )
+    return width, height
+
+
+def _validate_custom_dimensions(v: Optional[str]) -> Optional[str]:
+    """Validate optional custom WIDTHxHEIGHT pixel dimensions."""
+    if v is None:
+        return None
+    v = v.strip()
+    if not v:
+        return None
+    width, height = parse_custom_dimensions(v)
+    return f"{width}x{height}"
+
+
+def check_model_custom_dimensions(
+    model: Optional[str],
+    custom_dimensions: Optional[str],
+    default_model: str = DEFAULT_MODEL,
+) -> None:
+    """Raise ValueError when a known model does not support custom WxH."""
+    if not custom_dimensions:
+        return
+    effective = DEPRECATED_MODEL_ALIASES.get(
+        model or default_model, model or default_model
+    )
+    if effective in IMAGE_MODELS and effective not in CUSTOM_DIMENSIONS_MODELS:
+        raise ValueError(
+            f"{effective} does not support custom_dimensions. "
+            f"Use {DEFAULT_MODEL} instead."
+        )
+
+
+def _validate_mask_mode(v: str) -> str:
+    """Validate mask editing mode ('soft' or 'hard')."""
+    v = v.strip().lower()
+    if v not in MASK_MODES:
+        raise ValueError(
+            f"Invalid mask_mode '{v}'. Must be one of: {', '.join(MASK_MODES)}"
+        )
+    return v
+
+
+def _validate_hard_mask_pair(base_path: str, mask_path: str) -> None:
+    """Enforce Nano Banana 3 binary PNG mask requirements before any API call."""
+    with PILImage.open(mask_path) as mask_raw:
+        if mask_raw.format != "PNG":
+            raise ValueError(
+                "mask_mode='hard' requires a lossless PNG mask "
+                f"(got {mask_raw.format or 'unknown'})."
+            )
+        mask_oriented = ImageOps.exif_transpose(mask_raw)
+        mask_size = mask_oriented.size
+        mask_gray = mask_oriented.convert("L")
+        _, max_val = mask_gray.getextrema()
+        if not isinstance(max_val, (int, float)) or max_val <= 127:
+            raise ValueError(
+                "Binary mask has no editable white pixels (>127). "
+                "White marks regions to edit; black marks preserved regions."
+            )
+
+    with PILImage.open(base_path) as base_raw:
+        base_oriented = ImageOps.exif_transpose(base_raw)
+        base_size = base_oriented.size
+        if base_oriented.mode in ("RGBA", "LA", "PA"):
+            alpha = base_oriented.getchannel("A")
+            min_alpha, _ = alpha.getextrema()
+            if isinstance(min_alpha, (int, float)) and min_alpha < 255:
+                raise ValueError(
+                    "mask_mode='hard' requires a fully opaque base image "
+                    "(transparent pixels are rejected by the API)."
+                )
+
+    if base_size != mask_size:
+        raise ValueError(
+            f"Binary mask dimensions ({mask_size[0]}x{mask_size[1]}) must match "
+            f"EXIF-oriented base image dimensions ({base_size[0]}x{base_size[1]})."
+        )
+
+    width, height = base_size
+    area = width * height
+    if area < MIN_CUSTOM_AREA_PX or area > MAX_HARD_MASK_AREA_PX:
+        raise ValueError(
+            f"mask_mode='hard' base image ({width}x{height}) must be between "
+            "512x512 (~0.26 MP) and 2K (~4.2 MP). Use mask_mode='soft' for "
+            "other sizes."
+        )
+    ratio = width / height
+    if ratio < MIN_CUSTOM_ASPECT or ratio > MAX_CUSTOM_ASPECT:
+        raise ValueError(
+            f"mask_mode='hard' base image ({width}x{height}) aspect ratio "
+            "must be between 1:8 and 8:1."
+        )
+
+
+def _validate_svg_output_filename(v: Optional[str]) -> Optional[str]:
+    """Validate optional custom output filename for SVG files."""
+    if v is None:
+        return None
+    if ".." in v or "/" in v or "\\" in v:
+        raise ValueError("Filename cannot contain path separators")
+    if not re.match(r"^[a-zA-Z0-9_\-\.]+$", v):
+        raise ValueError(
+            "Filename can only contain letters, numbers, underscore, hyphen, and dot"
+        )
+    suffix = Path(v).suffix.lower()
+    if suffix and suffix != ".svg":
+        raise ValueError("SVG output_filename must end in .svg (or omit extension)")
+    if not suffix:
+        return f"{v}.svg"
+    return v
+
+
+def _validate_output_prefix(v: Optional[str]) -> Optional[str]:
+    """Validate optional filename prefix stem for multi-file image outputs."""
+    if v is None:
+        return None
+    v = v.strip()
+    if not v:
+        return None
+    if ".." in v or "/" in v or "\\" in v or "." in v:
+        raise ValueError(
+            "output_prefix cannot contain path separators or file extensions"
+        )
+    if not re.match(r"^[a-zA-Z0-9_\-]+$", v):
+        raise ValueError(
+            "output_prefix can only contain letters, numbers, underscore, and hyphen"
+        )
+    return v
+
+
 # ---------------------------------------------------------------------------
 # Generation tools
 # ---------------------------------------------------------------------------
@@ -766,8 +1003,21 @@ class GenerateImageInput(BaseModel):
     image_size: Optional[str] = Field(
         None,
         description="Output resolution: 0.5K (gemini-3.1-flash-image only), "
-        "1K (default), 2K, or 4K. 2K/4K are not supported by "
-        "gemini-3.1-flash-lite-image.",
+        "1K (default), 2K, 4K, or 8K (gemini-nano-banana-3 only). 2K/4K/8K "
+        "are not supported by gemini-3.1-flash-lite-image.",
+    )
+    custom_dimensions: Optional[str] = Field(
+        None,
+        description="Optional custom WIDTHxHEIGHT pixel dimensions "
+        "(gemini-nano-banana-3 only, ~512x512 to ~2048x2048, aspect ratio "
+        "1:8 to 8:1, e.g. '1200x630'). Mutually exclusive with image_size "
+        "and a non-default aspect_ratio.",
+    )
+    background: Optional[str] = Field(
+        None,
+        description="Background transparency mode (gemini-nano-banana-3 only): "
+        "'auto', 'opaque', or 'transparent' (true RGBA PNG; incompatible "
+        "with output_format='jpeg').",
     )
     number_of_images: int = Field(
         1,
@@ -902,6 +1152,16 @@ class GenerateImageInput(BaseModel):
     def validate_reference_video(cls, v: Optional[str]) -> Optional[str]:
         return _validate_video_reference(v)
 
+    @field_validator("background")
+    @classmethod
+    def validate_background(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_image_background(v)
+
+    @field_validator("custom_dimensions")
+    @classmethod
+    def validate_custom_dimensions(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_custom_dimensions(v)
+
     @model_validator(mode="after")
     def check_quality_model_exclusive(self) -> "GenerateImageInput":
         if self.quality and self.model:
@@ -913,6 +1173,19 @@ class GenerateImageInput(BaseModel):
                 "'thinking_level' and 'thinking_budget' are mutually "
                 "exclusive. Use one or the other."
             )
+        if self.custom_dimensions and self.image_size:
+            raise ValueError(
+                "'custom_dimensions' and 'image_size' are mutually exclusive. "
+                "Use one or the other."
+            )
+        if (
+            self.custom_dimensions
+            and "aspect_ratio" in self.model_fields_set
+            and self.aspect_ratio != "1:1"
+        ):
+            raise ValueError(
+                "'custom_dimensions' cannot be combined with 'aspect_ratio'."
+            )
         # Check the model and size the server will send: a preset fixes the
         # model and may leave the caller's image_size in place.
         model = self.model
@@ -921,7 +1194,21 @@ class GenerateImageInput(BaseModel):
             preset = QUALITY_PRESETS[self.quality]
             model = preset["model"]
             image_size = preset["image_size"] or self.image_size
-        check_model_image_size(model, image_size)
+        effective_model = model or DEFAULT_MODEL
+        if (
+            self.custom_dimensions
+            and self.quality
+            and QUALITY_PRESETS[self.quality]["image_size"]
+        ):
+            raise ValueError(
+                f"quality='{self.quality}' sets image_size and cannot be "
+                "combined with custom_dimensions."
+            )
+        check_model_image_size(effective_model, image_size)
+        check_model_custom_dimensions(effective_model, self.custom_dimensions)
+        check_model_image_background(
+            effective_model, self.background, self.output_format
+        )
         check_model_thinking_level(model, self.thinking_level, DEFAULT_MODEL)
         check_model_image_grounding(model, self.grounding, DEFAULT_MODEL)
         check_model_video_reference(model, self.reference_video, DEFAULT_MODEL)
@@ -1035,6 +1322,17 @@ class EditImageInput(BaseModel):
         description="Optional video reference: local .mp4/.mov/.webm path "
         "or YouTube https URL.",
     )
+    background: Optional[str] = Field(
+        None,
+        description="Background transparency mode (gemini-nano-banana-3 only): "
+        "'auto', 'opaque', or 'transparent' (preserves or adds RGBA alpha; "
+        "incompatible with output_format='jpeg').",
+    )
+    image_size: Optional[str] = Field(
+        None,
+        description="Optional output resolution tier: 0.5K, 1K, 2K, 4K, or 8K "
+        "(subject to the chosen model).",
+    )
 
     @field_validator("prompt")
     @classmethod
@@ -1071,8 +1369,28 @@ class EditImageInput(BaseModel):
     def validate_reference_video(cls, v: Optional[str]) -> Optional[str]:
         return _validate_video_reference(v)
 
+    @field_validator("background")
+    @classmethod
+    def validate_background(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_image_background(v)
+
+    @field_validator("image_size")
+    @classmethod
+    def validate_image_size(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.upper()
+        if v not in IMAGE_SIZES:
+            raise ValueError(
+                f"Invalid image size. Must be one of: {', '.join(IMAGE_SIZES)}"
+            )
+        return v
+
     @model_validator(mode="after")
     def check_edit_capabilities(self) -> "EditImageInput":
+        effective = self.model or DEFAULT_MODEL
+        check_model_image_size(effective, self.image_size)
+        check_model_image_background(effective, self.background, self.output_format)
         check_model_thinking_level(self.model, self.thinking_level, DEFAULT_MODEL)
         check_model_image_grounding(self.model, self.grounding, DEFAULT_MODEL)
         check_model_video_reference(self.model, self.reference_video, DEFAULT_MODEL)
@@ -1475,8 +1793,19 @@ class RemoveBackgroundInput(BaseModel):
     )
     output_format: str = Field(
         "png",
-        description="Output format: png (default), jpeg, or webp; all outputs "
-        "are opaque",
+        description="Output format: png (default, true RGBA alpha), webp "
+        "(RGBA alpha), or jpeg (requires transparent=false for flat white)",
+    )
+    transparent: bool = Field(
+        True,
+        description="Return a true transparent RGBA background via "
+        "gemini-nano-banana-3 (default: true). Set false for a flat white "
+        "opaque background (works with any model and JPEG output).",
+    )
+    model: Optional[str] = Field(
+        None,
+        description=f"Image model override (default: {DEFAULT_MODEL}). "
+        "transparent=true requires gemini-nano-banana-3.",
     )
 
     @field_validator("image_path")
@@ -1493,6 +1822,20 @@ class RemoveBackgroundInput(BaseModel):
     @classmethod
     def validate_output_format(cls, v: str) -> str:
         return _validate_output_format(v)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_generative_model(v)
+
+    @model_validator(mode="after")
+    def check_transparency_support(self) -> "RemoveBackgroundInput":
+        if self.transparent:
+            effective = self.model or DEFAULT_MODEL
+            check_model_image_background(
+                effective, "transparent", self.output_format, DEFAULT_MODEL
+            )
+        return self
 
 
 # Supported image transform operations
@@ -1767,14 +2110,25 @@ def _validate_generative_model(v: Optional[str]) -> Optional[str]:
 
 
 class UpscaleImageInput(BaseModel):
-    """Input validation for generative image upscaling."""
+    """Input validation for image upscaling (direct on NB3, generative fallback)."""
 
     image_path: str = Field(..., description="Path to the image to upscale")
     upscale_factor: str = Field("x2", description="Upscale factor: 'x2' or 'x4'")
+    target_size: Optional[str] = Field(
+        None,
+        description="Optional explicit target tier: '2K', '4K', or '8K' "
+        "(8K requires gemini-nano-banana-3 and at least a 2K input). "
+        "Overrides upscale_factor tier selection when set.",
+    )
+    background: Optional[str] = Field(
+        None,
+        description="Optional background transparency mode (gemini-nano-banana-3 "
+        "only): 'auto', 'opaque', or 'transparent'.",
+    )
     model: Optional[str] = Field(
         None,
-        description=f"Image model to re-render with (default: {DEFAULT_MODEL}). "
-        "Must support 2K/4K output.",
+        description=f"Image model to use (default: {DEFAULT_MODEL}, which uses "
+        "native direct upsampling up to 8K). Must support 2K/4K output.",
     )
     output_filename: Optional[str] = Field(None, description="Custom output filename")
     overwrite: bool = Field(
@@ -1795,6 +2149,26 @@ class UpscaleImageInput(BaseModel):
         if v not in UPSCALE_FACTORS:
             raise ValueError("Upscale factor must be 'x2' or 'x4'")
         return v
+
+    @field_validator("target_size")
+    @classmethod
+    def validate_target_size(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip().upper()
+        if not v:
+            return None
+        if v not in DIRECT_UPSCALE_SIZES:
+            raise ValueError(
+                f"Invalid target_size '{v}'. "
+                f"Must be one of: {', '.join(DIRECT_UPSCALE_SIZES)}"
+            )
+        return v
+
+    @field_validator("background")
+    @classmethod
+    def validate_background(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_image_background(v)
 
     @field_validator("model")
     @classmethod
@@ -1820,6 +2194,16 @@ class UpscaleImageInput(BaseModel):
     def validate_output_format(cls, v: str) -> str:
         return _validate_output_format(v)
 
+    @model_validator(mode="after")
+    def check_upscale_capabilities(self) -> "UpscaleImageInput":
+        effective = self.model or DEFAULT_MODEL
+        if self.target_size is not None:
+            check_model_image_size(effective, self.target_size)
+        check_model_image_background(
+            effective, self.background, self.output_format, DEFAULT_MODEL
+        )
+        return self
+
 
 ADVANCED_EDIT_MODES = [
     "inpaint_removal",
@@ -1844,7 +2228,16 @@ class AdvancedEditInput(BaseModel):
     mask_path: Optional[str] = Field(
         None,
         description="Optional mask image. White marks the region to change. "
-        "It guides the model; the boundary is not pixel-exact.",
+        "Use mask_mode='hard' on gemini-nano-banana-3 for binary PNG mask "
+        "editing that preserves unmasked pixels, or 'soft' (default) for "
+        "semantic mask guidance.",
+    )
+    mask_mode: str = Field(
+        "soft",
+        description="Mask handling when mask_path is set: 'soft' (semantic "
+        "guidance, default) or 'hard' (gemini-nano-banana-3 native binary "
+        "PNG mask preserving unmasked pixels; base image must be opaque and "
+        "<=2K with matching PNG mask dimensions).",
     )
     model: Optional[str] = Field(
         None, description=f"Image model to use (default: {DEFAULT_MODEL})"
@@ -1858,7 +2251,8 @@ class AdvancedEditInput(BaseModel):
     thinking_level: Optional[str] = Field(
         None,
         description="Native thinking level: 'minimal', 'medium', or 'high' "
-        "(supported on gemini-nano-banana-2.1 and gemini-3.1-flash-image).",
+        "(supported on gemini-nano-banana-3, gemini-nano-banana-2.1, and "
+        "gemini-3.1-flash-image).",
     )
 
     @field_validator("image_path")
@@ -1872,6 +2266,11 @@ class AdvancedEditInput(BaseModel):
         if v is None:
             return v
         return _validate_image_path(v)
+
+    @field_validator("mask_mode")
+    @classmethod
+    def validate_mask_mode(cls, v: str) -> str:
+        return _validate_mask_mode(v)
 
     @field_validator("model")
     @classmethod
@@ -1912,6 +2311,390 @@ class AdvancedEditInput(BaseModel):
     @model_validator(mode="after")
     def check_advanced_edit_thinking(self) -> "AdvancedEditInput":
         check_model_thinking_level(self.model, self.thinking_level, DEFAULT_MODEL)
+        if self.mask_mode == "hard":
+            if not self.mask_path:
+                raise ValueError("mask_mode='hard' requires mask_path.")
+            effective = DEPRECATED_MODEL_ALIASES.get(
+                self.model or DEFAULT_MODEL, self.model or DEFAULT_MODEL
+            )
+            if effective in IMAGE_MODELS and effective not in HARD_MASK_MODELS:
+                raise ValueError(
+                    f"{effective} does not support mask_mode='hard'. "
+                    f"Use {DEFAULT_MODEL} or mask_mode='soft'."
+                )
+            _validate_hard_mask_pair(self.image_path, self.mask_path)
+        return self
+
+
+# ---------------------------------------------------------------------------
+# Nano Banana 3 native tools (layered SVG, layer decomposition, segmentation)
+# ---------------------------------------------------------------------------
+
+
+class GenerateSvgInput(BaseModel):
+    """Input validation for editable layered SVG generation (T2SVG and I2SVG)."""
+
+    prompt: str = Field(
+        ...,
+        description="Description of the layered SVG graphic to generate, or "
+        "conversion instructions when input_image_path is set.",
+    )
+    input_image_path: Optional[str] = Field(
+        None,
+        description="Optional PNG, JPEG, or WebP image to convert into an "
+        "editable layered SVG (I2SVG).",
+    )
+    aspect_ratio: Optional[str] = Field(
+        None,
+        description=f"Optional aspect ratio: {', '.join(ASPECT_RATIOS)}. "
+        "Mutually exclusive with custom_dimensions.",
+    )
+    image_size: str = Field(
+        "2K",
+        description="Embedded raster resolution tier: '1K' or '2K' (default: 2K).",
+    )
+    custom_dimensions: Optional[str] = Field(
+        None,
+        description="Optional custom WIDTHxHEIGHT dimensions up to 2K "
+        "(e.g. '1200x630'). Mutually exclusive with aspect_ratio.",
+    )
+    thinking_level: Optional[str] = Field(
+        None,
+        description="Thinking level: 'minimal', 'medium' (default), or 'high'.",
+    )
+    model: Optional[str] = Field(
+        None,
+        description=f"Model override (default: {DEFAULT_MODEL}; requires "
+        "SVG_LAYERING support).",
+    )
+    output_filename: Optional[str] = Field(
+        None, description="Custom .svg filename in the output directory"
+    )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
+    )
+
+    @field_validator("prompt")
+    @classmethod
+    def validate_prompt(cls, v: str) -> str:
+        return _validate_prompt_text(v)
+
+    @field_validator("input_image_path")
+    @classmethod
+    def validate_input_image(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        return _validate_image_path(v)
+
+    @field_validator("aspect_ratio")
+    @classmethod
+    def validate_aspect_ratio(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        return _validate_aspect_ratio(v)
+
+    @field_validator("image_size")
+    @classmethod
+    def validate_image_size(cls, v: str) -> str:
+        v = v.strip().upper()
+        if v not in SVG_IMAGE_SIZES:
+            raise ValueError(
+                f"Invalid SVG image_size '{v}'. "
+                f"Must be one of: {', '.join(SVG_IMAGE_SIZES)} "
+                "(embedded SVG raster layers cap at 2K)"
+            )
+        return v
+
+    @field_validator("custom_dimensions")
+    @classmethod
+    def validate_custom_dimensions(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_custom_dimensions(v)
+
+    @field_validator("thinking_level")
+    @classmethod
+    def validate_thinking_level(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_thinking_level(v)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_generative_model(v)
+
+    @field_validator("output_filename")
+    @classmethod
+    def validate_filename(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_svg_output_filename(v)
+
+    @model_validator(mode="after")
+    def check_svg_capabilities(self) -> "GenerateSvgInput":
+        effective = DEPRECATED_MODEL_ALIASES.get(
+            self.model or DEFAULT_MODEL, self.model or DEFAULT_MODEL
+        )
+        if effective in IMAGE_MODELS and effective not in SVG_LAYERING_MODELS:
+            raise ValueError(
+                f"{effective} does not support layered SVG generation. "
+                f"Use {DEFAULT_MODEL}."
+            )
+        if self.custom_dimensions and self.aspect_ratio:
+            raise ValueError(
+                "'custom_dimensions' cannot be combined with 'aspect_ratio'."
+            )
+        check_model_thinking_level(effective, self.thinking_level, DEFAULT_MODEL)
+        return self
+
+
+class DecomposeLayersInput(BaseModel):
+    """Input validation for raster layer decomposition via Nano Banana 3."""
+
+    image_path: str = Field(..., description="Path to the source image to decompose")
+    layers: List[str] = Field(
+        ...,
+        description=f"2 to {MAX_DECOMPOSE_LAYERS} foreground elements to isolate "
+        "in bottom-to-top order. Layer 0 is automatically the inpainted "
+        "opaque background (3 to 6 layers total).",
+    )
+    aspect_ratio: Optional[str] = Field(
+        None,
+        description="Optional aspect ratio override (defaults to nearest "
+        "supported ratio matching the source image).",
+    )
+    image_size: str = Field(
+        "2K",
+        description=f"Layer output resolution: {', '.join(LAYER_IMAGE_SIZES)} "
+        "(default: 2K).",
+    )
+    thinking_level: str = Field(
+        "high",
+        description="Thinking level: 'minimal', 'medium', or 'high' "
+        "(default: 'high' for tight spatial alignment).",
+    )
+    model: Optional[str] = Field(
+        None,
+        description=f"Model override (default: {DEFAULT_MODEL}).",
+    )
+    output_prefix: Optional[str] = Field(
+        None,
+        description="Optional filename stem for saved layers "
+        "(<prefix>_layer_0.png, <prefix>_layer_1.png, ...).",
+    )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
+    )
+
+    @field_validator("image_path")
+    @classmethod
+    def validate_image_path(cls, v: str) -> str:
+        return _validate_image_path(v)
+
+    @field_validator("layers")
+    @classmethod
+    def validate_layers(cls, v: List[str]) -> List[str]:
+        if len(v) < MIN_DECOMPOSE_LAYERS:
+            raise ValueError(
+                f"Provide at least {MIN_DECOMPOSE_LAYERS} foreground layers "
+                "(plus the automatic background layer = 3+ layers total)."
+            )
+        if len(v) > MAX_DECOMPOSE_LAYERS:
+            raise ValueError(
+                f"Maximum {MAX_DECOMPOSE_LAYERS} foreground layers allowed "
+                "(6 layers total including the background)."
+            )
+        cleaned: List[str] = []
+        for item in v:
+            text = item.strip()
+            if not text:
+                raise ValueError("Layer descriptions cannot be empty")
+            if len(text) > 300:
+                raise ValueError("Layer description too long (max 300 characters)")
+            cleaned.append(text)
+        return cleaned
+
+    @field_validator("aspect_ratio")
+    @classmethod
+    def validate_aspect_ratio(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        return _validate_aspect_ratio(v)
+
+    @field_validator("image_size")
+    @classmethod
+    def validate_image_size(cls, v: str) -> str:
+        v = v.strip().upper()
+        if v not in LAYER_IMAGE_SIZES:
+            raise ValueError(
+                f"Invalid image_size '{v}'. "
+                f"Must be one of: {', '.join(LAYER_IMAGE_SIZES)}"
+            )
+        return v
+
+    @field_validator("thinking_level")
+    @classmethod
+    def validate_thinking_level(cls, v: str) -> str:
+        res = _validate_thinking_level(v)
+        assert res is not None
+        return res
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_generative_model(v)
+
+    @field_validator("output_prefix")
+    @classmethod
+    def validate_output_prefix(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_output_prefix(v)
+
+    @model_validator(mode="after")
+    def check_layer_capabilities(self) -> "DecomposeLayersInput":
+        effective = DEPRECATED_MODEL_ALIASES.get(
+            self.model or DEFAULT_MODEL, self.model or DEFAULT_MODEL
+        )
+        if effective in IMAGE_MODELS and effective not in LAYER_DECOMPOSITION_MODELS:
+            raise ValueError(
+                f"{effective} does not support layer decomposition. "
+                f"Use {DEFAULT_MODEL}."
+            )
+        check_model_thinking_level(effective, self.thinking_level, DEFAULT_MODEL)
+        return self
+
+
+class SegmentObjectsInput(BaseModel):
+    """Input validation for object segmentation onto transparent RGBA PNGs."""
+
+    image_path: str = Field(..., description="Path to the clean source image")
+    objects: List[str] = Field(
+        ...,
+        description=f"1 to {MAX_SEGMENT_OBJECTS} named subjects to isolate onto "
+        "transparent RGBA PNGs.",
+    )
+    markup_image_path: Optional[str] = Field(
+        None,
+        description="Optional annotated copy of image_path with a red box, "
+        "circle, or arrow highlighting the target in crowded scenes.",
+    )
+    placement: str = Field(
+        "canvas_aligned",
+        description="Cutout placement: 'canvas_aligned' (exact original "
+        "position/scale for re-compositing, default) or 'centered' "
+        "(standalone product/icon cutout).",
+    )
+    image_size: str = Field(
+        "2K",
+        description=f"Cutout resolution: {', '.join(LAYER_IMAGE_SIZES)} "
+        "(default: 2K).",
+    )
+    thinking_level: Optional[str] = Field(
+        None,
+        description="Thinking level: 'minimal', 'medium', or 'high' "
+        "(defaults to 'high' when extracting multiple objects).",
+    )
+    model: Optional[str] = Field(
+        None,
+        description=f"Model override (default: {DEFAULT_MODEL}).",
+    )
+    output_prefix: Optional[str] = Field(
+        None,
+        description="Optional filename stem for saved cutouts "
+        "(<prefix>_0.png, <prefix>_1.png, ...).",
+    )
+    overwrite: bool = Field(
+        False,
+        description=OVERWRITE_DESCRIPTION,
+    )
+
+    @field_validator("image_path")
+    @classmethod
+    def validate_image_path(cls, v: str) -> str:
+        return _validate_image_path(v)
+
+    @field_validator("markup_image_path")
+    @classmethod
+    def validate_markup_path(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        return _validate_image_path(v)
+
+    @field_validator("objects")
+    @classmethod
+    def validate_objects(cls, v: List[str]) -> List[str]:
+        if not v:
+            raise ValueError("At least 1 object description is required")
+        if len(v) > MAX_SEGMENT_OBJECTS:
+            raise ValueError(
+                f"Maximum {MAX_SEGMENT_OBJECTS} objects allowed per segmentation call"
+            )
+        cleaned: List[str] = []
+        for item in v:
+            text = item.strip()
+            if not text:
+                raise ValueError("Object descriptions cannot be empty")
+            if len(text) > 300:
+                raise ValueError("Object description too long (max 300 characters)")
+            cleaned.append(text)
+        return cleaned
+
+    @field_validator("placement")
+    @classmethod
+    def validate_placement(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in SEGMENT_PLACEMENTS:
+            raise ValueError(
+                f"Invalid placement '{v}'. "
+                f"Must be one of: {', '.join(SEGMENT_PLACEMENTS)}"
+            )
+        return v
+
+    @field_validator("image_size")
+    @classmethod
+    def validate_image_size(cls, v: str) -> str:
+        v = v.strip().upper()
+        if v not in LAYER_IMAGE_SIZES:
+            raise ValueError(
+                f"Invalid image_size '{v}'. "
+                f"Must be one of: {', '.join(LAYER_IMAGE_SIZES)}"
+            )
+        return v
+
+    @field_validator("thinking_level")
+    @classmethod
+    def validate_thinking_level(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_thinking_level(v)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_generative_model(v)
+
+    @field_validator("output_prefix")
+    @classmethod
+    def validate_output_prefix(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_output_prefix(v)
+
+    @model_validator(mode="after")
+    def check_segment_capabilities(self) -> "SegmentObjectsInput":
+        effective = DEPRECATED_MODEL_ALIASES.get(
+            self.model or DEFAULT_MODEL, self.model or DEFAULT_MODEL
+        )
+        if effective in IMAGE_MODELS and effective not in ALPHA_TRANSPARENCY_MODELS:
+            raise ValueError(
+                f"{effective} does not support transparent object segmentation. "
+                f"Use {DEFAULT_MODEL}."
+            )
+        check_model_thinking_level(effective, self.thinking_level, DEFAULT_MODEL)
         return self
 
 
@@ -2266,12 +3049,20 @@ def limits(**keywords: int | float) -> Any:
 
 # Closed sets
 AspectRatioParam = Annotated[str, one_of(ASPECT_RATIOS)]
+OptionalAspectRatioParam = Optional[AspectRatioParam]
 OutputFormatParam = Annotated[str, one_of(OUTPUT_FORMATS)]
 ImageSizeParam = Optional[Annotated[str, one_of(IMAGE_SIZES)]]
+ImageBackgroundParam = Optional[Annotated[str, one_of(IMAGE_BACKGROUND_MODES)]]
+DirectUpscaleSizeParam = Optional[Annotated[str, one_of(DIRECT_UPSCALE_SIZES)]]
+MaskModeParam = Annotated[str, one_of(MASK_MODES)]
+SvgImageSizeParam = Annotated[str, one_of(SVG_IMAGE_SIZES)]
+LayerImageSizeParam = Annotated[str, one_of(LAYER_IMAGE_SIZES)]
+SegmentPlacementParam = Annotated[str, one_of(SEGMENT_PLACEMENTS)]
 QualityParam = Optional[Annotated[str, one_of(QUALITY_PRESETS)]]
 SafetySettingParam = Annotated[str, one_of(SAFETY_SETTINGS)]
 PersonGenerationParam = Optional[Annotated[str, one_of(PERSON_GENERATION_OPTIONS)]]
 ThinkingLevelParam = Optional[Annotated[str, one_of(THINKING_LEVELS)]]
+RequiredThinkingLevelParam = Annotated[str, one_of(THINKING_LEVELS)]
 ImageGroundingParam = Optional[Annotated[str, one_of(IMAGE_GROUNDING_MODES)]]
 TransformOperationParam = Annotated[str, one_of(TRANSFORM_OPERATIONS)]
 FlipDirectionParam = Optional[Annotated[str, one_of(FLIP_DIRECTIONS)]]
@@ -2333,3 +3124,9 @@ DecisionQuestionsParam = Annotated[
     limits(minProperties=1, maxProperties=MAX_DECISION_QUESTIONS),
 ]
 BatchPromptsParam = Annotated[List[str], limits(minItems=1, maxItems=MAX_BATCH_PROMPTS)]
+DecomposeLayersParam = Annotated[
+    List[str], limits(minItems=MIN_DECOMPOSE_LAYERS, maxItems=MAX_DECOMPOSE_LAYERS)
+]
+SegmentObjectsParam = Annotated[
+    List[str], limits(minItems=1, maxItems=MAX_SEGMENT_OBJECTS)
+]

@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, SecretStr, field_validator, model_validat
 # The package version. This is the only place it is set in the source:
 # serverInfo, get_server_info and the startup log all read it, and
 # scripts/set_version.py rewrites this line.
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ class ImagenConfig(BaseModel):
 
     api_key: Optional[MaskedStr] = Field(default=None, description="Google API key")
     default_model: str = Field(
-        default="gemini-nano-banana-2.1",
+        default="gemini-nano-banana-3",
         description="Default image generation model",
     )
     default_aspect_ratio: str = Field(default="1:1", description="Default aspect ratio")

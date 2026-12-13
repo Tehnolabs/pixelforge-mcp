@@ -26,9 +26,11 @@ model. Read `references/dimensions.md` when the target is anything other than a
    model does not always return the size in Google's table. Measure before computing
    a crop: `file PATH` prints width x height (or `python3 -c "from PIL import Image;
    print(Image.open('PATH').size)"`).
-4. Use the default model (`gemini-nano-banana-2.1`). `quality="fast"` is for throwaway
-   placeholders only (1K, no panoramic ratios). `gemini-3-pro-image` is only for text
-   that must be baked into the image.
+4. Use the default model (`gemini-nano-banana-3`), which supports `custom_dimensions`
+   (e.g. `"1200x630"` directly, `512x512` to `2048x2048`) and `background="transparent"`
+   for true RGBA PNG icons and stickers. `quality="fast"` is for throwaway placeholders
+   only (1K, no panoramic ratios). `gemini-3-pro-image` is also available for text-heavy
+   brand assets.
 5. Before more than four images, or any 2K or 4K job, call
    `estimate_cost(operation="generate", number_of_images=N)`. It prices at 1K; for 2K
    and 4K read `pricing` in `list_available_models`.

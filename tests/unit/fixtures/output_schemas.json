@@ -3,6 +3,18 @@
     "additionalProperties": false,
     "description": "Result of an image tool: the saved images and the settings used.",
     "properties": {
+      "background": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+      },
       "details": {
         "anyOf": [
           {
@@ -118,6 +130,30 @@
         },
         "type": "array"
       },
+      "layer_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "decompose_layers: number of saved raster layers (0 = background)"
+      },
+      "mask_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: 'hard' (binary PNG) or 'soft'"
+      },
       "mask_used": {
         "anyOf": [
           {
@@ -157,6 +193,18 @@
         ],
         "default": null,
         "description": "Image model used"
+      },
+      "object_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "segment_objects: number of saved transparent RGBA cutouts"
       },
       "operation": {
         "anyOf": [
@@ -637,42 +685,11 @@
     ],
     "type": "object"
   },
-  "detect_objects": {
+  "decompose_layers": {
     "additionalProperties": false,
-    "description": "Result of detect_objects.",
+    "description": "Result of an image tool: the saved images and the settings used.",
     "properties": {
-      "count": {
-        "default": 0,
-        "description": "Number of detections",
-        "type": "integer"
-      },
-      "detections": {
-        "description": "Detected objects",
-        "items": {
-          "additionalProperties": true,
-          "description": "One detected object, as the model returned it.",
-          "properties": {
-            "box_2d": {
-              "default": null,
-              "description": "[y_min, x_min, y_max, x_max] normalized to 0-1000",
-              "title": "Box 2D"
-            },
-            "confidence": {
-              "default": null,
-              "description": "high, medium or low",
-              "title": "Confidence"
-            },
-            "label": {
-              "default": null,
-              "description": "Object label",
-              "title": "Label"
-            }
-          },
-          "type": "object"
-        },
-        "type": "array"
-      },
-      "image_path": {
+      "background": {
         "anyOf": [
           {
             "type": "string"
@@ -682,46 +699,8 @@
           }
         ],
         "default": null,
-        "description": "Absolute path of the image"
+        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
       },
-      "message": {
-        "description": "One-line summary, or the failure reason",
-        "type": "string"
-      },
-      "retry_after_seconds": {
-        "anyOf": [
-          {
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "description": "Set on a call refused by the billed-call limits: seconds to wait before retrying, or null when the call alone exceeds the per-minute budget and waiting cannot help"
-      },
-      "success": {
-        "description": "True on success; failures set isError too",
-        "type": "boolean"
-      },
-      "warnings": {
-        "description": "Non-fatal notes, such as a substituted model or ratio",
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
-      }
-    },
-    "required": [
-      "success",
-      "message"
-    ],
-    "type": "object"
-  },
-  "edit_image": {
-    "additionalProperties": false,
-    "description": "Result of an image tool: the saved images and the settings used.",
-    "properties": {
       "details": {
         "anyOf": [
           {
@@ -837,6 +816,30 @@
         },
         "type": "array"
       },
+      "layer_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "decompose_layers: number of saved raster layers (0 = background)"
+      },
+      "mask_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: 'hard' (binary PNG) or 'soft'"
+      },
       "mask_used": {
         "anyOf": [
           {
@@ -876,6 +879,426 @@
         ],
         "default": null,
         "description": "Image model used"
+      },
+      "object_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "segment_objects: number of saved transparent RGBA cutouts"
+      },
+      "operation": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "transform_image: the operation applied"
+      },
+      "output_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].path (transform_image, upscale_image, advanced_edit); read images[0].path instead"
+      },
+      "output_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: output [width, height]"
+      },
+      "partial_failure": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: some images failed"
+      },
+      "retry_after_seconds": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Set on a call refused by the billed-call limits: seconds to wait before retrying, or null when the call alone exceeds the per-minute budget and waiting cannot help"
+      },
+      "size_bytes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].size_bytes (transform_image); read images[0].size_bytes instead"
+      },
+      "source_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: source [width, height]"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "upscale_factor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: x2 or x4"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "detect_objects": {
+    "additionalProperties": false,
+    "description": "Result of detect_objects.",
+    "properties": {
+      "count": {
+        "default": 0,
+        "description": "Number of detections",
+        "type": "integer"
+      },
+      "detections": {
+        "description": "Detected objects",
+        "items": {
+          "additionalProperties": true,
+          "description": "One detected object, as the model returned it.",
+          "properties": {
+            "box_2d": {
+              "default": null,
+              "description": "[y_min, x_min, y_max, x_max] normalized to 0-1000",
+              "title": "Box 2D"
+            },
+            "confidence": {
+              "default": null,
+              "description": "high, medium or low",
+              "title": "Confidence"
+            },
+            "label": {
+              "default": null,
+              "description": "Object label",
+              "title": "Label"
+            }
+          },
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "image_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Absolute path of the image"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "retry_after_seconds": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Set on a call refused by the billed-call limits: seconds to wait before retrying, or null when the call alone exceeds the per-minute budget and waiting cannot help"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "edit_image": {
+    "additionalProperties": false,
+    "description": "Result of an image tool: the saved images and the settings used.",
+    "properties": {
+      "background": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+      },
+      "details": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Request settings reported by the API client"
+      },
+      "edit_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: the edit mode applied"
+      },
+      "errors": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: one message per failed image"
+      },
+      "generation_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "ID of this call's history entry, on success and on failure; pass it to get_generation_details. batch_generate sets it only when no prompt ran and gives each results[] item its own"
+      },
+      "grounding_sources": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Search sources when grounding was used"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Output size tier"
+      },
+      "images": {
+        "description": "Every saved image; images[0].path is the main output",
+        "items": {
+          "additionalProperties": false,
+          "description": "An image file the tool wrote.",
+          "properties": {
+            "mime_type": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "image/png, image/jpeg or image/webp"
+            },
+            "path": {
+              "description": "Absolute path of the saved file",
+              "type": "string"
+            },
+            "size_bytes": {
+              "description": "File size in bytes",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "size_bytes"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "layer_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "decompose_layers: number of saved raster layers (0 = background)"
+      },
+      "mask_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: 'hard' (binary PNG) or 'soft'"
+      },
+      "mask_used": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: a mask guided the edit"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "method": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "How the output was made, e.g. generative"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Image model used"
+      },
+      "object_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "segment_objects: number of saved transparent RGBA cutouts"
       },
       "operation": {
         "anyOf": [
@@ -1486,6 +1909,18 @@
     "additionalProperties": false,
     "description": "Result of an image tool: the saved images and the settings used.",
     "properties": {
+      "background": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+      },
       "details": {
         "anyOf": [
           {
@@ -1601,6 +2036,30 @@
         },
         "type": "array"
       },
+      "layer_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "decompose_layers: number of saved raster layers (0 = background)"
+      },
+      "mask_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: 'hard' (binary PNG) or 'soft'"
+      },
       "mask_used": {
         "anyOf": [
           {
@@ -1640,6 +2099,18 @@
         ],
         "default": null,
         "description": "Image model used"
+      },
+      "object_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "segment_objects: number of saved transparent RGBA cutouts"
       },
       "operation": {
         "anyOf": [
@@ -1746,6 +2217,215 @@
         ],
         "default": null,
         "description": "upscale_image: x2 or x4"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "generate_svg": {
+    "additionalProperties": false,
+    "description": "Result of generate_svg (editable layered SVG + composite PNG preview).",
+    "properties": {
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Aspect ratio used, if set"
+      },
+      "generation_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "ID of this call's history entry, on success and on failure; pass it to get_generation_details. batch_generate sets it only when no prompt ran and gives each results[] item its own"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Output resolution tier or custom WxH dimensions"
+      },
+      "images": {
+        "description": "Saved raster preview image(s)",
+        "items": {
+          "additionalProperties": false,
+          "description": "An image file the tool wrote.",
+          "properties": {
+            "mime_type": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "image/png, image/jpeg or image/webp"
+            },
+            "path": {
+              "description": "Absolute path of the saved file",
+              "type": "string"
+            },
+            "size_bytes": {
+              "description": "File size in bytes",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "size_bytes"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Image model used"
+      },
+      "preview_image": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "description": "An image file the tool wrote.",
+            "properties": {
+              "mime_type": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "image/png, image/jpeg or image/webp"
+              },
+              "path": {
+                "description": "Absolute path of the saved file",
+                "type": "string"
+              },
+              "size_bytes": {
+                "description": "File size in bytes",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "path",
+              "size_bytes"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Flattened composite PNG preview"
+      },
+      "retry_after_seconds": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Set on a call refused by the billed-call limits: seconds to wait before retrying, or null when the call alone exceeds the per-minute budget and waiting cannot help"
+      },
+      "source_image": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Input image path when converting image to SVG"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "svg_fallback_only": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "True when the model returned only the composite PNG preview"
+      },
+      "svg_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Absolute path of the saved .svg file (absent on PNG-only fallback)"
+      },
+      "svg_size_bytes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Size of the saved .svg file in bytes"
       },
       "warnings": {
         "description": "Non-fatal notes, such as a substituted model or ratio",
@@ -2897,6 +3577,18 @@
     "additionalProperties": false,
     "description": "Result of an image tool: the saved images and the settings used.",
     "properties": {
+      "background": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+      },
       "details": {
         "anyOf": [
           {
@@ -3012,6 +3704,30 @@
         },
         "type": "array"
       },
+      "layer_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "decompose_layers: number of saved raster layers (0 = background)"
+      },
+      "mask_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: 'hard' (binary PNG) or 'soft'"
+      },
       "mask_used": {
         "anyOf": [
           {
@@ -3051,6 +3767,345 @@
         ],
         "default": null,
         "description": "Image model used"
+      },
+      "object_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "segment_objects: number of saved transparent RGBA cutouts"
+      },
+      "operation": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "transform_image: the operation applied"
+      },
+      "output_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].path (transform_image, upscale_image, advanced_edit); read images[0].path instead"
+      },
+      "output_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: output [width, height]"
+      },
+      "partial_failure": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: some images failed"
+      },
+      "retry_after_seconds": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Set on a call refused by the billed-call limits: seconds to wait before retrying, or null when the call alone exceeds the per-minute budget and waiting cannot help"
+      },
+      "size_bytes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Deprecated alias of images[0].size_bytes (transform_image); read images[0].size_bytes instead"
+      },
+      "source_size": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: source [width, height]"
+      },
+      "success": {
+        "description": "True on success; failures set isError too",
+        "type": "boolean"
+      },
+      "upscale_factor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "upscale_image: x2 or x4"
+      },
+      "warnings": {
+        "description": "Non-fatal notes, such as a substituted model or ratio",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "success",
+      "message"
+    ],
+    "type": "object"
+  },
+  "segment_objects": {
+    "additionalProperties": false,
+    "description": "Result of an image tool: the saved images and the settings used.",
+    "properties": {
+      "background": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+      },
+      "details": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Request settings reported by the API client"
+      },
+      "edit_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: the edit mode applied"
+      },
+      "errors": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "generate_image: one message per failed image"
+      },
+      "generation_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "ID of this call's history entry, on success and on failure; pass it to get_generation_details. batch_generate sets it only when no prompt ran and gives each results[] item its own"
+      },
+      "grounding_sources": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Search sources when grounding was used"
+      },
+      "image_size": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Output size tier"
+      },
+      "images": {
+        "description": "Every saved image; images[0].path is the main output",
+        "items": {
+          "additionalProperties": false,
+          "description": "An image file the tool wrote.",
+          "properties": {
+            "mime_type": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "image/png, image/jpeg or image/webp"
+            },
+            "path": {
+              "description": "Absolute path of the saved file",
+              "type": "string"
+            },
+            "size_bytes": {
+              "description": "File size in bytes",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "size_bytes"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "layer_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "decompose_layers: number of saved raster layers (0 = background)"
+      },
+      "mask_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: 'hard' (binary PNG) or 'soft'"
+      },
+      "mask_used": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: a mask guided the edit"
+      },
+      "message": {
+        "description": "One-line summary, or the failure reason",
+        "type": "string"
+      },
+      "method": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "How the output was made, e.g. generative"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Image model used"
+      },
+      "object_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "segment_objects: number of saved transparent RGBA cutouts"
       },
       "operation": {
         "anyOf": [
@@ -3176,6 +4231,18 @@
     "additionalProperties": false,
     "description": "Result of an image tool: the saved images and the settings used.",
     "properties": {
+      "background": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+      },
       "details": {
         "anyOf": [
           {
@@ -3291,6 +4358,30 @@
         },
         "type": "array"
       },
+      "layer_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "decompose_layers: number of saved raster layers (0 = background)"
+      },
+      "mask_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: 'hard' (binary PNG) or 'soft'"
+      },
       "mask_used": {
         "anyOf": [
           {
@@ -3330,6 +4421,18 @@
         ],
         "default": null,
         "description": "Image model used"
+      },
+      "object_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "segment_objects: number of saved transparent RGBA cutouts"
       },
       "operation": {
         "anyOf": [
@@ -3455,6 +4558,18 @@
     "additionalProperties": false,
     "description": "Result of an image tool: the saved images and the settings used.",
     "properties": {
+      "background": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+      },
       "details": {
         "anyOf": [
           {
@@ -3570,6 +4685,30 @@
         },
         "type": "array"
       },
+      "layer_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "decompose_layers: number of saved raster layers (0 = background)"
+      },
+      "mask_mode": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "advanced_edit: 'hard' (binary PNG) or 'soft'"
+      },
       "mask_used": {
         "anyOf": [
           {
@@ -3609,6 +4748,18 @@
         ],
         "default": null,
         "description": "Image model used"
+      },
+      "object_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "segment_objects: number of saved transparent RGBA cutouts"
       },
       "operation": {
         "anyOf": [

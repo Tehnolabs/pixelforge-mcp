@@ -116,7 +116,7 @@ class TestImagenAPIClient:
     def test_init_with_defaults(self):
         """Test initialization with default parameters."""
         client = ImagenAPIClient()
-        assert client.model_name == "gemini-nano-banana-2.1"
+        assert client.model_name == "gemini-nano-banana-3"
         assert client.api_key is None
         assert client.log_images is False
 
@@ -354,10 +354,11 @@ class TestImagenAPIClient:
 
         models = result.data["models"]
         assert isinstance(models, list)
-        assert len(models) == 5
+        assert len(models) == 6
 
         model_names = [m["name"] for m in models]
         assert model_names == [
+            "gemini-nano-banana-3",
             "gemini-nano-banana-2.1",
             "gemini-3.1-flash-lite-image",
             "gemini-3.1-flash-image",
@@ -381,16 +382,27 @@ class TestImagenAPIClient:
             assert "note" not in model
 
     @pytest.mark.asyncio
-    async def test_list_models_nano_banana_2_1_metadata(self):
-        """Test Nano Banana 2.1 model metadata is correct."""
+    async def test_list_models_nano_banana_3_and_2_1_metadata(self):
+        """Test Nano Banana 3 (default) and 2.1 model metadata."""
         client = ImagenAPIClient()
         result = await client.list_models()
 
         models = result.data["models"]
-        nb21 = next(m for m in models if m["name"] == "gemini-nano-banana-2.1")
+        nb3 = next(m for m in models if m["name"] == "gemini-nano-banana-3")
+        assert nb3["nickname"] == "Nano Banana 3"
+        assert nb3["default"] is True
+        assert nb3["capabilities"]["alpha_transparency"] is True
+        assert nb3["capabilities"]["layered_svg"] is True
+        assert nb3["capabilities"]["layer_decomposition"] is True
+        assert nb3["capabilities"]["hard_mask_editing"] is True
+        assert nb3["capabilities"]["direct_upsampling"] == "2K/4K/8K"
+        assert nb3["temperature"] is None
+        assert nb3["pricing"]["8K"] == 0.3402
+        assert "deprecated" not in nb3
 
+        nb21 = next(m for m in models if m["name"] == "gemini-nano-banana-2.1")
         assert nb21["nickname"] == "Nano Banana 2.1"
-        assert nb21["default"] is True
+        assert nb21["default"] is False
         assert nb21["quality"] == "excellent"
         assert nb21["capabilities"]["panoramic"] is True
         assert nb21["capabilities"]["reference_images"] == 14
@@ -405,13 +417,13 @@ class TestImagenAPIClient:
         assert "deprecated" not in nb21
 
     @pytest.mark.asyncio
-    async def test_list_models_only_default_is_nano_banana_2_1(self):
+    async def test_list_models_only_default_is_nano_banana_3(self):
         """Test exactly one model is flagged default."""
         client = ImagenAPIClient()
         result = await client.list_models()
 
         defaults = [m["name"] for m in result.data["models"] if m["default"]]
-        assert defaults == ["gemini-nano-banana-2.1"]
+        assert defaults == ["gemini-nano-banana-3"]
 
     @pytest.mark.asyncio
     async def test_list_models_flash_lite_is_1k_without_panoramic(self):
@@ -487,7 +499,7 @@ class TestImagenAPIClient:
 
         nb2 = by_name["gemini-3.1-flash-image"]
         assert nb2["deprecated"] is True
-        assert nb2["replacement"] == "gemini-nano-banana-2.1"
+        assert nb2["replacement"] == "gemini-nano-banana-3"
         assert nb2["pricing"]["0.5K"] == 0.045
 
         active = [
@@ -512,7 +524,6 @@ class TestImagenAPIClient:
             "gemini-3.8-flash",
             "gemini-4-hydrogen",
             "gemini-4-neon",
-            "gemini-4-argon",
             "gemini-4-carbon",
         ]
 
@@ -552,7 +563,7 @@ class TestImagenAPIClient:
 
         recommendation = result.data["recommendation"]
         assert "gemini-3.1-flash-lite-image" in recommendation
-        assert "gemini-nano-banana-2.1" in recommendation
+        assert "gemini-nano-banana-3" in recommendation
         assert "gemini-3-pro-image" in recommendation
         assert "gemini-3.5-flash-lite" in recommendation
         assert "gemini-3.8-flash" in recommendation
@@ -1166,8 +1177,8 @@ class TestRemoveBackground:
         assert output_path.exists()
 
     @pytest.mark.asyncio
-    async def test_remove_bg_prompt_asks_for_white_not_transparency(self, tmp_path):
-        """The fixed prompt asks for plain white, never for transparency."""
+    async def test_remove_bg_transparent_default_and_white_fallback(self, tmp_path):
+        """Default uses native transparency; transparent=False uses plain white."""
         client = ImagenAPIClient(api_key="test-key")
         edit = AsyncMock(
             return_value=GenerationResult(success=True, output="", data={})
@@ -1176,10 +1187,20 @@ class TestRemoveBackground:
             await client.remove_background(
                 tmp_path / "input.png", tmp_path / "output.png"
             )
+        assert edit.call_args.kwargs["background"] == "transparent"
+        prompt_t = edit.call_args.kwargs["prompt"].lower()
+        assert "checkerboard" not in prompt_t
+        assert "white background" not in prompt_t
 
-        prompt = edit.call_args.kwargs["prompt"]
-        assert "transparen" not in prompt.lower()
-        assert "pure-white background" in prompt
+        edit.reset_mock()
+        with patch.object(client, "edit", edit):
+            await client.remove_background(
+                tmp_path / "input.png", tmp_path / "output.png", transparent=False
+            )
+        prompt_w = edit.call_args.kwargs["prompt"]
+        assert "transparen" not in prompt_w.lower()
+        assert "pure-white background" in prompt_w
+        assert edit.call_args.kwargs["background"] == "opaque"
 
     @pytest.mark.asyncio
     async def test_remove_bg_format_conversion(self, tmp_path):
@@ -1496,7 +1517,7 @@ class TestAdvancedEdit:
         assert output_path.exists()
         mock_client.aio.models.generate_content.assert_awaited_once()
         kwargs = mock_client.aio.models.generate_content.call_args.kwargs
-        assert kwargs["model"] == "gemini-nano-banana-2.1"
+        assert kwargs["model"] == "gemini-nano-banana-3"
         source, instruction = kwargs["contents"]
         assert isinstance(source, types.Part)
         assert source.inline_data.mime_type == "image/png"
@@ -1507,7 +1528,7 @@ class TestAdvancedEdit:
 
         data = result.data
         assert data["edit_mode"] == mode
-        assert data["model"] == "gemini-nano-banana-2.1"
+        assert data["model"] == "gemini-nano-banana-3"
         assert data["method"] == "generative"
         assert data["mask_used"] is False
         assert data["image_size"] == "1K"
@@ -1690,7 +1711,7 @@ class TestAdvancedEdit:
 
         assert result.success is False
         assert "retired" in result.error
-        assert "gemini-nano-banana-2.1" in result.error
+        assert "gemini-nano-banana-3" in result.error
         mock_client.aio.models.generate_content.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1777,7 +1798,7 @@ class TestModelResolution:
         assert result.success is False
         assert "retired" in result.error
         assert retired_model in result.error
-        assert "gemini-nano-banana-2.1" in result.error
+        assert "gemini-nano-banana-3" in result.error
         assert "2026-" in result.error
         assert not (tmp_path / "out.png").exists()
         mock_client.aio.models.generate_content.assert_not_called()
@@ -1816,7 +1837,7 @@ class TestModelResolution:
 
         assert result.success is False
         assert "retired" in result.error
-        assert "gemini-nano-banana-2.1" in result.error
+        assert "gemini-nano-banana-3" in result.error
         mock_client.aio.models.generate_content.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1885,8 +1906,8 @@ class TestModelResolution:
         assert "warnings" not in result.data
 
     @pytest.mark.asyncio
-    async def test_generate_default_model_is_nano_banana_2_1(self, tmp_path):
-        """With no model set, generate_content gets gemini-nano-banana-2.1."""
+    async def test_generate_default_model_is_nano_banana_3(self, tmp_path):
+        """With no model set, generate_content gets gemini-nano-banana-3."""
         mock_client = self._mock_image_client()
         client = ImagenAPIClient(api_key="test-key")
         client._genai_client = mock_client
@@ -1895,8 +1916,8 @@ class TestModelResolution:
 
         assert result.success is True
         call_kwargs = mock_client.aio.models.generate_content.call_args.kwargs
-        assert call_kwargs["model"] == "gemini-nano-banana-2.1"
-        assert result.data["model"] == "gemini-nano-banana-2.1"
+        assert call_kwargs["model"] == "gemini-nano-banana-3"
+        assert result.data["model"] == "gemini-nano-banana-3"
 
     @pytest.mark.asyncio
     async def test_generate_does_not_rewrite_legacy_stable_ids(self, tmp_path):
@@ -1960,7 +1981,7 @@ class TestModelResolution:
         )
 
         assert result.success is True
-        assert result.data["model"] == "gemini-nano-banana-2.1"
+        assert result.data["model"] == "gemini-nano-banana-3"
         assert "warnings" not in result.data
 
 
@@ -2075,8 +2096,8 @@ class TestUpscale:
         Image.new("RGB", size, color="red").save(str(path))
 
     @pytest.mark.asyncio
-    async def test_upscale_rerenders_with_default_model(self, tmp_path):
-        """x2 from 1K sends the source, the instruction, and a 2K config."""
+    async def test_upscale_direct_upsampling_with_default_model(self, tmp_path):
+        """Default NB3 sends image-only direct upsampling (task=UPSCALE, v1beta)."""
         image_path = tmp_path / "input.png"
         self._write_png(image_path)
         output_path = tmp_path / "upscaled.png"
@@ -2093,26 +2114,55 @@ class TestUpscale:
         assert result.image_paths == [str(output_path)]
         mock_client.aio.models.generate_content.assert_awaited_once()
         kwargs = mock_client.aio.models.generate_content.call_args.kwargs
-        assert kwargs["model"] == "gemini-nano-banana-2.1"
-        source, instruction = kwargs["contents"]
+        assert kwargs["model"] == "gemini-nano-banana-3"
+        # Direct upsampling is image-only (no text prompt, no aspect_ratio)
+        assert len(kwargs["contents"]) == 1
+        source = kwargs["contents"][0]
         assert isinstance(source, types.Part)
         assert source.inline_data.data == image_path.read_bytes()
-        assert result.data["source_size"] == [1024, 1024]
-        assert instruction == UPSCALE_INSTRUCTION
         config = kwargs["config"]
         assert config.response_modalities == ["IMAGE"]
+        assert config.image_config.task == types.ImageTask.UPSCALE
         assert config.image_config.image_size == "2K"
-        assert config.image_config.aspect_ratio == "1:1"
+        assert config.image_config.aspect_ratio is None
+        assert config.http_options.api_version == "v1beta"
+        assert config.http_options.timeout == 300_000
 
         data = result.data
         assert data["upscale_factor"] == "x2"
-        assert data["model"] == "gemini-nano-banana-2.1"
-        assert data["method"] == "generative"
+        assert data["model"] == "gemini-nano-banana-3"
+        assert data["method"] == "direct_upsampling"
         assert data["image_size"] == "2K"
         assert data["source_size"] == [1024, 1024]
         assert data["output_size"] == [32, 32]
         assert data["image_path"] == str(output_path)
-        assert data["warnings"] == [GENERATIVE_UPSCALE_WARNING]
+        assert data["warnings"] == []
+
+    @pytest.mark.asyncio
+    async def test_upscale_generative_fallback_on_nb21(self, tmp_path):
+        """NB 2.1 uses generative re-render with instruction and aspect ratio."""
+        image_path = tmp_path / "input.png"
+        self._write_png(image_path, size=(1600, 900))
+        client, mock_client = _client_returning(_image_response(_png_bytes()))
+
+        result = await client.upscale(
+            image_path=image_path,
+            output_path=tmp_path / "upscaled.png",
+            upscale_factor="x2",
+            model="gemini-nano-banana-2.1",
+        )
+
+        assert result.success is True
+        kwargs = mock_client.aio.models.generate_content.call_args.kwargs
+        assert kwargs["model"] == "gemini-nano-banana-2.1"
+        source, instruction = kwargs["contents"]
+        assert isinstance(source, types.Part)
+        assert instruction == UPSCALE_INSTRUCTION
+        config = kwargs["config"]
+        assert config.image_config.aspect_ratio == "16:9"
+        assert config.image_config.image_size == "4K"
+        assert result.data["method"] == "generative"
+        assert result.data["warnings"] == [GENERATIVE_UPSCALE_WARNING]
 
     @pytest.mark.asyncio
     async def test_upscale_x4_targets_4k_with_model_override(self, tmp_path):
@@ -2136,27 +2186,8 @@ class TestUpscale:
         assert result.data["model"] == "gemini-3-pro-image"
 
     @pytest.mark.asyncio
-    async def test_upscale_pins_nearest_aspect_ratio(self, tmp_path):
-        """A 16:9 source is re-rendered at 16:9."""
-        image_path = tmp_path / "input.png"
-        self._write_png(image_path, size=(1600, 900))
-        client, mock_client = _client_returning(_image_response(_png_bytes()))
-
-        result = await client.upscale(
-            image_path=image_path,
-            output_path=tmp_path / "upscaled.png",
-            upscale_factor="x2",
-        )
-
-        assert result.success is True
-        config = mock_client.aio.models.generate_content.call_args.kwargs["config"]
-        assert config.image_config.aspect_ratio == "16:9"
-        assert config.image_config.image_size == "4K"
-        assert result.data["source_size"] == [1600, 900]
-
-    @pytest.mark.asyncio
-    async def test_upscale_cap_warning_is_reported(self, tmp_path):
-        """x2 beyond 4K is capped at 4K with a warning."""
+    async def test_upscale_cap_warning_is_reported_on_nb21(self, tmp_path):
+        """x2 beyond 4K on NB 2.1 is capped at 4K with a warning."""
         image_path = tmp_path / "input.png"
         self._write_png(image_path, size=(3000, 10))
         client, _ = _client_returning(_image_response(_png_bytes()))
@@ -2165,6 +2196,7 @@ class TestUpscale:
             image_path=image_path,
             output_path=tmp_path / "upscaled.png",
             upscale_factor="x2",
+            model="gemini-nano-banana-2.1",
         )
 
         assert result.success is True
@@ -2196,8 +2228,8 @@ class TestUpscale:
         assert any("2000x500" in w and "21:9" in w for w in warnings)
 
     @pytest.mark.asyncio
-    async def test_upscale_keeps_panoramic_ratio_for_default_model(self, tmp_path):
-        """The default model honours 4:1, so no ratio warning is added."""
+    async def test_upscale_keeps_panoramic_ratio_for_nb21(self, tmp_path):
+        """NB 2.1 honours 4:1, so no ratio warning is added."""
         image_path = tmp_path / "input.png"
         self._write_png(image_path, size=(2000, 500))
         client, mock_client = _client_returning(_image_response(_png_bytes()))
@@ -2206,6 +2238,7 @@ class TestUpscale:
             image_path=image_path,
             output_path=tmp_path / "upscaled.png",
             upscale_factor="x2",
+            model="gemini-nano-banana-2.1",
         )
 
         assert result.success is True
@@ -2229,7 +2262,7 @@ class TestUpscale:
 
         assert result.success is False
         assert result.error.startswith("gemini-3.1-flash-lite-image cannot output 2K")
-        assert "gemini-nano-banana-2.1" in result.error
+        assert "gemini-nano-banana-3" in result.error
         assert "gemini-3-pro-image" in result.error
         mock_client.aio.models.generate_content.assert_not_called()
 
@@ -2249,7 +2282,7 @@ class TestUpscale:
 
         assert result.success is False
         assert "retired" in result.error
-        assert "gemini-nano-banana-2.1" in result.error
+        assert "gemini-nano-banana-3" in result.error
         mock_client.aio.models.generate_content.assert_not_called()
 
     @pytest.mark.asyncio
@@ -2273,8 +2306,8 @@ class TestUpscale:
         assert any("gemini-3-pro-image-preview" in w for w in result.data["warnings"])
 
     @pytest.mark.asyncio
-    async def test_upscale_source_already_4k_fails_without_api_call(self, tmp_path):
-        """A source at the 4K ceiling cannot be upscaled."""
+    async def test_upscale_source_already_4k_fails_on_nb21(self, tmp_path):
+        """A 4K source cannot be upscaled on a 4K-max model."""
         image_path = tmp_path / "input.png"
         self._write_png(image_path, size=(4096, 10))
         client, mock_client = _client_returning(_image_response(_png_bytes()))
@@ -2283,6 +2316,7 @@ class TestUpscale:
             image_path=image_path,
             output_path=tmp_path / "upscaled.png",
             upscale_factor="x2",
+            model="gemini-nano-banana-2.1",
         )
 
         assert result.success is False
@@ -3488,3 +3522,249 @@ class TestAclose:
         assert client._genai_client is None
         assert client._get_genai_client() is not sdk
         await client.aclose()
+
+
+class TestNanoBanana3Client:
+    """Tests for Nano Banana 3 API client features, v1beta routing, and safety."""
+
+    @pytest.mark.asyncio
+    async def test_nb3_omits_temperature_and_warns_only_on_non_default(self, tmp_path):
+        client, mock_sdk = _client_returning(_image_response(_png_bytes()))
+
+        res_default = await client.generate(
+            prompt="sunset",
+            output_path=tmp_path / "a.png",
+            temperature=0.7,
+        )
+        assert res_default.success is True
+        cfg = mock_sdk.aio.models.generate_content.call_args.kwargs["config"]
+        assert cfg.temperature is None
+        assert "warnings" not in res_default.data
+
+        res_custom = await client.generate(
+            prompt="sunset",
+            output_path=tmp_path / "b.png",
+            temperature=1.4,
+        )
+        assert res_custom.success is True
+        cfg2 = mock_sdk.aio.models.generate_content.call_args.kwargs["config"]
+        assert cfg2.temperature is None
+        assert any("temperature" in w for w in res_custom.data["warnings"])
+
+    @pytest.mark.asyncio
+    async def test_nb3_background_custom_dimensions_and_v1beta_routing(self, tmp_path):
+        client, mock_sdk = _client_returning(_image_response(_png_bytes()))
+        res = await client.generate(
+            prompt="game icon",
+            output_path=tmp_path / "icon.png",
+            custom_dimensions="1200x630",
+            background="transparent",
+        )
+        assert res.success is True
+        cfg = mock_sdk.aio.models.generate_content.call_args.kwargs["config"]
+        assert cfg.image_config.image_size == "1200x630"
+        assert cfg.image_config.aspect_ratio is None
+        assert cfg.image_config.background == types.Background.TRANSPARENT
+        assert cfg.http_options.api_version == "v1beta"
+
+        # On Vertex AI, api_version is left None (uses v1 global)
+        vertex_client = ImagenAPIClient(backend=BACKEND_VERTEX_AI, project_id="proj-1")
+        vertex_client._genai_client = mock_sdk
+        res_v = await vertex_client.generate(
+            prompt="icon",
+            output_path=tmp_path / "icon_v.png",
+            background="transparent",
+        )
+        assert res_v.success is True
+        cfg_v = mock_sdk.aio.models.generate_content.call_args.kwargs["config"]
+        assert cfg_v.http_options.api_version is None
+
+    @pytest.mark.asyncio
+    async def test_extract_images_skips_thought_parts(self):
+        thought_bytes = _png_bytes(size=(4, 4), color="blue")
+        final_bytes = _png_bytes(size=(16, 16), color="green")
+        thought_part = types.Part(
+            inline_data=types.Blob(data=thought_bytes, mime_type="image/png"),
+            thought=True,
+        )
+        final_part = types.Part(
+            inline_data=types.Blob(data=final_bytes, mime_type="image/png"),
+            thought=False,
+        )
+        resp = types.GenerateContentResponse(
+            candidates=[
+                types.Candidate(
+                    content=types.Content(parts=[thought_part, final_part]),
+                    finish_reason=types.FinishReason.STOP,
+                )
+            ]
+        )
+        images, reason = ImagenAPIClient._extract_images(resp)
+        assert reason is None
+        assert len(images) == 1
+        assert images[0].size == (16, 16)
+
+    @pytest.mark.asyncio
+    async def test_upscale_8k_rejects_sub_2k_input_without_api_call(self, tmp_path):
+        small = tmp_path / "small.png"
+        Image.new("RGB", (1024, 1024), color="red").save(small, "PNG")
+        client, mock_sdk = _client_returning(_image_response(_png_bytes()))
+
+        res = await client.upscale(
+            image_path=small,
+            output_path=tmp_path / "out.png",
+            target_size="8K",
+        )
+        assert res.success is False
+        assert "2K input" in res.error
+        mock_sdk.aio.models.generate_content.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_advanced_edit_hard_mask_tags_base_and_mask_parts(self, tmp_path):
+        base = tmp_path / "base.png"
+        mask = tmp_path / "mask.png"
+        Image.new("RGB", (600, 600), color="red").save(base, "PNG")
+        Image.new("L", (600, 600), 255).save(mask, "PNG")
+        client, mock_sdk = _client_returning(_image_response(_png_bytes()))
+
+        res = await client.advanced_edit(
+            image_path=base,
+            prompt="brass lamp",
+            edit_mode="inpaint_insertion",
+            output_path=tmp_path / "out.png",
+            mask_path=mask,
+            mask_mode="hard",
+        )
+        assert res.success is True
+        kwargs = mock_sdk.aio.models.generate_content.call_args.kwargs
+        base_part, mask_part, text = kwargs["contents"]
+        assert base_part.image_metadata.reference_type == (
+            types.ImageReferenceType.BASE_IMAGE
+        )
+        assert mask_part.image_metadata.reference_type == (
+            types.ImageReferenceType.MASK
+        )
+        assert "brass lamp" in text
+        assert kwargs["config"].image_config is None
+        assert kwargs["config"].http_options.api_version == "v1beta"
+        assert res.data["method"] == "hard_mask"
+        assert res.data["mask_mode"] == "hard"
+        assert "warnings" not in res.data
+
+    @pytest.mark.asyncio
+    async def test_generate_svg_saves_svg_and_preview_without_pillow(self, tmp_path):
+        svg_payload = b'<svg xmlns="http://www.w3.org/2000/svg"><text>HI</text></svg>'
+        png_payload = _png_bytes(size=(32, 32), color="yellow")
+        resp = types.GenerateContentResponse(
+            candidates=[
+                types.Candidate(
+                    content=types.Content(
+                        parts=[
+                            types.Part(
+                                inline_data=types.Blob(
+                                    data=svg_payload, mime_type="image/svg+xml"
+                                )
+                            ),
+                            types.Part(
+                                inline_data=types.Blob(
+                                    data=png_payload, mime_type="image/png"
+                                )
+                            ),
+                        ]
+                    ),
+                    finish_reason=types.FinishReason.STOP,
+                )
+            ]
+        )
+        client, mock_sdk = _client_returning(resp)
+        svg_path = tmp_path / "poster.svg"
+        preview_path = tmp_path / "poster_preview.png"
+
+        res = await client.generate_svg(
+            prompt="Jazz poster",
+            svg_path=svg_path,
+            preview_path=preview_path,
+            aspect_ratio="3:4",
+        )
+        assert res.success is True
+        assert svg_path.read_bytes() == svg_payload
+        assert preview_path.read_bytes() == png_payload
+        assert res.data["svg_fallback_only"] is False
+        cfg = mock_sdk.aio.models.generate_content.call_args.kwargs["config"]
+        assert cfg.image_config.task == types.ImageTask.SVG_LAYERING
+        assert cfg.http_options.timeout == 300_000
+
+    @pytest.mark.asyncio
+    async def test_generate_svg_handles_png_only_fallback(self, tmp_path):
+        png_payload = _png_bytes(size=(32, 32), color="green")
+        client, _ = _client_returning(_image_response(png_payload))
+        svg_path = tmp_path / "fallback.svg"
+        preview_path = tmp_path / "fallback_preview.png"
+
+        res = await client.generate_svg(
+            prompt="Complex poster",
+            svg_path=svg_path,
+            preview_path=preview_path,
+        )
+        assert res.success is True
+        assert not svg_path.exists()
+        assert preview_path.exists()
+        assert res.data["svg_fallback_only"] is True
+        assert any("image/svg+xml" in w for w in res.data["warnings"])
+
+    @pytest.mark.asyncio
+    async def test_decompose_layers_and_segment_objects_save_multiple_pngs(
+        self, tmp_path
+    ):
+        src = tmp_path / "scene.png"
+        Image.new("RGB", (64, 64), color="blue").save(src, "PNG")
+        p0 = _png_bytes(size=(16, 16), color="red")
+        p1 = _png_bytes(size=(16, 16), color="green")
+        p2 = _png_bytes(size=(16, 16), color="yellow")
+        multi_resp = types.GenerateContentResponse(
+            candidates=[
+                types.Candidate(
+                    content=types.Content(
+                        parts=[
+                            types.Part(
+                                inline_data=types.Blob(data=b, mime_type="image/png")
+                            )
+                            for b in (p0, p1, p2)
+                        ]
+                    ),
+                    finish_reason=types.FinishReason.STOP,
+                )
+            ]
+        )
+        client, mock_sdk = _client_returning(multi_resp)
+        layer_paths = [tmp_path / f"scene_layer_{i}.png" for i in range(3)]
+        dec = await client.decompose_layers(
+            image_path=src,
+            layers=["gate", "cat"],
+            output_paths=layer_paths,
+        )
+        assert dec.success is True
+        assert dec.data["layer_count"] == 3
+        assert all(p.exists() for p in layer_paths)
+        dec_cfg = mock_sdk.aio.models.generate_content.call_args.kwargs["config"]
+        assert dec_cfg.image_config.background is None  # AUTO keeps Layer 0 opaque
+
+        seg_paths = [tmp_path / f"cut_{i}.png" for i in range(3)]
+        seg = await client.segment_objects(
+            image_path=src,
+            objects=["chair", "lamp", "plant"],
+            output_paths=seg_paths,
+        )
+        assert seg.success is True
+        assert seg.data["object_count"] == 3
+        assert all(p.exists() for p in seg_paths)
+        seg_cfg = mock_sdk.aio.models.generate_content.call_args.kwargs["config"]
+        assert seg_cfg.image_config.background == types.Background.TRANSPARENT
+
+    @pytest.mark.asyncio
+    async def test_argon_alias_resolves_to_carbon_with_warning(self):
+        resolved, warning = ImagenAPIClient._resolve_analysis_alias("gemini-4-argon")
+        assert resolved == "gemini-4-carbon"
+        assert warning is not None
+        assert "gemini-4-argon" in warning
+        assert "gemini-4-carbon" in warning
