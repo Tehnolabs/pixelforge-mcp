@@ -166,7 +166,8 @@ async def test_upscale_image(generated_image: Path) -> None:
     result = await upscale_image(image_path=str(generated_image), upscale_factor="x2")
     result = _payload(result)
     assert result["success"] is True, result.get("message")
-    assert result["method"] == "generative"
+    assert result["model"] == "gemini-nano-banana-3"
+    assert result["method"] == "direct_upsampling"
     assert result["image_size"] == "2K"
     assert max(result["source_size"]) == 1024
     assert max(result["output_size"]) == 2048
@@ -174,6 +175,26 @@ async def test_upscale_image(generated_image: Path) -> None:
     assert path.is_file()
     with Image.open(path) as img:
         assert max(img.size) == 2048
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_generate_image_nano_banana_3_transparent() -> None:
+    await _pause()
+    result = await generate_image(
+        prompt="A flat minimalist red star game icon, isolated subject",
+        model="gemini-nano-banana-3",
+        image_size="1K",
+        background="transparent",
+    )
+    result = _payload(result)
+    assert result["success"] is True, result.get("message")
+    path = Path(result["images"][0]["path"])
+    assert path.is_file()
+    with Image.open(path) as img:
+        assert img.mode == "RGBA"
+        min_alpha, max_alpha = img.getchannel("A").getextrema()
+        assert isinstance(min_alpha, (int, float)) and min_alpha < 255
+        assert isinstance(max_alpha, (int, float)) and max_alpha > 0
 
 
 @pytest.mark.asyncio(loop_scope="module")
