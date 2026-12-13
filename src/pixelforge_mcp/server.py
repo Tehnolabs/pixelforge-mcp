@@ -1766,6 +1766,13 @@ async def advanced_edit(
             thinking_level=thinking_level,
         )
 
+        output_path = generate_output_path(
+            filename=inputs.output_filename,
+            prefix=f"advanced_{inputs.edit_mode}",
+            output_format=inputs.output_format,
+            overwrite=inputs.overwrite,
+        )
+
         if inputs.mask_mode == "hard" and inputs.mask_path:
             try:
                 await asyncio.to_thread(
@@ -1773,13 +1780,6 @@ async def advanced_edit(
                 )
             except ValueError as e:
                 return _fail(f"Invalid input: mask_path: {e}")
-
-        output_path = generate_output_path(
-            filename=inputs.output_filename,
-            prefix=f"advanced_{inputs.edit_mode}",
-            output_format=inputs.output_format,
-            overwrite=inputs.overwrite,
-        )
 
         client = get_api_client()
         adv_kwargs: Dict[str, Any] = {
