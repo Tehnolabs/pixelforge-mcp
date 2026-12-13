@@ -168,12 +168,14 @@ _T = TypeVar("_T")
 TIMEOUTS = TimeoutSettings.from_env()
 
 
-# Tools that can run multi-minute Nano Banana 3 calls (8K, direct upsampling,
-# layered SVG, raster layer decomposition, multi-object segmentation) and use
-# the 300s per-attempt / 2-retry budget.
+# Image tools that can run multi-minute Nano Banana 3 calls (4K/8K, direct
+# upsampling, layered SVG, layer decomposition, multi-object segmentation) on
+# the long per-attempt budget. Their other calls keep the standard one, so the
+# tool timeout covers whichever of the two is larger.
 LONG_IMAGE_TOOLS = frozenset(
     {
         "generate_image",
+        "edit_image",
         "upscale_image",
         "generate_svg",
         "decompose_layers",
@@ -193,8 +195,10 @@ def tool_timeout(name: str) -> Optional[float]:
     info = TOOL_CATALOG[name]
     if not info.billed:
         return None
-    if info.group == "video" or name in LONG_IMAGE_TOOLS:
+    if info.group == "video":
         return TIMEOUTS.video_tool_timeout_sec
+    if name in LONG_IMAGE_TOOLS:
+        return max(TIMEOUTS.api_tool_timeout_sec, TIMEOUTS.video_tool_timeout_sec)
     return TIMEOUTS.api_tool_timeout_sec
 
 

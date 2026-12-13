@@ -207,6 +207,7 @@ DETECTED_IMAGE_MIME_TYPES = {
 }
 
 # JPEG output quality.
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 JPEG_QUALITY = 95
 
 # Default text model for analysis and prompt optimization (not an image model)
@@ -847,7 +848,7 @@ class ImagenAPIClient:
             if "svg" in mime:
                 if svg_bytes is None:
                     svg_bytes = raw
-            elif mime.startswith("image/") or raw.startswith(b"\x89PNG"):
+            elif mime.startswith("image/") or raw.startswith(PNG_SIGNATURE):
                 if preview_bytes is None:
                     preview_bytes = raw
 
@@ -934,6 +935,18 @@ class ImagenAPIClient:
         """Write raw bytes atomically in a worker thread and return byte count."""
         write_atomically(output_path, lambda fh: fh.write(data))
         return len(data)
+
+    @classmethod
+    def _save_png_preview(cls, data: bytes, output_path: Path) -> None:
+        """Write a preview as PNG, re-encoding it when the model sent another format.
+
+        Blocking I/O and encoding: call from a worker thread.
+        """
+        if data.startswith(PNG_SIGNATURE):
+            cls._save_raw_bytes(data, output_path)
+            return
+        with Image.open(BytesIO(data)) as image:
+            cls._save_image(image, output_path, "png")
 
     @classmethod
     def _save_multi_images_sync(
@@ -2438,7 +2451,7 @@ class ImagenAPIClient:
 
             if preview_bytes is not None:
                 await asyncio.to_thread(
-                    self._save_raw_bytes, preview_bytes, preview_path
+                    self._save_png_preview, preview_bytes, preview_path
                 )
                 saved_preview_path = str(preview_path)
 

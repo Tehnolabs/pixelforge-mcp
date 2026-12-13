@@ -47,10 +47,10 @@ CREDENTIAL_ENV_VARS = (
 )
 
 
-def _png_bytes(size=(10, 10), color="red"):
-    """Encode a solid-colour PNG and return its bytes."""
+def _png_bytes(size=(10, 10), color="red", fmt="PNG"):
+    """Encode a solid-colour image (PNG by default) and return its bytes."""
     buf = io.BytesIO()
-    Image.new("RGB", size, color=color).save(buf, format="PNG")
+    Image.new("RGB", size, color=color).save(buf, format=fmt)
     return buf.getvalue()
 
 
@@ -3711,6 +3711,29 @@ class TestNanoBanana3Client:
         assert preview_path.exists()
         assert res.data["svg_fallback_only"] is True
         assert any("image/svg+xml" in w for w in res.data["warnings"])
+
+    @pytest.mark.asyncio
+    async def test_generate_svg_reencodes_a_non_png_preview(self, tmp_path):
+        jpeg_payload = _png_bytes(size=(32, 32), color="green", fmt="JPEG")
+        blob = types.Blob(data=jpeg_payload, mime_type="image/jpeg")
+        resp = types.GenerateContentResponse(
+            candidates=[
+                types.Candidate(
+                    content=types.Content(parts=[types.Part(inline_data=blob)])
+                )
+            ]
+        )
+        client, _ = _client_returning(resp)
+        preview_path = tmp_path / "poster_preview.png"
+
+        res = await client.generate_svg(
+            prompt="Poster",
+            svg_path=tmp_path / "poster.svg",
+            preview_path=preview_path,
+        )
+        assert res.success is True
+        with Image.open(preview_path) as preview:
+            assert preview.format == "PNG"
 
     @pytest.mark.asyncio
     async def test_decompose_layers_and_segment_objects_save_multiple_pngs(

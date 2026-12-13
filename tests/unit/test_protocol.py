@@ -37,6 +37,7 @@ from pixelforge_mcp.server import mcp
 from pixelforge_mcp.timeouts import (
     RETRY_ATTEMPTS,
     VIDEO_RETRY_ATTEMPTS,
+    TimeoutSettings,
     worst_case_seconds,
 )
 from pixelforge_mcp.utils import history as history_module
@@ -1888,6 +1889,22 @@ async def test_every_billed_tool_has_a_timeout_above_its_retry_budget() -> None:
         assert tool.timeout is not None, name
         assert tool.timeout > worst, name
     assert {name for name, t in tools.items() if t.timeout} == BILLED_TOOLS
+
+
+@pytest.mark.parametrize("http,video", [(90, 300), (200, 300), (900, 300)])
+def test_long_image_tools_cover_both_retry_budgets(
+    http: float, video: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Their standard and long renders both time out in the SDK first."""
+    settings = TimeoutSettings(http_timeout_sec=http, video_http_timeout_sec=video)
+    monkeypatch.setattr(server_module, "TIMEOUTS", settings)
+    worst = max(
+        worst_case_seconds(http, RETRY_ATTEMPTS),
+        worst_case_seconds(max(http, video), VIDEO_RETRY_ATTEMPTS),
+    )
+    for name in server_module.LONG_IMAGE_TOOLS:
+        timeout = server_module.tool_timeout(name)
+        assert timeout is not None and timeout > worst, name
 
 
 @pytest.mark.asyncio
