@@ -2047,6 +2047,18 @@ class ImagenAPIClient:
     # generate_content on whichever backend is configured.
 
     @staticmethod
+    def _meets_8k_input(width: int, height: int) -> bool:
+        """Whether a source is large enough for direct 8K upsampling.
+
+        The API wants at least a 2K input: more than 2.1 MP or a longest edge
+        of 4096px or more.
+        """
+        return (
+            width * height > MIN_8K_UPSCALE_AREA_PX
+            or max(width, height) >= MIN_8K_UPSCALE_LONG_EDGE_PX
+        )
+
+    @staticmethod
     def _upscale_target(
         width: int,
         height: int,
@@ -2119,8 +2131,13 @@ class ImagenAPIClient:
             if target_size is not None:
                 image_size = target_size.upper()
             else:
+                # 8K only when the source is big enough for it; a smaller one
+                # is capped at 4K instead of failing the call.
                 computed_size, cap_warning, error = self._upscale_target(
-                    width, height, upscale_factor, allow_8k=is_direct
+                    width,
+                    height,
+                    upscale_factor,
+                    allow_8k=is_direct and self._meets_8k_input(width, height),
                 )
                 if error or computed_size is None:
                     return GenerationResult(success=False, output="", error=error)
@@ -2141,10 +2158,7 @@ class ImagenAPIClient:
                 )
 
             if is_direct:
-                if image_size == "8K" and not (
-                    width * height > MIN_8K_UPSCALE_AREA_PX
-                    or max(width, height) >= MIN_8K_UPSCALE_LONG_EDGE_PX
-                ):
+                if image_size == "8K" and not self._meets_8k_input(width, height):
                     return GenerationResult(
                         success=False,
                         output="",

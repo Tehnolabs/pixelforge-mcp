@@ -1625,7 +1625,8 @@ async def upscale_image(
     Args:
         image_path: Path to the image to upscale
         upscale_factor: "x2" (double) or "x4" (quadruple). Ignored when
-            target_size is set.
+            target_size is set. The output is capped at 4K, with a warning,
+            when the source is too small for 8K.
         target_size: Explicit target tier: "2K", "4K", or "8K" (optional;
             "8K" requires gemini-nano-banana-3 and at least a 2K input).
         background: Optional background transparency mode ("auto", "opaque",
