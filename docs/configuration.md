@@ -332,8 +332,8 @@ Every tool that calls Google has two limits, so a stalled request cannot hang a 
 
 | Tools | HTTP timeout per attempt | Attempts | Usual worst case of the retries | Tool timeout |
 |-------|--------------------------|----------|---------------------------|--------------|
-| `remove_background`, `advanced_edit`, `batch_generate`, `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt` | 90 s (`PIXELFORGE_HTTP_TIMEOUT_SEC`) | 5 | 484 s | 600 s |
-| `generate_image`, `edit_image`, `upscale_image`, `generate_svg`, `decompose_layers`, `segment_objects` | 90 s; 300 s for long renders (4K/8K, direct upsampling, SVG, layers, multiple cutouts) | 5; 2 for long renders | 603 s | 720 s, or the 600 s row's limit when that is larger |
+| `remove_background`, `batch_generate`, `analyze_image`, `extract_text`, `detect_objects`, `compare_images`, `evaluate_image`, `optimize_prompt` | 90 s (`PIXELFORGE_HTTP_TIMEOUT_SEC`) | 5 | 484 s | 600 s |
+| `generate_image`, `edit_image`, `advanced_edit`, `upscale_image`, `generate_svg`, `decompose_layers`, `segment_objects` | 90 s; 300 s for long renders (4K/8K, direct upsampling, SVG, layers, multiple cutouts) | 5; 2 for long renders | 603 s | 720 s, or the 600 s row's limit when that is larger |
 | `generate_video`, `edit_video` | 300 s (`PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC`) | 2 | 603 s | 720 s |
 | Local tools (`transform_image`, templates, history, `estimate_cost`, `list_available_models`, `get_server_info`) | none | none | none | none |
 

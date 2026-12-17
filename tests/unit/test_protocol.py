@@ -1907,6 +1907,33 @@ def test_long_image_tools_cover_both_retry_budgets(
         assert timeout is not None and timeout > worst, name
 
 
+LONG_IMAGE_TOOL_NAMES = [
+    "advanced_edit",
+    "decompose_layers",
+    "edit_image",
+    "generate_image",
+    "generate_svg",
+    "segment_objects",
+    "upscale_image",
+]
+
+
+def test_long_image_tools_are_the_tools_that_can_send_a_long_render() -> None:
+    """Every tool whose requests can get the 300 s x 2 budget is listed, no others."""
+    assert server_module.LONG_IMAGE_TOOLS == frozenset(LONG_IMAGE_TOOL_NAMES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", LONG_IMAGE_TOOL_NAMES)
+async def test_long_image_tool_is_registered_with_the_long_timeout(name: str) -> None:
+    tool = await mcp.get_tool(name)
+    assert tool is not None
+    settings = server_module.TIMEOUTS
+    assert tool.timeout == max(
+        settings.api_tool_timeout_sec, settings.video_tool_timeout_sec
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES)
 async def test_tool_timeout_is_a_readable_error(
