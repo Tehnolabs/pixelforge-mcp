@@ -1988,6 +1988,39 @@ class TestTransformImageInput:
         )
         assert data.direction == "diagonal"
 
+    @pytest.fixture
+    def large_png(self, tmp_path):
+        """A real PNG with trailing bytes: 120 MB, the size of an 8K render."""
+        png = write_image(tmp_path / "8k.png")
+        with png.open("r+b") as f:
+            f.truncate(120 * 1024 * 1024)
+        return png
+
+    def test_local_cap_covers_an_8k_rgba_render(self):
+        side = IMAGE_SIZE_PIXELS["8K"]
+        assert validation_module.MAX_LOCAL_INPUT_IMAGE_BYTES > side * side * 4
+
+    def test_accepts_an_8k_sized_png(self, large_png):
+        """transform_image only works locally, so the 100 MB request limit
+        that caps the other tools does not apply to it."""
+        data = TransformImageInput(
+            image_path=str(large_png), operation="resize", width=4096
+        )
+        assert data.image_path == str(large_png.resolve())
+
+    def test_other_tools_refuse_it_and_point_to_transform_image(self, large_png):
+        with pytest.raises(
+            ValidationError, match=r"larger than 70 MB.*shrink it with transform_image"
+        ):
+            AnalyzeImageInput(image_path=str(large_png))
+
+    def test_still_has_a_cap(self, large_png, monkeypatch):
+        monkeypatch.setattr(
+            validation_module, "MAX_LOCAL_INPUT_IMAGE_BYTES", 100 * 1024 * 1024
+        )
+        with pytest.raises(ValidationError, match=r"larger than 100 MB"):
+            TransformImageInput(image_path=str(large_png), operation="blur")
+
     @pytest.mark.parametrize("position", WATERMARK_POSITIONS)
     def test_watermark_positions(self, image, position):
         data = TransformImageInput(

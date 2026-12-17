@@ -11,7 +11,7 @@ result into the server's output directory (`get_server_info` reports it as
 `output_directory`). `output_filename` is a bare file name, never a path. Reusing a name
 that already exists fails before any billed call unless you pass `overwrite=true`, so
 version the names (`hero-v2.png`) and copy results into the project after. Inputs must be
-real PNG, JPEG or WEBP files up to 70 MB (videos up to 70 MB).
+real PNG, JPEG or WEBP files up to 70 MB (300 MB for `transform_image`; videos up to 70 MB).
 
 ## Pick the tool
 

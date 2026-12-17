@@ -513,12 +513,19 @@ ALLOWED_IMAGE_FORMATS = ("PNG", "JPEG", "WEBP", "MPO")
 # under about 75 MB.
 MAX_INLINE_REQUEST_BYTES = 100 * 1024 * 1024
 
-# Input size caps. Most image tools decode the file and send a re-encoded
-# image, so the image cap only has to admit the server's own 4K PNG output
-# (about 50 MB for a photographic 4096 x 4096 RGB image). Videos are always
-# sent inline; 70 MB encodes to about 93 MB, leaving room for the prompt.
+# Input size caps. Every tool that sends an image to Google sends the file's
+# own bytes, so one image must fit the 100 MB request limit with room for the
+# prompt and the base64 overhead: 70 MB encodes to about 93 MB. That admits
+# the server's own 4K PNG (about 50 MB for a photographic 4096 x 4096 RGB
+# image) but not an 8K one, which runs to about 100 MB. Videos are always sent
+# inline under the same cap.
 MAX_INPUT_IMAGE_BYTES = 70 * 1024 * 1024
 MAX_INPUT_VIDEO_BYTES = 70 * 1024 * 1024
+
+# transform_image never sends its input to Google, so only the machine bounds
+# it. The cap admits the server's own 8K render in the worst case, an
+# incompressible RGBA PNG (8192 x 8192 x 4 bytes is 256 MB) plus its headers.
+MAX_LOCAL_INPUT_IMAGE_BYTES = 300 * 1024 * 1024
 
 
 def _megabytes(n: int) -> str:
@@ -582,10 +589,12 @@ def _resolve_input(v: str, kind: str) -> Path:
     return path
 
 
-def _validate_image_path(v: str) -> str:
+def _validate_image_path(v: str, local_only: bool = False) -> str:
     """Validate an input image by location, suffix, size and content.
 
-    Returns the absolute, symlink-resolved path.
+    ``local_only`` is for tools that never send the file to Google and so
+    only need the larger MAX_LOCAL_INPUT_IMAGE_BYTES. Returns the absolute,
+    symlink-resolved path.
     """
     path = _resolve_input(v, "Image")
     if path.suffix.lower() not in VALID_IMAGE_EXTENSIONS:
@@ -594,9 +603,16 @@ def _validate_image_path(v: str) -> str:
         size = path.stat().st_size
     except OSError as e:
         raise ValueError(f"Cannot read image: {v}") from e
-    if size > MAX_INPUT_IMAGE_BYTES:
+    if local_only:
+        if size > MAX_LOCAL_INPUT_IMAGE_BYTES:
+            raise ValueError(
+                f"Image is larger than {_megabytes(MAX_LOCAL_INPUT_IMAGE_BYTES)}: {v}"
+            )
+    elif size > MAX_INPUT_IMAGE_BYTES:
         raise ValueError(
-            f"Image is larger than {_megabytes(MAX_INPUT_IMAGE_BYTES)}: {v}"
+            f"Image is larger than {_megabytes(MAX_INPUT_IMAGE_BYTES)}: {v}. "
+            "Gemini limits a request to 100 MB; shrink it with transform_image "
+            "first"
         )
     try:
         # Reads the header only; the pixels are not decoded here.
@@ -2001,7 +2017,7 @@ class TransformImageInput(BaseModel):
     @field_validator("image_path")
     @classmethod
     def validate_image_path(cls, v: str) -> str:
-        return _validate_image_path(v)
+        return _validate_image_path(v, local_only=True)
 
     @field_validator("output_filename")
     @classmethod
