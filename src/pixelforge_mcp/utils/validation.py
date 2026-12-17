@@ -1,8 +1,19 @@
 """Input validation for MCP tools."""
 
 import re
+from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Annotated, Any, Dict, Iterable, List, Optional, Tuple, TypedDict
+from typing import (
+    Annotated,
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+    TypedDict,
+)
 
 from PIL import Image as PILImage
 from PIL import ImageOps
@@ -404,6 +415,65 @@ COST_TABLE = {
         "video": 0.35,
     },
 }
+
+
+# List-rate changes announced for a date: model -> (first day of the new rate,
+# factor applied to every per-token rate). COST_TABLE and the per-token rates
+# in list_available_models hold the rates in force today; unit_cost and
+# token_rates apply the factor from the date on, so both tools change on the
+# day without a release. A per-call estimate is linear in the token rates, so
+# it scales by the same factor.
+PRICE_INCREASES: Dict[str, Tuple[date, float]] = {
+    "gemini-3.6-flash": (date(2027, 1, 1), 2.0),
+    "gemini-3.8-flash": (date(2027, 1, 1), 2.0),
+}
+
+
+def utc_today() -> date:
+    """Today's date in UTC, the clock every price change is checked against."""
+    return datetime.now(timezone.utc).date()
+
+
+def price_factor(model: str, today: Optional[date] = None) -> float:
+    """Factor on a model's base rates for the given day (default: today, UTC)."""
+    change = PRICE_INCREASES.get(model)
+    if change is None:
+        return 1.0
+    effective, factor = change
+    return factor if (today or utc_today()) >= effective else 1.0
+
+
+def unit_cost(model: str, operation: str, today: Optional[date] = None) -> float:
+    """COST_TABLE price of one operation, with any rate change applied."""
+    return round(COST_TABLE[model][operation] * price_factor(model, today), 6)
+
+
+def token_rates(
+    model: str, rates: Mapping[str, float], today: Optional[date] = None
+) -> Dict[str, float]:
+    """Per-1M-token rates for the given day, from the rates in force today."""
+    factor = price_factor(model, today)
+    return {kind: round(rate * factor, 6) for kind, rate in rates.items()}
+
+
+def price_change_note(
+    model: str, rates: Mapping[str, float], today: Optional[date] = None
+) -> Optional[str]:
+    """One sentence on the announced rate change, or None for other models.
+
+    ``rates`` are the base rates; the sentence names the rates after the
+    change and reads in the past tense once the date has come.
+    """
+    change = PRICE_INCREASES.get(model)
+    if change is None:
+        return None
+    effective, factor = change
+    new = {kind: rate * factor for kind, rate in rates.items()}
+    verb = "rose" if (today or utc_today()) >= effective else "rise"
+    return (
+        f"List rates {verb} to ${new['input']:.2f}/${new['output']:.2f} "
+        f"on {effective.isoformat()}."
+    )
 
 
 class QualityPreset(TypedDict):
