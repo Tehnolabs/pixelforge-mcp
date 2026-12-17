@@ -47,10 +47,10 @@ CREDENTIAL_ENV_VARS = (
 )
 
 
-def _png_bytes(size=(10, 10), color="red"):
-    """Encode a solid-colour PNG and return its bytes."""
+def _png_bytes(size=(10, 10), color="red", fmt="PNG"):
+    """Encode a solid-colour image (PNG by default) and return its bytes."""
     buf = io.BytesIO()
-    Image.new("RGB", size, color=color).save(buf, format="PNG")
+    Image.new("RGB", size, color=color).save(buf, format=fmt)
     return buf.getvalue()
 
 
@@ -3713,6 +3713,122 @@ class TestNanoBanana3Client:
         assert any("image/svg+xml" in w for w in res.data["warnings"])
 
     @pytest.mark.asyncio
+    async def test_generate_svg_reencodes_a_non_png_preview(self, tmp_path):
+        jpeg_payload = _png_bytes(size=(32, 32), color="green", fmt="JPEG")
+        blob = types.Blob(data=jpeg_payload, mime_type="image/jpeg")
+        resp = types.GenerateContentResponse(
+            candidates=[
+                types.Candidate(
+                    content=types.Content(parts=[types.Part(inline_data=blob)])
+                )
+            ]
+        )
+        client, _ = _client_returning(resp)
+        preview_path = tmp_path / "poster_preview.png"
+
+        res = await client.generate_svg(
+            prompt="Poster",
+            svg_path=tmp_path / "poster.svg",
+            preview_path=preview_path,
+        )
+        assert res.success is True
+        with Image.open(preview_path) as preview:
+            assert preview.format == "PNG"
+
+    @staticmethod
+    def _svg_with_preview(preview: bytes, mime_type: str):
+        """Build a response holding an SVG part and one raster preview part."""
+        svg = types.Blob(data=b"<svg/>", mime_type="image/svg+xml")
+        raster = types.Blob(data=preview, mime_type=mime_type)
+        return types.GenerateContentResponse(
+            candidates=[
+                types.Candidate(
+                    content=types.Content(
+                        parts=[
+                            types.Part(inline_data=svg),
+                            types.Part(inline_data=raster),
+                        ]
+                    ),
+                    finish_reason=types.FinishReason.STOP,
+                )
+            ]
+        )
+
+    @pytest.mark.asyncio
+    async def test_generate_svg_keeps_the_svg_when_the_preview_is_unreadable(
+        self, tmp_path
+    ):
+        """A preview that cannot be decoded costs the preview, not the billed SVG."""
+        client, _ = _client_returning(
+            self._svg_with_preview(b"this is not an image", "image/png")
+        )
+        svg_path = tmp_path / "poster.svg"
+        preview_path = tmp_path / "poster_preview.png"
+
+        res = await client.generate_svg(
+            prompt="Poster", svg_path=svg_path, preview_path=preview_path
+        )
+
+        assert res.success is True, res.error
+        assert svg_path.read_bytes() == b"<svg/>"
+        assert not preview_path.exists()
+        assert res.image_paths == []
+        assert "preview_path" not in res.data
+        assert res.data["svg_path"] == str(svg_path)
+        assert res.data["warnings"] == [
+            "The model's preview image could not be decoded, so only the SVG "
+            "was saved."
+        ]
+
+    @pytest.mark.asyncio
+    async def test_generate_svg_fails_when_nothing_usable_was_returned(self, tmp_path):
+        """No SVG and an unreadable preview is a failure, not an empty success."""
+        raster = types.Blob(data=b"this is not an image", mime_type="image/png")
+        response = types.GenerateContentResponse(
+            candidates=[
+                types.Candidate(
+                    content=types.Content(parts=[types.Part(inline_data=raster)]),
+                    finish_reason=types.FinishReason.STOP,
+                )
+            ]
+        )
+        client, _ = _client_returning(response)
+        svg_path = tmp_path / "poster.svg"
+        preview_path = tmp_path / "poster_preview.png"
+
+        res = await client.generate_svg(
+            prompt="Poster", svg_path=svg_path, preview_path=preview_path
+        )
+
+        assert res.success is False
+        assert res.error == (
+            "The model returned no SVG and its preview image could not be decoded."
+        )
+        assert not svg_path.exists()
+        assert not preview_path.exists()
+
+    @pytest.mark.asyncio
+    async def test_generate_svg_saves_a_cmyk_preview_as_rgb_png(self, tmp_path):
+        """Pillow cannot write CMYK as PNG, so the preview is converted first."""
+        buffer = io.BytesIO()
+        Image.new("CMYK", (16, 16), color=(0, 255, 255, 0)).save(buffer, "JPEG")
+        client, _ = _client_returning(
+            self._svg_with_preview(buffer.getvalue(), "image/jpeg")
+        )
+        preview_path = tmp_path / "poster_preview.png"
+
+        res = await client.generate_svg(
+            prompt="Poster",
+            svg_path=tmp_path / "poster.svg",
+            preview_path=preview_path,
+        )
+
+        assert res.success is True, res.error
+        assert res.image_paths == [str(preview_path)]
+        with Image.open(preview_path) as preview:
+            assert (preview.format, preview.mode) == ("PNG", "RGB")
+
+    @pytest.mark.asyncio
     async def test_decompose_layers_and_segment_objects_save_multiple_pngs(
         self, tmp_path
     ):
@@ -3768,3 +3884,150 @@ class TestNanoBanana3Client:
         assert warning is not None
         assert "gemini-4-argon" in warning
         assert "gemini-4-carbon" in warning
+
+
+class TestLongRenderBudget:
+    """A 4K or 8K render gets 300 s x 2 attempts on every tool that can send one.
+
+    The standard budget is 90 s x 5: a slow 4K render would exhaust it five
+    times over, and every attempt is billed.
+    """
+
+    @staticmethod
+    async def _render(client, tool, tier, tmp_path):
+        """Run one render of ``tool`` that resolves to the size ``tier``."""
+        output = tmp_path / "out.png"
+        if tool == "generate":
+            return await client.generate(
+                prompt="p", output_path=output, image_size=tier
+            )
+        source = tmp_path / "source.png"
+        size = {
+            "edit": {"2K": (64, 64), "4K": (64, 64), "8K": (64, 64)},
+            "upscale": {"2K": (1000, 600), "4K": (1600, 900)},  # x2 lands on tier
+            "advanced_edit": {"1K": (800, 600), "4K": (3000, 2000)},
+        }[tool][tier]
+        Image.new("RGB", size, color="red").save(source)
+        if tool == "edit":
+            return await client.edit(
+                prompt="p", input_path=source, output_path=output, image_size=tier
+            )
+        if tool == "upscale":
+            return await client.upscale(
+                image_path=source,
+                output_path=output,
+                upscale_factor="x2",
+                model="gemini-nano-banana-2.1",
+            )
+        return await client.advanced_edit(
+            image_path=source,
+            prompt="p",
+            edit_mode="style_transfer",
+            output_path=output,
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "tool, tier, api_version",
+        [
+            ("generate", "4K", "v1beta"),
+            ("generate", "8K", "v1beta"),
+            ("edit", "4K", "v1beta"),
+            ("edit", "8K", "v1beta"),
+            ("upscale", "4K", None),
+            ("advanced_edit", "4K", None),
+        ],
+    )
+    async def test_long_render_gets_300s_and_two_attempts(
+        self, tmp_path, tool, tier, api_version
+    ):
+        client, mock_client = _client_returning(_image_response(_png_bytes()))
+
+        result = await self._render(client, tool, tier, tmp_path)
+
+        assert result.success is True, result.error
+        config = mock_client.aio.models.generate_content.call_args.kwargs["config"]
+        assert config.http_options.timeout == 300_000
+        assert config.http_options.retry_options.attempts == 2
+        assert config.http_options.api_version == api_version
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "tool, tier",
+        [
+            ("generate", "1K"),
+            ("edit", "2K"),
+            ("upscale", "2K"),
+            ("advanced_edit", "1K"),
+        ],
+    )
+    async def test_standard_render_keeps_the_client_budget(self, tmp_path, tool, tier):
+        client, mock_client = _client_returning(_image_response(_png_bytes()))
+
+        result = await self._render(client, tool, tier, tmp_path)
+
+        assert result.success is True, result.error
+        config = mock_client.aio.models.generate_content.call_args.kwargs["config"]
+        assert config.http_options is None
+
+    @pytest.mark.asyncio
+    async def test_hard_mask_edit_keeps_the_standard_budget(self, tmp_path):
+        """Hard masks are capped at 2K, so they never need the long budget."""
+        base = tmp_path / "base.png"
+        mask = tmp_path / "mask.png"
+        Image.new("RGB", (600, 600), color="red").save(base)
+        Image.new("L", (600, 600), 255).save(mask)
+        client, mock_client = _client_returning(_image_response(_png_bytes()))
+
+        result = await client.advanced_edit(
+            image_path=base,
+            prompt="brass lamp",
+            edit_mode="inpaint_insertion",
+            output_path=tmp_path / "out.png",
+            mask_path=mask,
+            mask_mode="hard",
+        )
+
+        assert result.success is True, result.error
+        config = mock_client.aio.models.generate_content.call_args.kwargs["config"]
+        assert config.http_options.timeout == 90_000
+        assert config.http_options.retry_options.attempts == 5
+        assert config.http_options.api_version == "v1beta"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "tool, tier, attempts",
+        [
+            ("generate", "4K", 2),
+            ("generate", "8K", 2),
+            ("edit", "4K", 2),
+            ("edit", "8K", 2),
+            ("upscale", "4K", 2),
+            ("advanced_edit", "4K", 2),
+            ("generate", "1K", 5),
+            ("edit", "2K", 5),
+            ("upscale", "2K", 5),
+            ("advanced_edit", "1K", 5),
+        ],
+    )
+    async def test_rate_limit_message_counts_the_attempts_the_render_had(
+        self, tmp_path, tool, tier, attempts
+    ):
+        client, mock_client = _client_returning(_image_response(_png_bytes()))
+        mock_client.aio.models.generate_content = AsyncMock(
+            side_effect=errors.ClientError(
+                429,
+                {
+                    "error": {
+                        "code": 429,
+                        "message": "quota",
+                        "status": "RESOURCE_EXHAUSTED",
+                    }
+                },
+            )
+        )
+
+        result = await self._render(client, tool, tier, tmp_path)
+
+        assert result.success is False
+        assert f"after {attempts} attempts" in result.error

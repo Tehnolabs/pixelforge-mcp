@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run hard binary mask pixel checks (`validate_hard_mask_pair`) and multi-layer extra-path checks off the event loop in worker threads, wrapping `OSError` / decompression errors as `ValueError`.
 - Keep `upscale_image` progress notifications strictly increasing instead of mixing `(0, 1)`/`(1, 1)` steps with elapsed-second heartbeats.
 - Update `REVIEW.md` with Nano Banana 3 invariants.
+- Give `edit_image` 4K/8K renders a tool timeout that covers their retries, and keep long image tools above the standard budget when `PIXELFORGE_HTTP_TIMEOUT_SEC` is raised.
+- Save the `generate_svg` preview as a real PNG when the model returns another format.
+- Give 4K generative `upscale_image` and soft-mask `advanced_edit` renders the 300 s x 2 budget, and add `advanced_edit` to the long image tools, so a slow render no longer runs 5 billed attempts at 90 s each. Error messages now count the attempts the render had.
+- Keep the billed SVG when the `generate_svg` preview cannot be decoded: the call succeeds with a warning instead of failing. It fails only when neither an SVG nor a readable preview came back. A preview in a mode PNG cannot hold (a CMYK JPEG, say) is now saved as RGB instead of failing.
 
 ## [0.13.0] - 2026-12-13
 

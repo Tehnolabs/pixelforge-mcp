@@ -32,7 +32,7 @@ On December 8, 2026, Google released **Gemini Nano Banana 3** (`gemini-nano-bana
 
 ### 2. Per-call `GenerateContentConfig.http_options` instead of a third SDK client
 
-Rather than adding a third cached `genai.Client`, `ImagenAPIClient._nb3_http_options(long_timeout=...)` attaches per-call `HttpOptions` onto `GenerateContentConfig`, setting `api_version="v1beta"` on the Gemini Developer API (`None` on Vertex AI) and `timeout=300s` / `attempts=2` for heavy tasks (`4K`/`8K`, direct upsampling, SVG layering, layer decomposition, multi-object segmentation). `LONG_IMAGE_TOOLS` (`generate_image`, `upscale_image`, `generate_svg`, `decompose_layers`, `segment_objects`) receive `video_tool_timeout_sec` (720 s, safely inside the 960 s plugin host timeout).
+Rather than adding a third cached `genai.Client`, `ImagenAPIClient._nb3_http_options(long_timeout=...)` attaches per-call `HttpOptions` onto `GenerateContentConfig`, setting `api_version="v1beta"` on the Gemini Developer API (`None` on Vertex AI) and `timeout=300s` / `attempts=2` for heavy tasks (`4K`/`8K`, direct upsampling, SVG layering, layer decomposition, multi-object segmentation). `LONG_IMAGE_TOOLS` (`generate_image`, `edit_image`, `advanced_edit`, `upscale_image`, `generate_svg`, `decompose_layers`, `segment_objects`) receive `video_tool_timeout_sec` (720 s, safely inside the 960 s plugin host timeout).
 
 ### 3. Omit `temperature` on NB3 and filter `part.thought` strictly
 

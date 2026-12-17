@@ -135,6 +135,10 @@ MASK_GUIDANCE_WARNING = (
     "The mask guides the model semantically; the edited region is not " "pixel-exact."
 )
 
+PREVIEW_DECODE_WARNING = (
+    "The model's preview image could not be decoded, so only the SVG was saved."
+)
+
 DEFAULT_ANALYSIS_PROMPT = (
     "Describe this image in detail, including objects, "
     "colors, composition, and mood."
@@ -207,7 +211,12 @@ DETECTED_IMAGE_MIME_TYPES = {
 }
 
 # JPEG output quality.
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 JPEG_QUALITY = 95
+
+# Output tiers whose renders can outlast the standard 90 s attempt. A call at
+# one of these sizes gets the long budget (video timeout, VIDEO_RETRY_ATTEMPTS).
+LONG_RENDER_IMAGE_SIZES = ("4K", "8K")
 
 # Default text model for analysis and prompt optimization (not an image model)
 TEXT_MODEL = DEFAULT_ANALYSIS_MODEL
@@ -262,6 +271,14 @@ def detected_image_mime_type(data: bytes) -> Tuple[str, Tuple[int, int]]:
     if mime is None:
         raise ValueError(f"Unsupported image format: {fmt or 'unknown'}")
     return mime, size
+
+
+class PreviewDecodeError(ValueError):
+    """The model's SVG preview bytes are not a readable image."""
+
+
+# Pillow modes the PNG encoder writes as they are; others are converted first.
+PNG_WRITABLE_MODES = frozenset({"1", "L", "LA", "I", "I;16", "P", "RGB", "RGBA"})
 
 
 @dataclass
@@ -371,19 +388,29 @@ class ImagenAPIClient:
             return "v1beta"
         return None
 
-    def _nb3_http_options(self, *, long_timeout: bool = False) -> Any:
-        """Per-call HttpOptions for Nano Banana 3 v1beta / long-running tasks."""
+    def _nb3_http_options(
+        self, *, long_timeout: bool = False, beta: bool = True
+    ) -> Any:
+        """Per-call HttpOptions for Nano Banana 3 v1beta / long-running tasks.
+
+        ``beta=False`` keeps the SDK's default API version for a request that
+        needs no beta field but still needs the long budget.
+        """
         timeout_sec = (
             max(self.http_timeout_sec, self.video_http_timeout_sec)
             if long_timeout
             else self.http_timeout_sec
         )
-        attempts = VIDEO_RETRY_ATTEMPTS if long_timeout else RETRY_ATTEMPTS
         return self._http_options(
-            api_version=self._beta_api_version(),
+            api_version=self._beta_api_version() if beta else None,
             timeout_sec=timeout_sec,
-            attempts=attempts,
+            attempts=self._render_attempts(long_timeout),
         )
+
+    @staticmethod
+    def _render_attempts(long_render: bool) -> int:
+        """Attempts one render gets: the same number its HttpOptions carry."""
+        return VIDEO_RETRY_ATTEMPTS if long_render else RETRY_ATTEMPTS
 
     @staticmethod
     def _sdk_background(background: Optional[str]) -> Optional[Any]:
@@ -847,7 +874,7 @@ class ImagenAPIClient:
             if "svg" in mime:
                 if svg_bytes is None:
                     svg_bytes = raw
-            elif mime.startswith("image/") or raw.startswith(b"\x89PNG"):
+            elif mime.startswith("image/") or raw.startswith(PNG_SIGNATURE):
                 if preview_bytes is None:
                     preview_bytes = raw
 
@@ -934,6 +961,31 @@ class ImagenAPIClient:
         """Write raw bytes atomically in a worker thread and return byte count."""
         write_atomically(output_path, lambda fh: fh.write(data))
         return len(data)
+
+    @classmethod
+    def _save_png_preview(cls, data: bytes, output_path: Path) -> None:
+        """Write a preview as PNG, re-encoding it when the model sent another format.
+
+        PNG bytes are copied as they are. Anything else is decoded first and
+        converted to a mode PNG can hold (a CMYK JPEG becomes RGB); bytes that
+        cannot be decoded raise PreviewDecodeError before anything is written,
+        while a failure to write the file propagates as it is.
+
+        Blocking I/O and encoding: call from a worker thread.
+        """
+        if data.startswith(PNG_SIGNATURE):
+            cls._save_raw_bytes(data, output_path)
+            return
+        try:
+            source = Image.open(BytesIO(data))
+            source.load()
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as e:
+            raise PreviewDecodeError(str(e)) from e
+        with source:
+            image: Image.Image = source
+            if source.mode not in PNG_WRITABLE_MODES:
+                image = source.convert("RGBA" if "A" in source.getbands() else "RGB")
+            cls._save_image(image, output_path, "png")
 
     @classmethod
     def _save_multi_images_sync(
@@ -1279,7 +1331,7 @@ class ImagenAPIClient:
                 config_params["tools"] = grounding_tools
 
             needs_beta = bool(background or custom_dimensions or image_size == "8K")
-            long_timeout = image_size in ("4K", "8K")
+            long_timeout = image_size in LONG_RENDER_IMAGE_SIZES
             if needs_beta or long_timeout:
                 config_params["http_options"] = self._nb3_http_options(
                     long_timeout=long_timeout
@@ -1377,11 +1429,7 @@ class ImagenAPIClient:
         except Exception as e:
             error_msg = self._classify_error(
                 e,
-                attempts=(
-                    VIDEO_RETRY_ATTEMPTS
-                    if image_size in ("4K", "8K")
-                    else RETRY_ATTEMPTS
-                ),
+                attempts=self._render_attempts(image_size in LONG_RENDER_IMAGE_SIZES),
             )
             logger.error(f"SDK image generation failed: {error_msg}", exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
@@ -1507,7 +1555,7 @@ class ImagenAPIClient:
                 config_params["tools"] = grounding_tools
 
             needs_beta = bool(background or image_size == "8K")
-            long_timeout = image_size in ("4K", "8K")
+            long_timeout = image_size in LONG_RENDER_IMAGE_SIZES
             if needs_beta or long_timeout:
                 config_params["http_options"] = self._nb3_http_options(
                     long_timeout=long_timeout
@@ -1576,11 +1624,7 @@ class ImagenAPIClient:
         except Exception as e:
             error_msg = self._classify_error(
                 e,
-                attempts=(
-                    VIDEO_RETRY_ATTEMPTS
-                    if image_size in ("4K", "8K")
-                    else RETRY_ATTEMPTS
-                ),
+                attempts=self._render_attempts(image_size in LONG_RENDER_IMAGE_SIZES),
             )
             logger.error(f"Image editing failed: {error_msg}", exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
@@ -2061,6 +2105,9 @@ class ImagenAPIClient:
             return retired
         use_model, alias_warning = self._resolve_deprecated_alias(use_model)
         is_direct = use_model in DIRECT_UPSCALE_MODELS
+        # Direct upsampling always gets the long budget; a generative re-render
+        # gets it at 4K. Set again once the output tier is known.
+        long_render = is_direct
 
         try:
             from google.genai import types
@@ -2135,13 +2182,19 @@ class ImagenAPIClient:
                     width, height, aspect_ratio, use_model
                 )
                 client = self._get_genai_client()
-                config = types.GenerateContentConfig(
-                    response_modalities=["IMAGE"],
-                    image_config=types.ImageConfig(
+                long_render = image_size in LONG_RENDER_IMAGE_SIZES
+                generative_params: Dict[str, Any] = {
+                    "response_modalities": ["IMAGE"],
+                    "image_config": types.ImageConfig(
                         aspect_ratio=aspect_ratio,
                         image_size=self._sdk_image_size(image_size),
                     ),
-                )
+                }
+                if long_render:
+                    generative_params["http_options"] = self._nb3_http_options(
+                        long_timeout=True, beta=False
+                    )
+                config = types.GenerateContentConfig(**generative_params)
                 response = await client.aio.models.generate_content(
                     model=use_model,
                     contents=[source, UPSCALE_INSTRUCTION],
@@ -2197,7 +2250,7 @@ class ImagenAPIClient:
 
         except Exception as e:
             error_msg = self._classify_error(
-                e, attempts=VIDEO_RETRY_ATTEMPTS if is_direct else RETRY_ATTEMPTS
+                e, attempts=self._render_attempts(long_render)
             )
             logger.error(f"Upscaling failed: {error_msg}", exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
@@ -2237,6 +2290,9 @@ class ImagenAPIClient:
             return retired
         use_model, alias_warning = self._resolve_deprecated_alias(use_model)
         use_hard_mask = bool(mask_path and mask_mode == "hard")
+        # A soft-mask render at 4K gets the long budget; hard masks are capped
+        # at the base image's own size and keep the standard one.
+        long_render = False
 
         try:
             from google.genai import types
@@ -2275,6 +2331,11 @@ class ImagenAPIClient:
                 supported = supported_image_sizes(use_model)
                 if supported is not None and image_size not in supported:
                     image_size = supported[-1]
+                long_render = image_size in LONG_RENDER_IMAGE_SIZES
+                if long_render:
+                    adv_config_params["http_options"] = self._nb3_http_options(
+                        long_timeout=True, beta=False
+                    )
 
                 image_config_params: Dict[str, Any] = {
                     "image_size": self._sdk_image_size(image_size),
@@ -2347,7 +2408,9 @@ class ImagenAPIClient:
             )
 
         except Exception as e:
-            error_msg = self._classify_error(e)
+            error_msg = self._classify_error(
+                e, attempts=self._render_attempts(long_render)
+            )
             logger.error(f"Advanced edit failed: {error_msg}", exc_info=True)
             return GenerationResult(success=False, output="", error=error_msg)
 
@@ -2437,10 +2500,24 @@ class ImagenAPIClient:
                 )
 
             if preview_bytes is not None:
-                await asyncio.to_thread(
-                    self._save_raw_bytes, preview_bytes, preview_path
-                )
-                saved_preview_path = str(preview_path)
+                try:
+                    await asyncio.to_thread(
+                        self._save_png_preview, preview_bytes, preview_path
+                    )
+                    saved_preview_path = str(preview_path)
+                except PreviewDecodeError as e:
+                    # The SVG is the billed deliverable: keep it, drop the preview.
+                    logger.warning("SVG preview could not be decoded: %s", e)
+                    if saved_svg_path is None:
+                        return GenerationResult(
+                            success=False,
+                            output="",
+                            error=(
+                                "The model returned no SVG and its preview "
+                                "image could not be decoded."
+                            ),
+                        )
+                    warnings.append(PREVIEW_DECODE_WARNING)
 
             data: Dict[str, Any] = {
                 "model": use_model,

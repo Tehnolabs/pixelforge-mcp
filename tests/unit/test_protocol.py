@@ -37,6 +37,7 @@ from pixelforge_mcp.server import mcp
 from pixelforge_mcp.timeouts import (
     RETRY_ATTEMPTS,
     VIDEO_RETRY_ATTEMPTS,
+    TimeoutSettings,
     worst_case_seconds,
 )
 from pixelforge_mcp.utils import history as history_module
@@ -1480,6 +1481,49 @@ async def test_single_renders_report_start_and_end(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool, method, image_key, extra",
+    [
+        ("edit_image", "edit", "input_image_path", {"prompt": "make it blue"}),
+        ("remove_background", "remove_background", "image_path", {}),
+        ("upscale_image", "upscale", "image_path", {}),
+        (
+            "advanced_edit",
+            "advanced_edit",
+            "image_path",
+            {"prompt": "watercolor", "edit_mode": "style_transfer"},
+        ),
+    ],
+)
+async def test_slow_single_renders_send_no_heartbeat(
+    tool: str,
+    method: str,
+    image_key: str,
+    extra: dict[str, Any],
+    output_config: Config,
+    fake_client: Mock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Elapsed-second heartbeats would mix with the fixed 0/1 and 1/1 steps."""
+    monkeypatch.setattr(server_module, "PROGRESS_HEARTBEAT_SEC", 0.02)
+
+    async def render(**kwargs: Any) -> GenerationResult:
+        await asyncio.sleep(0.15)
+        return _quota_failure()
+
+    fake_client.model_name = "configured-default-model"
+    setattr(fake_client, method, AsyncMock(side_effect=render))
+    args = {image_key: str(_png(tmp_path / "in.png")), **extra}
+
+    log = _ProgressLog()
+    async with Client(mcp) as client:
+        await client.call_tool(tool, args, progress_handler=log, raise_on_error=False)
+    assert log.values == [0, 1]
+    assert [event[1] for event in log.events] == [1, 1]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tool", ["generate_video", "edit_video"])
 async def test_video_heartbeat_increases_and_stops(
     tool: str,
@@ -1888,6 +1932,49 @@ async def test_every_billed_tool_has_a_timeout_above_its_retry_budget() -> None:
         assert tool.timeout is not None, name
         assert tool.timeout > worst, name
     assert {name for name, t in tools.items() if t.timeout} == BILLED_TOOLS
+
+
+@pytest.mark.parametrize("http,video", [(90, 300), (200, 300), (900, 300)])
+def test_long_image_tools_cover_both_retry_budgets(
+    http: float, video: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Their standard and long renders both time out in the SDK first."""
+    settings = TimeoutSettings(http_timeout_sec=http, video_http_timeout_sec=video)
+    monkeypatch.setattr(server_module, "TIMEOUTS", settings)
+    worst = max(
+        worst_case_seconds(http, RETRY_ATTEMPTS),
+        worst_case_seconds(max(http, video), VIDEO_RETRY_ATTEMPTS),
+    )
+    for name in server_module.LONG_IMAGE_TOOLS:
+        timeout = server_module.tool_timeout(name)
+        assert timeout is not None and timeout > worst, name
+
+
+LONG_IMAGE_TOOL_NAMES = [
+    "advanced_edit",
+    "decompose_layers",
+    "edit_image",
+    "generate_image",
+    "generate_svg",
+    "segment_objects",
+    "upscale_image",
+]
+
+
+def test_long_image_tools_are_the_tools_that_can_send_a_long_render() -> None:
+    """Every tool whose requests can get the 300 s x 2 budget is listed, no others."""
+    assert server_module.LONG_IMAGE_TOOLS == frozenset(LONG_IMAGE_TOOL_NAMES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", LONG_IMAGE_TOOL_NAMES)
+async def test_long_image_tool_is_registered_with_the_long_timeout(name: str) -> None:
+    tool = await mcp.get_tool(name)
+    assert tool is not None
+    settings = server_module.TIMEOUTS
+    assert tool.timeout == max(
+        settings.api_tool_timeout_sec, settings.video_tool_timeout_sec
+    )
 
 
 @pytest.mark.asyncio
