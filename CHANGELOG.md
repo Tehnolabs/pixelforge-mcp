@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-17
+
+This release fixes six bugs. `upscale_image` picks the right tier, and results report real transparency. A failed multi-file save leaves no files behind. `transform_image` opens 8K renders. The 2027 price change for two analysis models takes effect by date. The tool timeout wording is correct. The README is shorter, and a new development guide holds the rules for changing server code.
+
 ### Fixed
 
 - Pick the `upscale_image` tier from the factor on `gemini-nano-banana-3`. A direct tier is a scale factor with an area cap, not a target edge (`2K` doubles, `4K` and `8K` quadruple, up to about 4.2, 16.8 and 67.1 megapixels), so `x2` on a 1344x756 image used to land in the `4K` tier and come back four times larger. The tool now takes the tier whose result is nearest the factor, never sends `1K`, and the cap warning gives real megapixel numbers.
@@ -15,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Let `transform_image` open images up to 300 MB, so it can shrink an 8K render that the 70 MB limit on tools that send the image to Google refuses. Those tools now say so: `shrink it with transform_image first`.
 - Switch the `gemini-3.6-flash` and `gemini-3.8-flash` prices on 2027-01-01. `estimate_cost` and the per-token rates in `list_available_models` double on that date (UTC) without a release; before it they keep $0.75/$3.75 and say when the rates rise.
 - Correct the tool-timeout wording: the long image tools stop after 720 seconds, not 600, in the README and in the `get_server_info` field descriptions.
+
+### Changed
+
+- Shorten the README to a landing page. Errors and metadata details moved to `docs/configuration.md`.
+- Slim `AGENTS.md` to commands, a project map and boundaries. The full rules for changing server code are in the new `docs/development.md`.
 
 ## [0.13.1] - 2026-12-17
 
@@ -378,7 +387,8 @@ This release brings PixelForge up to date with the 2026-07-28 MCP spec and makes
 - 72 unit tests with full coverage
 - PyPI package distribution via pipx
 
-[Unreleased]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.13.2...HEAD
+[0.13.2]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.11.1...v0.12.0
