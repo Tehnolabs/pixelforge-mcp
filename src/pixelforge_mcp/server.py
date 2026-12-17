@@ -1347,6 +1347,19 @@ async def generate_image(
                 "errors": errors,
                 "message": f"{len(succeeded)}/{n} images generated successfully",
             }
+        if inputs.background == "transparent":
+            # The payload carries the first image's own warnings; name the
+            # other files whose transparency the client could not find.
+            opaque = [
+                path.name
+                for path, result in zip(successful_paths[1:], succeeded[1:])
+                if (result.data or {}).get("background") == "opaque"
+            ]
+            if opaque:
+                partial["warnings"] = [
+                    f"{name} came back with no transparent pixels, so it is opaque."
+                    for name in opaque
+                ]
         return _image_payload(succeeded[0], successful_paths, **partial)
 
     except OutputPathError as e:

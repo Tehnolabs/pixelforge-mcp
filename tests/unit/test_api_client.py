@@ -4030,6 +4030,227 @@ class TestNanoBanana3Client:
         assert "gemini-4-carbon" in warning
 
 
+def _rgba_png_bytes(*, transparent_pixel, alpha=255):
+    """A small RGBA PNG: opaque at ``alpha``, with one fully clear pixel if asked."""
+    image = Image.new("RGBA", (8, 8), (255, 0, 0, alpha))
+    if transparent_pixel:
+        image.putpixel((0, 0), (0, 0, 0, 0))
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+OPAQUE_RESPONSE_WARNING = (
+    "A transparent background was requested, but the image the model returned "
+    "has no transparent pixels, so the saved file is opaque. The call was "
+    "billed; retrying may give a different result."
+)
+
+
+class TestTransparencyIsVerified:
+    """A transparent background is reported only when the file has transparency."""
+
+    @pytest.mark.parametrize(
+        ("make", "expected"),
+        [
+            (lambda: Image.new("RGBA", (4, 4), (1, 2, 3, 255)), False),
+            (lambda: Image.new("RGBA", (4, 4), (1, 2, 3, 254)), True),
+            (lambda: Image.new("RGB", (4, 4), (1, 2, 3)), False),
+            (lambda: Image.new("LA", (4, 4), (9, 0)), True),
+            (lambda: Image.new("L", (4, 4), 9), False),
+        ],
+        ids=["opaque_rgba", "faint_alpha", "rgb", "la_clear", "gray"],
+    )
+    def test_has_transparency(self, make, expected):
+        assert ImagenAPIClient._has_transparency(make()) is expected
+
+    def test_a_palette_png_with_a_transparent_index_counts(self):
+        palette = Image.new("RGBA", (4, 4), (255, 0, 0, 0)).convert("P")
+        palette.info["transparency"] = 0
+        assert ImagenAPIClient._has_transparency(palette) is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("body", "found", "warned"),
+        [
+            (_rgba_png_bytes(transparent_pixel=True), "transparent", False),
+            (_rgba_png_bytes(transparent_pixel=False), "opaque", True),
+            (_png_bytes(), "opaque", True),
+        ],
+        ids=["clear_pixel", "alpha_all_255", "rgb"],
+    )
+    async def test_generate_reports_what_came_back(self, tmp_path, body, found, warned):
+        client, _ = _client_returning(_image_response(body))
+
+        res = await client.generate(
+            prompt="icon", output_path=tmp_path / "a.png", background="transparent"
+        )
+
+        assert res.success is True
+        assert res.data["background"] == found
+        assert res.data.get("warnings", []) == (
+            [OPAQUE_RESPONSE_WARNING] if warned else []
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("requested", ["opaque", "auto"])
+    async def test_other_modes_are_not_checked(self, tmp_path, requested):
+        client, _ = _client_returning(_image_response(_png_bytes()))
+
+        res = await client.generate(
+            prompt="icon", output_path=tmp_path / "a.png", background=requested
+        )
+
+        assert res.data["background"] == requested
+        assert "warnings" not in res.data
+
+    @pytest.mark.asyncio
+    async def test_edit_reports_what_came_back(self, tmp_path):
+        source = tmp_path / "in.png"
+        Image.new("RGB", (16, 16), "red").save(source)
+        client, _ = _client_returning(_image_response(_png_bytes()))
+
+        res = await client.edit(
+            prompt="cut it out",
+            input_path=source,
+            output_path=tmp_path / "out.png",
+            background="transparent",
+        )
+
+        assert res.success is True
+        assert res.data["background"] == "opaque"
+        assert res.data["warnings"] == [OPAQUE_RESPONSE_WARNING]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("body", "transparent", "found", "warned"),
+        [
+            (_rgba_png_bytes(transparent_pixel=True), True, "transparent", False),
+            (_png_bytes(), True, "opaque", True),
+            (_png_bytes(), False, "opaque", False),
+        ],
+        ids=["cutout", "no_alpha_came_back", "white_background"],
+    )
+    async def test_remove_background_reports_what_came_back(
+        self, tmp_path, body, transparent, found, warned
+    ):
+        source = tmp_path / "in.png"
+        Image.new("RGB", (16, 16), "red").save(source)
+        client, _ = _client_returning(_image_response(body))
+
+        res = await client.remove_background(
+            source, tmp_path / "out.png", transparent=transparent
+        )
+
+        assert res.success is True
+        assert res.data["background"] == found
+        assert res.data.get("warnings", []) == (
+            [OPAQUE_RESPONSE_WARNING] if warned else []
+        )
+
+    @pytest.mark.asyncio
+    async def test_upscale_reports_what_came_back(self, tmp_path):
+        source = tmp_path / "in.png"
+        Image.new("RGB", (1000, 600), "red").save(source)
+        client, _ = _client_returning(_image_response(_png_bytes()))
+
+        res = await client.upscale(
+            image_path=source,
+            output_path=tmp_path / "out.png",
+            background="transparent",
+        )
+
+        assert res.success is True
+        assert res.data["background"] == "opaque"
+        assert OPAQUE_RESPONSE_WARNING in res.data["warnings"]
+
+    @staticmethod
+    def _multi_response(bodies):
+        return types.GenerateContentResponse(
+            candidates=[
+                types.Candidate(
+                    content=types.Content(
+                        parts=[
+                            types.Part(
+                                inline_data=types.Blob(data=b, mime_type="image/png")
+                            )
+                            for b in bodies
+                        ]
+                    ),
+                    finish_reason=types.FinishReason.STOP,
+                )
+            ]
+        )
+
+    @pytest.mark.asyncio
+    async def test_segment_objects_names_the_cutouts_without_alpha(self, tmp_path):
+        source = tmp_path / "scene.png"
+        Image.new("RGB", (64, 64), "blue").save(source)
+        client, _ = _client_returning(
+            self._multi_response(
+                [_rgba_png_bytes(transparent_pixel=True), _png_bytes()]
+            )
+        )
+
+        res = await client.segment_objects(
+            image_path=source,
+            objects=["chair", "lamp"],
+            output_paths=[tmp_path / "cut_0.png", tmp_path / "cut_1.png"],
+        )
+
+        assert res.success is True
+        assert res.data["background"] == "opaque"
+        assert res.data["warnings"] == [
+            "Cutout 2 has no transparent pixels; it is opaque."
+        ]
+
+    @pytest.mark.asyncio
+    async def test_segment_objects_keeps_transparent_when_every_cutout_has_alpha(
+        self, tmp_path
+    ):
+        source = tmp_path / "scene.png"
+        Image.new("RGB", (64, 64), "blue").save(source)
+        client, _ = _client_returning(
+            self._multi_response([_rgba_png_bytes(transparent_pixel=True)])
+        )
+
+        res = await client.segment_objects(
+            image_path=source,
+            objects=["chair"],
+            output_paths=[tmp_path / "cut_0.png"],
+        )
+
+        assert res.data["background"] == "transparent"
+        assert "warnings" not in res.data
+
+    @pytest.mark.asyncio
+    async def test_decompose_layers_checks_the_foreground_layers_only(self, tmp_path):
+        """Layer 0 is the opaque background plate by design; a foreground layer
+        with no alpha is named, with the object it should hold."""
+        source = tmp_path / "scene.png"
+        Image.new("RGB", (64, 64), "blue").save(source)
+        client, _ = _client_returning(
+            self._multi_response(
+                [
+                    _png_bytes(),
+                    _rgba_png_bytes(transparent_pixel=True),
+                    _png_bytes(),
+                ]
+            )
+        )
+
+        res = await client.decompose_layers(
+            image_path=source,
+            layers=["gate", "cat"],
+            output_paths=[tmp_path / f"layer_{i}.png" for i in range(3)],
+        )
+
+        assert res.success is True
+        assert res.data["warnings"] == [
+            "Layer 2 (cat) has no transparent pixels; it is opaque."
+        ]
+
+
 class TestLongRenderBudget:
     """A 4K or 8K render gets 300 s x 2 attempts on every tool that can send one.
 

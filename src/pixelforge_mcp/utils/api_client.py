@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import IO, TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
 
 from PIL import Image, UnidentifiedImageError
 from PIL.PngImagePlugin import PngInfo
@@ -134,6 +134,12 @@ GENERATIVE_UPSCALE_WARNING = (
 
 MASK_GUIDANCE_WARNING = (
     "The mask guides the model semantically; the edited region is not " "pixel-exact."
+)
+
+OPAQUE_RESPONSE_WARNING = (
+    "A transparent background was requested, but the image the model returned "
+    "has no transparent pixels, so the saved file is opaque. The call was "
+    "billed; retrying may give a different result."
 )
 
 PREVIEW_DECODE_WARNING = (
@@ -967,6 +973,38 @@ class ImagenAPIClient:
         write_atomically(output_path, lambda fh: fh.write(data))
         return len(data)
 
+    @staticmethod
+    def _has_transparency(image: Image.Image) -> bool:
+        """True when the image has a transparent or translucent pixel.
+
+        A palette or colour-key PNG carries its transparency outside the
+        pixel bands, so it is expanded to RGBA first. Reads every pixel of
+        the alpha band: call from a worker thread.
+        """
+        if "transparency" in image.info:
+            image = image.convert("RGBA")
+        if "A" not in image.getbands():
+            return False
+        # A single band, so Pillow returns one (min, max) pair.
+        lowest, _ = cast("Tuple[int, int]", image.getchannel("A").getextrema())
+        return lowest < 255
+
+    async def _background_found(
+        self, image: Image.Image, requested: Optional[str]
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """The background mode to report for a returned image, and a warning.
+
+        The model may ignore ``background="transparent"`` and send an opaque
+        image; the result then reports ``opaque`` with a warning instead of
+        claiming transparency the file does not have. Other modes are
+        reported as requested.
+        """
+        if requested != "transparent":
+            return requested, None
+        if await asyncio.to_thread(self._has_transparency, image):
+            return requested, None
+        return "opaque", OPAQUE_RESPONSE_WARNING
+
     @classmethod
     def _save_png_preview(cls, data: bytes, output_path: Path) -> None:
         """Write a preview as PNG, re-encoding it when the model sent another format.
@@ -1415,6 +1453,9 @@ class ImagenAPIClient:
                         "timestamp": datetime.now().isoformat(),
                     },
                 )
+                background_found, transparency_warning = await self._background_found(
+                    images[0], background
+                )
                 data: Dict[str, Any] = {
                     "model": model,
                     "aspect_ratio": None if custom_dimensions else aspect_ratio,
@@ -1426,7 +1467,7 @@ class ImagenAPIClient:
                     ),
                 }
                 if background:
-                    data["background"] = background
+                    data["background"] = background_found
                 if thinking_level:
                     data["thinking_level"] = thinking_level
                 if reference_video:
@@ -1449,6 +1490,8 @@ class ImagenAPIClient:
                         " API. Gemini applies built-in restrictions on"
                         " photorealistic identifiable people."
                     )
+                if transparency_warning:
+                    warnings.append(transparency_warning)
                 if warnings:
                     data["warnings"] = warnings
                 return GenerationResult(
@@ -1619,6 +1662,9 @@ class ImagenAPIClient:
                 await asyncio.to_thread(
                     self._save_image, images[0], output_path, output_format
                 )
+                background_found, transparency_warning = await self._background_found(
+                    images[0], background
+                )
                 edit_data: Dict[str, Any] = {
                     "model": use_model,
                     "temperature": (
@@ -1626,7 +1672,7 @@ class ImagenAPIClient:
                     ),
                 }
                 if background:
-                    edit_data["background"] = background
+                    edit_data["background"] = background_found
                 if image_size:
                     edit_data["image_size"] = image_size
                 if thinking_level:
@@ -1644,6 +1690,8 @@ class ImagenAPIClient:
                     warnings.append(alias_warning)
                 if temp_warning:
                     warnings.append(temp_warning)
+                if transparency_warning:
+                    warnings.append(transparency_warning)
                 if warnings:
                     edit_data["warnings"] = warnings
                 return GenerationResult(
@@ -2031,7 +2079,9 @@ class ImagenAPIClient:
             result.data = {
                 "image_path": str(output_path),
                 "model": prev.get("model") or resolved_model,
-                "background": "transparent" if transparent else "opaque",
+                # What edit() found in the file, not what was asked for.
+                "background": prev.get("background")
+                or ("transparent" if transparent else "opaque"),
             }
             if warnings:
                 result.data["warnings"] = warnings
@@ -2269,6 +2319,9 @@ class ImagenAPIClient:
             await asyncio.to_thread(
                 self._save_image, result_img, output_path, output_format
             )
+            background_found, transparency_warning = await self._background_found(
+                result_img, background
+            )
             warnings: List[str] = []
             if not is_direct:
                 warnings.append(GENERATIVE_UPSCALE_WARNING)
@@ -2278,6 +2331,8 @@ class ImagenAPIClient:
                 warnings.append(ratio_warning)
             if alias_warning:
                 warnings.append(alias_warning)
+            if transparency_warning:
+                warnings.append(transparency_warning)
             data: Dict[str, Any] = {
                 "upscale_factor": upscale_factor,
                 "model": use_model,
@@ -2289,7 +2344,7 @@ class ImagenAPIClient:
                 "warnings": warnings,
             }
             if background:
-                data["background"] = background
+                data["background"] = background_found
             return GenerationResult(
                 success=True,
                 output=(
@@ -2693,6 +2748,11 @@ class ImagenAPIClient:
                 index_key="layer",
             )
 
+            # Layer 0 is the opaque background plate; every other layer is
+            # meant to be a transparent cutout.
+            has_alpha = await asyncio.to_thread(
+                lambda: [self._has_transparency(layer) for layer in images[1:]]
+            )
             warnings: List[str] = []
             if len(images) != total_requested:
                 warnings.append(
@@ -2703,6 +2763,13 @@ class ImagenAPIClient:
                 warnings.append(ratio_warning)
             if alias_warning:
                 warnings.append(alias_warning)
+            for idx, transparent in enumerate(has_alpha, start=1):
+                if not transparent:
+                    named = f" ({layers[idx - 1]})" if idx <= len(layers) else ""
+                    warnings.append(
+                        f"Layer {idx}{named} has no transparent pixels; "
+                        "it is opaque."
+                    )
 
             data: Dict[str, Any] = {
                 "model": use_model,
@@ -2835,6 +2902,9 @@ class ImagenAPIClient:
                 index_key="object_index",
             )
 
+            has_alpha = await asyncio.to_thread(
+                lambda: [self._has_transparency(cutout) for cutout in images]
+            )
             warnings: List[str] = []
             if len(images) != len(objects):
                 warnings.append(
@@ -2843,11 +2913,18 @@ class ImagenAPIClient:
                 )
             if alias_warning:
                 warnings.append(alias_warning)
+            for idx, transparent in enumerate(has_alpha, start=1):
+                if not transparent:
+                    warnings.append(
+                        f"Cutout {idx} has no transparent pixels; it is opaque."
+                    )
 
             data: Dict[str, Any] = {
                 "model": use_model,
                 "image_size": image_size,
-                "background": "transparent",
+                # "transparent" only when every cutout has alpha; the warnings
+                # above name the ones that do not.
+                "background": "transparent" if all(has_alpha) else "opaque",
                 "object_count": len(saved_paths),
                 "method": "object_segmentation",
             }

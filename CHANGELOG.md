@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Report the transparency a file really has. `generate_image`, `edit_image`, `remove_background` and `upscale_image` no longer say `background: "transparent"` when the model returned an image without a transparent pixel: the result reports `opaque` with a warning (the call was billed). `generate_image` names the other files of a multi-image call that came back opaque, and `segment_objects` and `decompose_layers` name each opaque cutout or foreground layer.
 - Leave no orphan files when a `decompose_layers` or `segment_objects` response has a bad image. Every image is decoded before the first file is written, so one truncated layer fails the call with `Image N of M from the model could not be decoded` and nothing on disk; a later write that fails removes the files the call already wrote, so the retry no longer hits "already exists". A layer in a mode PNG cannot hold (CMYK) is saved as RGB.
 
 ## [0.13.1] - 2026-12-17
