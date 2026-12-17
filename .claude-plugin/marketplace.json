@@ -7,7 +7,7 @@
   },
   "metadata": {
     "description": "Plugins for the PixelForge image and video MCP server",
-    "version": "0.13.0"
+    "version": "0.13.1"
   },
   "plugins": [
     {
