@@ -1481,6 +1481,49 @@ async def test_single_renders_report_start_and_end(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool, method, image_key, extra",
+    [
+        ("edit_image", "edit", "input_image_path", {"prompt": "make it blue"}),
+        ("remove_background", "remove_background", "image_path", {}),
+        ("upscale_image", "upscale", "image_path", {}),
+        (
+            "advanced_edit",
+            "advanced_edit",
+            "image_path",
+            {"prompt": "watercolor", "edit_mode": "style_transfer"},
+        ),
+    ],
+)
+async def test_slow_single_renders_send_no_heartbeat(
+    tool: str,
+    method: str,
+    image_key: str,
+    extra: dict[str, Any],
+    output_config: Config,
+    fake_client: Mock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Elapsed-second heartbeats would mix with the fixed 0/1 and 1/1 steps."""
+    monkeypatch.setattr(server_module, "PROGRESS_HEARTBEAT_SEC", 0.02)
+
+    async def render(**kwargs: Any) -> GenerationResult:
+        await asyncio.sleep(0.15)
+        return _quota_failure()
+
+    fake_client.model_name = "configured-default-model"
+    setattr(fake_client, method, AsyncMock(side_effect=render))
+    args = {image_key: str(_png(tmp_path / "in.png")), **extra}
+
+    log = _ProgressLog()
+    async with Client(mcp) as client:
+        await client.call_tool(tool, args, progress_handler=log, raise_on_error=False)
+    assert log.values == [0, 1]
+    assert [event[1] for event in log.events] == [1, 1]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tool", ["generate_video", "edit_video"])
 async def test_video_heartbeat_increases_and_stops(
     tool: str,
