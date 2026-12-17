@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Leave no orphan files when a `decompose_layers` or `segment_objects` response has a bad image. Every image is decoded before the first file is written, so one truncated layer fails the call with `Image N of M from the model could not be decoded` and nothing on disk; a later write that fails removes the files the call already wrote, so the retry no longer hits "already exists". A layer in a mode PNG cannot hold (CMYK) is saved as RGB.
+
 ## [0.13.1] - 2026-12-17
 
 This release fixes slow image renders that ran out of retries, an 8K upscale that failed on small sources, an SVG lost to an unreadable preview, a configured default model that validation ignored, and overlapping calls that wrote one output file.

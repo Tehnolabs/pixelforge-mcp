@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import math
@@ -275,6 +276,10 @@ def detected_image_mime_type(data: bytes) -> Tuple[str, Tuple[int, int]]:
 
 class PreviewDecodeError(ValueError):
     """The model's SVG preview bytes are not a readable image."""
+
+
+class ReturnedImageError(ValueError):
+    """An image of a multi-image response cannot be decoded; none was saved."""
 
 
 # Pillow modes the PNG encoder writes as they are; others are converted first.
@@ -998,29 +1003,62 @@ class ImagenAPIClient:
     ) -> List[str]:
         """Save extracted images into pre-claimed paths without clobbering extras.
 
+        Every image is decoded before the first file is written, so a
+        truncated later image raises ReturnedImageError with nothing on disk;
+        a write that fails after that removes the files this call already
+        wrote, so a failed call leaves no orphans and the retry finds its
+        names free. Pillow reads lazily, which is why the decode is explicit.
+
         Blocking I/O and encoding: call from a worker thread.
         """
-        saved_paths: List[str] = []
+        ready: List[Image.Image] = []
+        for idx, source in enumerate(images):
+            try:
+                source.load()
+                image = source
+                if source.mode not in PNG_WRITABLE_MODES:
+                    image = source.convert(
+                        "RGBA" if "A" in source.getbands() else "RGB"
+                    )
+            except (
+                OSError,
+                SyntaxError,
+                ValueError,
+                Image.DecompressionBombError,
+            ) as e:
+                raise ReturnedImageError(
+                    f"Image {idx + 1} of {len(images)} from the model could not "
+                    f"be decoded ({e}); nothing was saved"
+                ) from e
+            ready.append(image)
+
+        written: List[Path] = []
         base = output_paths[0]
         stem = base.stem.removesuffix(f"{suffix_prefix}0")
-        for idx, img in enumerate(images):
-            if idx < len(output_paths):
-                target = output_paths[idx]
-            else:
-                target = base.parent / f"{stem}{suffix_prefix}{idx}.png"
-                while target.exists():
-                    target = (
-                        base.parent
-                        / f"{stem}{suffix_prefix}{idx}_{secrets.token_hex(3)}.png"
-                    )
-            cls._save_image(
-                img,
-                target,
-                "png",
-                {"model": model, index_key: idx},
-            )
-            saved_paths.append(str(target))
-        return saved_paths
+        try:
+            for idx, img in enumerate(ready):
+                if idx < len(output_paths):
+                    target = output_paths[idx]
+                else:
+                    target = base.parent / f"{stem}{suffix_prefix}{idx}.png"
+                    while target.exists():
+                        target = (
+                            base.parent
+                            / f"{stem}{suffix_prefix}{idx}_{secrets.token_hex(3)}.png"
+                        )
+                cls._save_image(
+                    img,
+                    target,
+                    "png",
+                    {"model": model, index_key: idx},
+                )
+                written.append(target)
+        except BaseException:
+            for path in written:
+                with contextlib.suppress(OSError):
+                    path.unlink()
+            raise
+        return [str(path) for path in written]
 
     @classmethod
     async def _save_multi_images(

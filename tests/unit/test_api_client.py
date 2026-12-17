@@ -2,6 +2,7 @@
 
 import base64
 import io
+import os
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -3923,6 +3924,102 @@ class TestNanoBanana3Client:
         assert all(p.exists() for p in seg_paths)
         seg_cfg = mock_sdk.aio.models.generate_content.call_args.kwargs["config"]
         assert seg_cfg.image_config.background == types.Background.TRANSPARENT
+
+    @staticmethod
+    def _noise_png(side=64):
+        """An incompressible PNG, so cutting its bytes short breaks the decode."""
+        buf = io.BytesIO()
+        Image.frombytes("RGB", (side, side), os.urandom(side * side * 3)).save(
+            buf, "PNG"
+        )
+        return buf.getvalue()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", ["decompose_layers", "segment_objects"])
+    async def test_a_corrupt_later_image_leaves_no_file_behind(self, tmp_path, tool):
+        """Every image is decoded before the first one is written, so a
+        truncated second image cannot leave the first on disk with no history
+        entry and a name the retry then refuses."""
+        src = tmp_path / "scene.png"
+        Image.new("RGB", (64, 64), color="blue").save(src, "PNG")
+        good = self._noise_png()
+        truncated = self._noise_png()[:300]
+        response = types.GenerateContentResponse(
+            candidates=[
+                types.Candidate(
+                    content=types.Content(
+                        parts=[
+                            types.Part(
+                                inline_data=types.Blob(data=b, mime_type="image/png")
+                            )
+                            for b in (good, truncated)
+                        ]
+                    ),
+                    finish_reason=types.FinishReason.STOP,
+                )
+            ]
+        )
+        client, _ = _client_returning(response)
+        out = tmp_path / "out"
+        out.mkdir()
+        paths = [out / "first.png", out / "second.png"]
+
+        if tool == "decompose_layers":
+            res = await client.decompose_layers(
+                image_path=src, layers=["gate"], output_paths=paths
+            )
+        else:
+            res = await client.segment_objects(
+                image_path=src, objects=["chair", "lamp"], output_paths=paths
+            )
+
+        assert res.success is False
+        assert "Image 2 of 2 from the model could not be decoded" in res.error
+        assert res.error.endswith("nothing was saved")
+        assert list(out.iterdir()) == []
+
+    def test_a_failed_write_removes_the_files_this_call_wrote(self, tmp_path):
+        """A later write that fails (here: its name is a directory) takes the
+        earlier files of the same call with it."""
+        images = [Image.new("RGB", (8, 8), "red"), Image.new("RGB", (8, 8), "blue")]
+        (tmp_path / "second.png").mkdir()
+        paths = [tmp_path / "first.png", tmp_path / "second.png"]
+
+        with pytest.raises(OSError):
+            ImagenAPIClient._save_multi_images_sync(
+                images, paths, "_layer_", "gemini-nano-banana-3", "layer"
+            )
+
+        assert [p.name for p in tmp_path.iterdir()] == ["second.png"]
+
+    def test_a_cleanup_never_removes_a_file_it_did_not_write(self, tmp_path):
+        """Only the paths this call saved are removed, not the neighbours."""
+        neighbour = tmp_path / "keep.png"
+        neighbour.write_bytes(b"mine")
+        images = [Image.new("RGB", (8, 8), "red"), Image.new("RGB", (8, 8), "blue")]
+        (tmp_path / "second.png").mkdir()
+        paths = [tmp_path / "first.png", tmp_path / "second.png"]
+
+        with pytest.raises(OSError):
+            ImagenAPIClient._save_multi_images_sync(
+                images, paths, "_layer_", "gemini-nano-banana-3", "layer"
+            )
+
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["keep.png", "second.png"]
+        assert neighbour.read_bytes() == b"mine"
+
+    def test_a_cmyk_image_is_saved_as_rgb_png(self, tmp_path):
+        """Pillow cannot write CMYK as PNG; it is converted like the SVG preview."""
+        saved = ImagenAPIClient._save_multi_images_sync(
+            [Image.new("CMYK", (8, 8), (0, 255, 255, 0))],
+            [tmp_path / "layer.png"],
+            "_layer_",
+            "gemini-nano-banana-3",
+            "layer",
+        )
+
+        with Image.open(saved[0]) as img:
+            assert (img.format, img.mode) == ("PNG", "RGB")
 
     @pytest.mark.asyncio
     async def test_argon_alias_resolves_to_carbon_with_warning(self):
