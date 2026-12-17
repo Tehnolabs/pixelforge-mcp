@@ -3054,7 +3054,7 @@
                 "type": "integer"
               },
               "tool_timeout_sec": {
-                "description": "Tool limit for image, analysis and prompt tools",
+                "description": "Tool limit for analysis, prompt, batch_generate and remove_background calls; the long image tools use the larger of this and video_tool_timeout_sec",
                 "type": "number"
               },
               "video_http_timeout_sec": {
@@ -3066,7 +3066,7 @@
                 "type": "integer"
               },
               "video_tool_timeout_sec": {
-                "description": "Tool limit for generate_video and edit_video",
+                "description": "Tool limit for generate_video and edit_video, and for the image tools that can run long renders",
                 "type": "number"
               }
             },

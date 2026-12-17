@@ -133,10 +133,10 @@ class TimeoutSettings:
 
     @property
     def api_tool_timeout_sec(self) -> float:
-        """Tool timeout for image, analysis, decision and prompt tools."""
+        """Tool timeout for the tools that stay on the standard request budget."""
         return tool_timeout_for(self.http_timeout_sec, RETRY_ATTEMPTS)
 
     @property
     def video_tool_timeout_sec(self) -> float:
-        """Tool timeout for generate_video and edit_video."""
+        """Tool timeout for the video tools, and the floor for long image renders."""
         return tool_timeout_for(self.video_http_timeout_sec, VIDEO_RETRY_ATTEMPTS)

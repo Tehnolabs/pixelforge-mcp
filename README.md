@@ -319,7 +319,7 @@ Nothing is sent when the call carries no `progressToken`, and no notification fo
 
 ### Time limits
 
-Every tool that calls Google is bounded. Each request to Google times out when a connect, send or read wait exceeds 90 seconds (300 seconds for video), and is tried up to 5 times (twice for video, since every video attempt may be billed). The tool itself stops after 600 seconds (720 seconds for `generate_video` and `edit_video`), a hard upper bound set above the usual worst case of those attempts. Raise the per-attempt limits with `PIXELFORGE_HTTP_TIMEOUT_SEC` and `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC` (10-1800 seconds); the tool timeouts follow, and `get_server_info` reports them under `timeouts`. The plugin sets the Codex and Claude Code tool timeouts to 960 seconds so the host does not give up first. See [Time limits](docs/configuration.md#time-limits).
+Every tool that calls Google is bounded. Each request to Google times out when a connect, send or read wait exceeds 90 seconds (300 seconds for video), and is tried up to 5 times (twice for video, since every video attempt may be billed). The tool itself stops after 600 seconds (720 seconds for `generate_video`, `edit_video` and the image tools that can run long renders, such as `generate_image` at 4K or 8K), a hard upper bound set above the usual worst case of those attempts. Raise the per-attempt limits with `PIXELFORGE_HTTP_TIMEOUT_SEC` and `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC` (10-1800 seconds); the tool timeouts follow, and `get_server_info` reports them under `timeouts`. The plugin sets the Codex and Claude Code tool timeouts to 960 seconds so the host does not give up first. See [Time limits](docs/configuration.md#time-limits).
 
 ### Billed-call limits
 
