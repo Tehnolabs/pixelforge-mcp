@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-17
+
+This release fixes slow image renders that ran out of retries, an 8K upscale that failed on small sources, an SVG lost to an unreadable preview, a configured default model that validation ignored, and overlapping calls that wrote one output file.
+
 ### Fixed
 
 - Run hard binary mask pixel checks (`validate_hard_mask_pair`) and multi-layer extra-path checks off the event loop in worker threads, wrapping `OSError` / decompression errors as `ValueError`.
@@ -365,7 +369,9 @@ This release brings PixelForge up to date with the 2026-07-28 MCP spec and makes
 - 72 unit tests with full coverage
 - PyPI package distribution via pipx
 
-[Unreleased]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.13.0...v0.13.1
+[0.13.0]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/Tehnolabs/pixelforge-mcp/compare/v0.10.0...v0.11.0
