@@ -271,7 +271,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 **"Rate limit exceeded" or "Permission denied"** — The message carries Google's own text. A quota `limit: 0` or "has not been used in project ... or it is disabled" is a project setup limit: enable the Vertex AI API (or the Generative Language API for an API key), grant `roles/aiplatform.user`, or request a quota increase.
 
-**"timed out"** — A request to Google or the tool ran past its time limit; the request may still have been billed, so check the output directory before retrying. Per-attempt limits: `PIXELFORGE_HTTP_TIMEOUT_SEC` (default 90) and `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC` (default 300); tool timeouts (600 s; video and long image renders 720 s) follow them. See [docs/configuration.md](docs/configuration.md#time-limits).
+**"timed out"**: A request to Google or the tool ran past its time limit; the request may still have been billed, so check the output directory before retrying. Per-attempt limits: `PIXELFORGE_HTTP_TIMEOUT_SEC` (default 90) and `PIXELFORGE_VIDEO_HTTP_TIMEOUT_SEC` (default 300); tool timeouts (600 s; video and long image renders 720 s) follow them. See [docs/configuration.md](docs/configuration.md#time-limits).
 
 **"Billed-unit limit reached" / "Concurrent billed-call limit reached"** — The server's own limit on billed tools refused the call before any request to Google. Wait `retry_after_seconds`, or raise `PIXELFORGE_MAX_BILLED_UNITS_PER_MINUTE` / `PIXELFORGE_MAX_CONCURRENT_BILLED_CALLS` (`0` turns a limit off). See [docs/configuration.md](docs/configuration.md#billed-call-limits).
 
