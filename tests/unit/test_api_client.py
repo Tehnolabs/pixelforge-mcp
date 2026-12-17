@@ -2139,6 +2139,53 @@ class TestUpscale:
         assert data["warnings"] == []
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "size, factor, expected_size, warning",
+        [
+            (
+                (1920, 1080),
+                "x4",
+                "4K",
+                "x4 would need 7680px; output is capped at 4K (4096px).",
+            ),
+            (
+                (1100, 1100),
+                "x4",
+                "4K",
+                "x4 would need 4400px; output is capped at 4K (4096px).",
+            ),
+            (
+                (3000, 500),
+                "x2",
+                "4K",
+                "x2 would need 6000px; output is capped at 4K (4096px).",
+            ),
+            ((1800, 1800), "x4", "8K", None),
+            ((4096, 300), "x2", "8K", None),
+        ],
+    )
+    async def test_upscale_factor_picks_8k_only_for_an_8k_capable_source(
+        self, tmp_path, size, factor, expected_size, warning
+    ):
+        """The factor never asks for 8K from a source the 8K tier would reject."""
+        image_path = tmp_path / "input.png"
+        self._write_png(image_path, size=size)
+        client, mock_client = _client_returning(_image_response(_png_bytes()))
+
+        result = await client.upscale(
+            image_path=image_path,
+            output_path=tmp_path / "upscaled.png",
+            upscale_factor=factor,
+        )
+
+        assert result.success is True, result.error
+        mock_client.aio.models.generate_content.assert_awaited_once()
+        config = mock_client.aio.models.generate_content.call_args.kwargs["config"]
+        assert config.image_config.image_size == expected_size
+        assert result.data["image_size"] == expected_size
+        assert result.data["warnings"] == ([warning] if warning else [])
+
+    @pytest.mark.asyncio
     async def test_upscale_generative_fallback_on_nb21(self, tmp_path):
         """NB 2.1 uses generative re-render with instruction and aspect ratio."""
         image_path = tmp_path / "input.png"
