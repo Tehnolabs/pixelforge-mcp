@@ -44,6 +44,7 @@ from .validation import (
     DEPRECATED_MODEL_ALIASES,
     DEPRECATED_VIDEO_ALIASES,
     DIRECT_UPSCALE_MODELS,
+    DIRECT_UPSCALE_TIERS,
     IMAGE_SIZE_PIXELS,
     MIN_8K_UPSCALE_AREA_PX,
     MIN_8K_UPSCALE_LONG_EDGE_PX,
@@ -55,6 +56,7 @@ from .validation import (
     SDK_IMAGE_SIZE_VALUES,
     SDK_VIDEO_RESOLUTIONS,
     UPSCALE_FACTORS,
+    UPSCALE_SHORTFALL_TOLERANCE,
     VIDEO_MIME_TYPES,
     is_youtube_url,
     price_change_note,
@@ -965,9 +967,9 @@ class ImagenAPIClient:
         )
 
     @staticmethod
-    def _size_tier_for_edge(long_edge: int, *, allow_8k: bool = False) -> str:
-        """Smallest 1K/2K/4K (or 8K) tier whose longest edge covers ``long_edge``."""
-        tiers = ("1K", "2K", "4K", "8K") if allow_8k else ("1K", "2K", "4K")
+    def _size_tier_for_edge(long_edge: int) -> str:
+        """Smallest 1K/2K/4K tier whose longest edge covers ``long_edge``."""
+        tiers = ("1K", "2K", "4K")
         for tier in tiers:
             if long_edge <= IMAGE_SIZE_PIXELS[tier]:
                 return tier
@@ -2157,27 +2159,25 @@ class ImagenAPIClient:
         width: int,
         height: int,
         upscale_factor: str,
-        *,
-        allow_8k: bool = False,
     ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
-        """Choose the output size tier for an upscale.
+        """Choose the output size tier for a generative upscale.
 
         Returns (image_size, warning, error). The tier is the smallest of
-        1K/2K/4K (or 8K when allow_8k=True) whose longest edge covers
-        ``longest edge * factor``, capped at the maximum supported tier.
+        1K/2K/4K whose longest edge covers ``longest edge * factor``, capped
+        at 4K. Direct upsampling works differently: see
+        ``_direct_upscale_target``.
         """
         factor = UPSCALE_FACTORS[upscale_factor]
         long_edge = max(width, height)
         wanted = long_edge * factor
-        tier = ImagenAPIClient._size_tier_for_edge(wanted, allow_8k=allow_8k)
+        tier = ImagenAPIClient._size_tier_for_edge(wanted)
         tier_px = IMAGE_SIZE_PIXELS[tier]
-        max_label = "8K (8192px)" if allow_8k else "4K (4096px)"
         if tier_px <= long_edge:
             return (
                 None,
                 None,
                 f"Image is already {long_edge}px on its longest edge; the "
-                f"maximum output is {max_label}.",
+                "maximum output is 4K (4096px).",
             )
         warning = None
         if wanted > tier_px:
@@ -2186,6 +2186,54 @@ class ImagenAPIClient:
                 f"at {tier} ({tier_px}px)."
             )
         return tier, warning, None
+
+    @staticmethod
+    def _direct_upscale_target(
+        width: int,
+        height: int,
+        upscale_factor: str,
+        *,
+        allow_8k: bool = False,
+    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        """Choose the tier for a direct upsampling call.
+
+        Returns (image_size, warning, error). A direct tier multiplies both
+        edges by its own factor and caps the output area
+        (``DIRECT_UPSCALE_TIERS``), so the tier is the one whose result is
+        nearest ``upscale_factor`` times the source. 1K does not exist for
+        direct upsampling, and 8K only when ``allow_8k`` says the source is
+        large enough for it.
+        """
+        wanted = UPSCALE_FACTORS[upscale_factor]
+        area = width * height
+        tiers = ["2K", "4K", "8K"] if allow_8k else ["2K", "4K"]
+        best_tier = tiers[0]
+        best_scale = 0.0
+        best_gap = math.inf
+        for tier in tiers:
+            linear, max_area = DIRECT_UPSCALE_TIERS[tier]
+            scale = min(linear, math.sqrt(max_area / area))
+            gap = abs(math.log(scale / wanted))
+            if gap < best_gap:
+                best_tier, best_scale, best_gap = tier, scale, gap
+        max_area = DIRECT_UPSCALE_TIERS[tiers[-1]][1]
+        if best_scale <= 1:
+            return (
+                None,
+                None,
+                f"Image is already {area / 1e6:.1f} MP; direct upsampling "
+                f"outputs at most about {max_area / 1e6:.1f} MP ({tiers[-1]}).",
+            )
+        warning = None
+        if best_scale < wanted * UPSCALE_SHORTFALL_TOLERANCE:
+            cap = DIRECT_UPSCALE_TIERS[best_tier][1]
+            warning = (
+                f"{upscale_factor} would need about "
+                f"{wanted * wanted * area / 1e6:.1f} MP, but {best_tier} output "
+                f"is capped at about {cap / 1e6:.1f} MP "
+                f"(about {best_scale:.1f}x the source)."
+            )
+        return best_tier, warning, None
 
     async def upscale(
         self,
@@ -2227,18 +2275,20 @@ class ImagenAPIClient:
             else:
                 # 8K only when the source is big enough for it; a smaller one
                 # is capped at 4K instead of failing the call.
-                computed_size, cap_warning, error = self._upscale_target(
-                    width,
-                    height,
-                    upscale_factor,
-                    allow_8k=is_direct and self._meets_8k_input(width, height),
-                )
+                if is_direct:
+                    computed_size, cap_warning, error = self._direct_upscale_target(
+                        width,
+                        height,
+                        upscale_factor,
+                        allow_8k=self._meets_8k_input(width, height),
+                    )
+                else:
+                    computed_size, cap_warning, error = self._upscale_target(
+                        width, height, upscale_factor
+                    )
                 if error or computed_size is None:
                     return GenerationResult(success=False, output="", error=error)
                 image_size = computed_size
-                if is_direct and image_size == "1K":
-                    # Direct upsampling supports 2K/4K/8K only.
-                    image_size = "2K"
 
             supported = supported_image_sizes(use_model)
             if supported is not None and image_size not in supported:

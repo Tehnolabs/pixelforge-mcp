@@ -101,6 +101,18 @@ IMAGE_BACKGROUND_MODES = ["auto", "opaque", "transparent"]
 ALPHA_TRANSPARENCY_MODELS = {"gemini-nano-banana-3"}
 DIRECT_UPSCALE_MODELS = {"gemini-nano-banana-3"}
 DIRECT_UPSCALE_SIZES = ["2K", "4K", "8K"]
+# Direct upsampling multiplies both edges by a fixed factor per tier and caps
+# the output area, so a tier is not a target edge: (linear factor, max pixels).
+# Measured against the live API (2026-12): 2K doubles an 800x600 image to
+# 1600x1200 and returns 2496x1664 for a 3000x2000 one; 4K and 8K both
+# quadruple, up to 4096^2 and 8192^2 pixels.
+DIRECT_UPSCALE_TIERS: Dict[str, Tuple[int, int]] = {
+    "2K": (2, 2048 * 2048),
+    "4K": (4, 4096 * 4096),
+    "8K": (4, 8192 * 8192),
+}
+# A warning names a capped result once it falls this far short of the factor.
+UPSCALE_SHORTFALL_TOLERANCE = 0.95
 MIN_8K_UPSCALE_AREA_PX = 2_097_152  # ~2.1 MP (2K tier threshold)
 MIN_8K_UPSCALE_LONG_EDGE_PX = 4096
 HARD_MASK_MODELS = {"gemini-nano-banana-3"}
@@ -2232,6 +2244,8 @@ class UpscaleImageInput(BaseModel):
         None,
         description="Optional explicit target tier: '2K', '4K', or '8K' "
         "(8K requires gemini-nano-banana-3 and at least a 2K input). "
+        "On gemini-nano-banana-3, 2K doubles the image and 4K and 8K "
+        "quadruple it, up to about 4.2, 16.8 and 67.1 megapixels. "
         "Overrides upscale_factor tier selection when set.",
     )
     background: Optional[str] = Field(
