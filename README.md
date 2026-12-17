@@ -246,7 +246,7 @@ Generated files go to one output directory, and `get_server_info` reports it as 
 | `PIXELFORGE_CONFIG` | `config/config.yaml` | YAML configuration file (standalone installs) |
 | `PIXELFORGE_RESOURCE_LINKS` | Off | `1` adds a `resource_link` (`file://` URI, name, MIME type, size) for each saved image or video after the JSON text of a tool result. Host support varies, so it is off by default |
 
-A tool given an `output_filename` that already exists fails before calling Google unless you pass `overwrite=true`. Input images must be real PNG, JPEG or WEBP files up to 70 MB; videos up to 70 MB, since a video is sent base64-encoded inside Google's 100 MB request limit. Details: [File access](docs/configuration.md#file-access).
+A tool given an `output_filename` that already exists fails before calling Google unless you pass `overwrite=true`. Input images must be real PNG, JPEG or WEBP files up to 70 MB (300 MB for `transform_image`, which never sends its input to Google, so it can resize an 8K render); videos up to 70 MB, since a video is sent base64-encoded inside Google's 100 MB request limit. Details: [File access](docs/configuration.md#file-access).
 
 ## Available Tools
 
