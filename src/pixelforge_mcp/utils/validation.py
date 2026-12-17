@@ -248,6 +248,17 @@ COST_OPERATIONS = ["generate", "edit", "analyze", "evaluate", "video"]
 DEFAULT_MODEL = "gemini-nano-banana-3"
 DEFAULT_ANALYSIS_MODEL = "gemini-3.5-flash-lite"
 
+
+def configured_image_model() -> str:
+    """The image model generate, edit and remove_background use when none is named.
+
+    That is ``imagen.default_model`` from the configuration, which is
+    ``DEFAULT_MODEL`` unless the operator changed it. The other image tools
+    are Nano Banana 3 tools and fall back to ``DEFAULT_MODEL`` itself.
+    """
+    return get_config().imagen.default_model
+
+
 # Supported thinking levels across Gemini 3.5+, 3.8, and Gemini 4 models.
 THINKING_LEVELS: List[str] = ["minimal", "low", "medium", "high", "xhigh"]
 
@@ -1208,7 +1219,8 @@ class GenerateImageInput(BaseModel):
             preset = QUALITY_PRESETS[self.quality]
             model = preset["model"]
             image_size = preset["image_size"] or self.image_size
-        effective_model = model or DEFAULT_MODEL
+        default_model = configured_image_model()
+        effective_model = model or default_model
         if (
             self.custom_dimensions
             and self.quality
@@ -1223,9 +1235,9 @@ class GenerateImageInput(BaseModel):
         check_model_image_background(
             effective_model, self.background, self.output_format
         )
-        check_model_thinking_level(model, self.thinking_level, DEFAULT_MODEL)
-        check_model_image_grounding(model, self.grounding, DEFAULT_MODEL)
-        check_model_video_reference(model, self.reference_video, DEFAULT_MODEL)
+        check_model_thinking_level(model, self.thinking_level, default_model)
+        check_model_image_grounding(model, self.grounding, default_model)
+        check_model_video_reference(model, self.reference_video, default_model)
         return self
 
 
@@ -1402,12 +1414,13 @@ class EditImageInput(BaseModel):
 
     @model_validator(mode="after")
     def check_edit_capabilities(self) -> "EditImageInput":
-        effective = self.model or DEFAULT_MODEL
+        default_model = configured_image_model()
+        effective = self.model or default_model
         check_model_image_size(effective, self.image_size)
         check_model_image_background(effective, self.background, self.output_format)
-        check_model_thinking_level(self.model, self.thinking_level, DEFAULT_MODEL)
-        check_model_image_grounding(self.model, self.grounding, DEFAULT_MODEL)
-        check_model_video_reference(self.model, self.reference_video, DEFAULT_MODEL)
+        check_model_thinking_level(self.model, self.thinking_level, default_model)
+        check_model_image_grounding(self.model, self.grounding, default_model)
+        check_model_video_reference(self.model, self.reference_video, default_model)
         return self
 
 
@@ -1845,9 +1858,10 @@ class RemoveBackgroundInput(BaseModel):
     @model_validator(mode="after")
     def check_transparency_support(self) -> "RemoveBackgroundInput":
         if self.transparent:
-            effective = self.model or DEFAULT_MODEL
+            default_model = configured_image_model()
+            effective = self.model or default_model
             check_model_image_background(
-                effective, "transparent", self.output_format, DEFAULT_MODEL
+                effective, "transparent", self.output_format, default_model
             )
         return self
 

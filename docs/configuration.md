@@ -267,7 +267,7 @@ For advanced settings, create `config/config.yaml` (or point `PIXELFORGE_CONFIG`
 
 ```yaml
 imagen:
-  default_model: "gemini-nano-banana-2.1"
+  default_model: "gemini-nano-banana-3"
   default_aspect_ratio: "1:1"
   default_temperature: 0.7
   safety_setting: "preset:strict"
