@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
@@ -1906,6 +1907,136 @@ async def test_output_dir_is_readable_with_allowlist(
             raise_on_error=False,
         )
     assert not result.is_error, result.structured_content
+
+
+# ------------------------------------------------------------------
+# Output files: calls in flight never share a path
+# ------------------------------------------------------------------
+
+
+def _freeze_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every generated filename the same timestamp."""
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> "FrozenDatetime":
+            return cls(2026, 12, 17, 10, 0, 0, 123000)
+
+    monkeypatch.setattr(server_module, "datetime", FrozenDatetime)
+
+
+def _slow_generate(fake_client: Mock) -> AsyncMock:
+    """A render that outlasts every claim, so all calls are in flight together."""
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        await asyncio.sleep(0.05)
+        _png(Path(kwargs["output_path"]))
+        return GenerationResult(success=True, output="ok")
+
+    fake_client.model_name = "configured-default-model"
+    fake_client.generate = AsyncMock(side_effect=generate)
+    return fake_client.generate
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("images", [1, 2])
+async def test_parallel_calls_with_generated_names_never_share_a_file(
+    images: int,
+    output_config: Config,
+    fake_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Calls started in the same millisecond still write different files."""
+    _freeze_clock(monkeypatch)
+    generate = _slow_generate(fake_client)
+    async with Client(mcp) as client:
+        results = await asyncio.gather(
+            *(
+                client.call_tool(
+                    "generate_image",
+                    {"prompt": f"bike {i}", "number_of_images": images},
+                )
+                for i in range(3)
+            )
+        )
+    paths = [
+        image["path"]
+        for result in results
+        for image in (result.structured_content or {})["images"]
+    ]
+    assert len(paths) == 3 * images
+    assert len(set(paths)) == len(paths)
+    assert all(Path(path).exists() for path in paths)
+    assert generate.await_count == 3 * images
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overwrite", [False, True])
+async def test_a_path_in_use_by_another_call_fails_before_billing(
+    overwrite: bool, output_config: Config, fake_client: Mock
+) -> None:
+    """Two calls for one output_filename: the second stops before its render."""
+    generate = _slow_generate(fake_client)
+    args = {"prompt": "bike", "output_filename": "same.png", "overwrite": overwrite}
+    async with Client(mcp) as client:
+        results = await asyncio.gather(
+            *(
+                client.call_tool("generate_image", args, raise_on_error=False)
+                for _ in range(2)
+            )
+        )
+    assert sorted(result.is_error for result in results) == [False, True]
+    failed = next(result for result in results if result.is_error)
+    assert _failed(failed)["message"] == (
+        "same.png is being written by another call. Choose another output_filename."
+    )
+    assert generate.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_names_that_differ_only_in_case_share_one_reservation(
+    output_config: Config, fake_client: Mock
+) -> None:
+    """On a case-insensitive filesystem Logo.png and logo.png are one file."""
+    generate = _slow_generate(fake_client)
+    async with Client(mcp) as client:
+        results = await asyncio.gather(
+            *(
+                client.call_tool(
+                    "generate_image",
+                    {"prompt": "bike", "output_filename": name},
+                    raise_on_error=False,
+                )
+                for name in ("Logo.png", "logo.png")
+            )
+        )
+    assert sorted(result.is_error for result in results) == [False, True]
+    failed = next(result for result in results if result.is_error)
+    assert "is being written by another call" in _failed(failed)["message"]
+    assert generate.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_call_releases_its_path(
+    output_config: Config, fake_client: Mock
+) -> None:
+    """A path whose call produced nothing is free for the next call."""
+    outcomes = [_quota_failure(), GenerationResult(success=True, output="ok")]
+
+    async def generate(**kwargs: Any) -> GenerationResult:
+        outcome = outcomes.pop(0)
+        if outcome.success:
+            _png(Path(kwargs["output_path"]))
+        return outcome
+
+    fake_client.model_name = "configured-default-model"
+    fake_client.generate = AsyncMock(side_effect=generate)
+    args = {"prompt": "bike", "output_filename": "again.png"}
+    async with Client(mcp) as client:
+        first = await client.call_tool("generate_image", args, raise_on_error=False)
+        second = await client.call_tool("generate_image", args, raise_on_error=False)
+    assert first.is_error is True
+    assert second.is_error is False
 
 
 # ------------------------------------------------------------------

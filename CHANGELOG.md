@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Give 4K generative `upscale_image` and soft-mask `advanced_edit` renders the 300 s x 2 budget, and add `advanced_edit` to the long image tools, so a slow render no longer runs 5 billed attempts at 90 s each. Error messages now count the attempts the render had.
 - Keep the billed SVG when the `generate_svg` preview cannot be decoded: the call succeeds with a warning instead of failing. It fails only when neither an SVG nor a readable preview came back. A preview in a mode PNG cannot hold (a CMYK JPEG, say) is now saved as RGB instead of failing.
 - Check `generate_image`, `edit_image` and `remove_background` against the configured `imagen.default_model` when the call names no model, so a config pinned to an older model rejects 8K, `custom_dimensions` and transparency up front instead of failing at Google. The example config and `docs/configuration.md` now show `gemini-nano-banana-3`.
+- Stop overlapping calls from writing one output file: a path another running call holds is refused before any request to Google (`<name> is being written by another call...`), with or without `overwrite`, and a generated name that another call holds gets `_1`, `_2`, ... added.
 
 ## [0.13.0] - 2026-12-13
 

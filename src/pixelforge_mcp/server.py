@@ -4,7 +4,9 @@ import asyncio
 import contextlib
 import logging
 import sys
-from collections.abc import AsyncIterator, Awaitable
+import unicodedata
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TypeVar
@@ -643,24 +645,168 @@ class OutputPathError(Exception):
     """An output path is taken, or would leave the output directory."""
 
 
-def _claim_output_path(path: Path, overwrite: bool) -> Path:
-    """Check that a tool may write ``path`` before any work is done.
+class OutputPathTakenError(OutputPathError):
+    """An output path exists, or another call is writing it right now."""
+
+
+class _ClaimScope:
+    """The output paths one tool call has reserved while it runs."""
+
+    __slots__ = ("paths",)
+
+    def __init__(self) -> None:
+        self.paths: set[str] = set()
+
+
+# Paths a running call has claimed, by `_claim_key`. An existing-file check
+# alone cannot tell two overlapping calls apart: neither file exists until its
+# render finishes, so both calls would pass it, both would be billed, and the
+# second would replace the first. The registry is read and written on the
+# event loop only, with no await between a check and its reservation.
+_IN_FLIGHT_PATHS: Dict[str, _ClaimScope] = {}
+
+# The scope of the tool call being handled. None outside a tool call (a
+# handler called directly), where paths are checked but not reserved.
+_claim_scope: ContextVar[Optional[_ClaimScope]] = ContextVar(
+    "pixelforge_claim_scope", default=None
+)
+
+# Suffixes tried on a generated name before giving up.
+GENERATED_NAME_ATTEMPTS = 100
+
+
+def _claim_key(resolved: Path) -> str:
+    """Registry key for a resolved path, with case and Unicode form folded.
+
+    macOS and Windows keep output directories on case-insensitive
+    filesystems by default, where ``Logo.png`` and ``logo.png`` (or an NFC
+    and an NFD spelling of one name) are a single file, so the key must not
+    tell them apart. Folding everywhere can only refuse two names that differ
+    by case while another call is writing one of them.
+    """
+    return unicodedata.normalize("NFC", str(resolved).casefold())
+
+
+def _release_claims(scope: _ClaimScope) -> None:
+    """Free every path a finished call reserved."""
+    for path in scope.paths:
+        if _IN_FLIGHT_PATHS.get(path) is scope:
+            del _IN_FLIGHT_PATHS[path]
+    scope.paths.clear()
+
+
+class OutputClaimMiddleware(Middleware):
+    """Free a call's reserved output paths when the call ends.
+
+    It runs inside every other middleware, next to the handler, so a call
+    that a limit or validation refused never reserves anything. The paths
+    are released whether the call succeeded, failed, timed out or was
+    cancelled. A tool timeout does not stop a worker thread that is still
+    writing a file, but the write is atomic: the later call sees the finished
+    file or none.
+    """
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[mt.CallToolRequestParams],
+        call_next: CallNext[mt.CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        if context.message.name not in FILE_TOOLS:
+            return await call_next(context)
+        scope = _ClaimScope()
+        token = _claim_scope.set(scope)
+        try:
+            return await call_next(context)
+        finally:
+            _release_claims(scope)
+            _claim_scope.reset(token)
+
+
+mcp.add_middleware(OutputClaimMiddleware())
+
+
+def _check_output_path(path: Path, overwrite: bool) -> Path:
+    """Raise unless a tool may write ``path``; return the resolved path.
 
     Output names cannot contain separators, so the containment check only
-    catches a symlink placed inside the output directory. An existing file
-    is kept unless the caller passed overwrite=true.
+    catches a symlink placed inside the output directory. A path another
+    running call has reserved is refused whatever ``overwrite`` says; an
+    existing file is kept unless the caller passed overwrite=true.
     """
     out_dir = get_config().storage.output_dir.resolve()
-    if not path.resolve().is_relative_to(out_dir):
+    resolved = path.resolve()
+    if not resolved.is_relative_to(out_dir):
         raise OutputPathError(
             f"{path.name} resolves outside the output directory {out_dir}"
         )
+    holder = _IN_FLIGHT_PATHS.get(_claim_key(resolved))
+    if holder is not None and holder is not _claim_scope.get():
+        raise OutputPathTakenError(
+            f"{path.name} is being written by another call. "
+            "Choose another output_filename."
+        )
     if path.exists() and not overwrite:
-        raise OutputPathError(
+        raise OutputPathTakenError(
             f"{path.name} already exists in {out_dir}. Pass overwrite=true "
             "to replace it, or choose another output_filename."
         )
-    return path
+    return resolved
+
+
+def _reserve_output_paths(resolved: Sequence[Path]) -> None:
+    """Reserve checked paths for the running call (nothing outside a call)."""
+    scope = _claim_scope.get()
+    if scope is None:
+        return
+    for path in resolved:
+        key = _claim_key(path)
+        _IN_FLIGHT_PATHS[key] = scope
+        scope.paths.add(key)
+
+
+def _claim_paths(paths: Sequence[Path], overwrite: bool) -> List[Path]:
+    """Check that a tool may write every path, then reserve them for the call.
+
+    All or nothing: one taken path leaves the others unreserved. Called
+    before any billed work, so a taken name fails the call before it is
+    charged.
+    """
+    _reserve_output_paths([_check_output_path(path, overwrite) for path in paths])
+    return list(paths)
+
+
+def _claim_output_path(path: Path, overwrite: bool) -> Path:
+    """Check that a tool may write ``path`` and reserve it for the call."""
+    return _claim_paths([path], overwrite)[0]
+
+
+def _claim_generated_paths(
+    paths_for: Callable[[str], Sequence[Path]], stem: str, overwrite: bool
+) -> List[Path]:
+    """Claim the paths ``paths_for(stem)`` names, with a free generated stem.
+
+    A generated name carries a millisecond timestamp, so calls started in
+    the same millisecond would pick the same one. While a path of the set is
+    taken, ``_1``, ``_2`` and so on are added to the stem and the whole set
+    is claimed again. Any other error, such as a path outside the output
+    directory, is raised at once.
+    """
+    for attempt in range(GENERATED_NAME_ATTEMPTS):
+        candidate = stem if attempt == 0 else f"{stem}_{attempt}"
+        try:
+            return _claim_paths(paths_for(candidate), overwrite)
+        except OutputPathTakenError:
+            continue
+    raise OutputPathError(
+        f"No free filename starting with {stem} after "
+        f"{GENERATED_NAME_ATTEMPTS} tries. Choose an output_filename."
+    )
+
+
+def _generated_stem(prefix: str) -> str:
+    """A filename stem made of ``prefix`` and the current time in milliseconds."""
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+    return f"{prefix}_{timestamp}"
 
 
 def generate_output_path(
@@ -671,18 +817,22 @@ def generate_output_path(
 ) -> Path:
     """Build and claim the output path for an image.
 
-    Raises OutputPathError when the file already exists and overwrite is
-    false, so callers check it before any billed call.
+    Raises OutputPathError when a named file exists or is being written by
+    another call (and overwrite is false for an existing one), so callers
+    check it before any billed call. A generated name never collides: it
+    gets a numeric suffix while another call holds it.
     """
-    config = get_config()
-    output_dir = config.storage.output_dir
-
+    output_dir = get_config().storage.output_dir
     if filename:
         return _claim_output_path(output_dir / filename, overwrite)
 
     ext = FORMAT_EXTENSIONS.get(output_format, ".png")
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-    return _claim_output_path(output_dir / f"{prefix}_{timestamp}{ext}", overwrite)
+    (path,) = _claim_generated_paths(
+        lambda stem: [output_dir / f"{stem}{ext}"],
+        _generated_stem(prefix),
+        overwrite,
+    )
+    return path
 
 
 def generate_svg_output_paths(
@@ -692,13 +842,22 @@ def generate_svg_output_paths(
     """Build and claim both the .svg and composite _preview.png output paths."""
     output_dir = get_config().storage.output_dir
     if filename:
-        svg_path = _claim_output_path(output_dir / filename, overwrite)
-        preview_name = f"{svg_path.stem}_preview.png"
+        svg_path, preview_path = _claim_paths(
+            [
+                output_dir / filename,
+                output_dir / f"{Path(filename).stem}_preview.png",
+            ],
+            overwrite,
+        )
     else:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-        svg_path = _claim_output_path(output_dir / f"svg_{timestamp}.svg", overwrite)
-        preview_name = f"svg_{timestamp}_preview.png"
-    preview_path = _claim_output_path(output_dir / preview_name, overwrite)
+        svg_path, preview_path = _claim_generated_paths(
+            lambda stem: [
+                output_dir / f"{stem}.svg",
+                output_dir / f"{stem}_preview.png",
+            ],
+            _generated_stem("svg"),
+            overwrite,
+        )
     return svg_path, preview_path
 
 
@@ -711,15 +870,13 @@ def _claim_series_paths(
 ) -> List[Path]:
     """Build and claim ``count`` numbered PNG output paths before a billed call."""
     output_dir = get_config().storage.output_dir
+
+    def series(stem: str) -> List[Path]:
+        return [output_dir / f"{stem}{separator}{idx}.png" for idx in range(count)]
+
     if prefix:
-        stem = prefix
-    else:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-        stem = f"{default_prefix}_{timestamp}"
-    return [
-        _claim_output_path(output_dir / f"{stem}{separator}{idx}.png", overwrite)
-        for idx in range(count)
-    ]
+        return _claim_paths(series(prefix), overwrite)
+    return _claim_generated_paths(series, _generated_stem(default_prefix), overwrite)
 
 
 def _fail(message: str, **extra: Any) -> ToolResult:
@@ -2238,12 +2395,15 @@ def generate_video_output_path(
     overwrite: bool = False,
 ) -> Path:
     """Build and claim the output path for a generated or edited MP4 video."""
-    config = get_config()
-    output_dir = config.storage.output_dir
+    output_dir = get_config().storage.output_dir
     if filename:
         return _claim_output_path(output_dir / filename, overwrite)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-    return _claim_output_path(output_dir / f"{prefix}_{timestamp}.mp4", overwrite)
+    (path,) = _claim_generated_paths(
+        lambda stem: [output_dir / f"{stem}.mp4"],
+        _generated_stem(prefix),
+        overwrite,
+    )
+    return path
 
 
 @mcp.tool(
