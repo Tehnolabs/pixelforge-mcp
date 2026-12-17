@@ -652,6 +652,48 @@ class TestGenerateImageMultiImage:
     @patch("pixelforge_mcp.utils.history.get_history")
     @patch("pixelforge_mcp.server.get_api_client")
     @patch("pixelforge_mcp.server.get_config")
+    async def test_opaque_images_among_transparent_ones_are_named(
+        self, mock_config, mock_get_client, mock_history, tmp_path
+    ):
+        """The result carries the first image's details, so the other files
+        that came back without transparency are named in the warnings."""
+        mock_config.return_value.storage.output_dir = tmp_path
+
+        async def mock_generate(**kwargs):
+            output_path = kwargs["output_path"]
+            output_path.write_bytes(b"fake image data")
+            opaque = output_path.stem.endswith(("_1", "_3"))
+            return GenerationResult(
+                success=True,
+                output=f"Generated at {output_path}",
+                data={
+                    "model": "gemini-nano-banana-3",
+                    "background": "opaque" if opaque else "transparent",
+                },
+            )
+
+        mock_client = Mock()
+        mock_client.generate = AsyncMock(side_effect=mock_generate)
+        mock_get_client.return_value = mock_client
+
+        result = await generate_image_fn(
+            prompt="logo",
+            number_of_images=3,
+            background="transparent",
+            output_filename="logo.png",
+        )
+
+        assert result["success"] is True
+        # _1 is the first image: its own client warning would carry it. _3 is
+        # named here; _2 is fine.
+        assert result["warnings"] == [
+            "logo_3.png came back with no transparent pixels, so it is opaque."
+        ]
+
+    @pytest.mark.asyncio
+    @patch("pixelforge_mcp.utils.history.get_history")
+    @patch("pixelforge_mcp.server.get_api_client")
+    @patch("pixelforge_mcp.server.get_config")
     async def test_all_fail(self, mock_config, mock_get_client, mock_history, tmp_path):
         """Test multi-image generation when all images fail."""
         pass  # generate_image_fn imported at module level

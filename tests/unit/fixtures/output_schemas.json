@@ -13,7 +13,7 @@
           }
         ],
         "default": null,
-        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+        "description": "Background mode of the saved file ('auto', 'opaque', 'transparent'); 'transparent' only when the file has transparent pixels"
       },
       "details": {
         "anyOf": [
@@ -699,7 +699,7 @@
           }
         ],
         "default": null,
-        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+        "description": "Background mode of the saved file ('auto', 'opaque', 'transparent'); 'transparent' only when the file has transparent pixels"
       },
       "details": {
         "anyOf": [
@@ -1107,7 +1107,7 @@
           }
         ],
         "default": null,
-        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+        "description": "Background mode of the saved file ('auto', 'opaque', 'transparent'); 'transparent' only when the file has transparent pixels"
       },
       "details": {
         "anyOf": [
@@ -1919,7 +1919,7 @@
           }
         ],
         "default": null,
-        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+        "description": "Background mode of the saved file ('auto', 'opaque', 'transparent'); 'transparent' only when the file has transparent pixels"
       },
       "details": {
         "anyOf": [
@@ -3587,7 +3587,7 @@
           }
         ],
         "default": null,
-        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+        "description": "Background mode of the saved file ('auto', 'opaque', 'transparent'); 'transparent' only when the file has transparent pixels"
       },
       "details": {
         "anyOf": [
@@ -3914,7 +3914,7 @@
           }
         ],
         "default": null,
-        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+        "description": "Background mode of the saved file ('auto', 'opaque', 'transparent'); 'transparent' only when the file has transparent pixels"
       },
       "details": {
         "anyOf": [
@@ -4241,7 +4241,7 @@
           }
         ],
         "default": null,
-        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+        "description": "Background mode of the saved file ('auto', 'opaque', 'transparent'); 'transparent' only when the file has transparent pixels"
       },
       "details": {
         "anyOf": [
@@ -4568,7 +4568,7 @@
           }
         ],
         "default": null,
-        "description": "Background transparency mode ('auto', 'opaque', 'transparent')"
+        "description": "Background mode of the saved file ('auto', 'opaque', 'transparent'); 'transparent' only when the file has transparent pixels"
       },
       "details": {
         "anyOf": [

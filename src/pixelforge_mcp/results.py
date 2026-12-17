@@ -147,7 +147,8 @@ class ImageToolResult(LoggedToolResult):
     )
     background: Optional[str] = Field(
         default=None,
-        description="Background transparency mode ('auto', 'opaque', 'transparent')",
+        description="Background mode of the saved file ('auto', 'opaque', "
+        "'transparent'); 'transparent' only when the file has transparent pixels",
     )
     layer_count: Optional[int] = Field(
         default=None,
