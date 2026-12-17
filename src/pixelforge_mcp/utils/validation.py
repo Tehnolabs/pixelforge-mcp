@@ -1,8 +1,19 @@
 """Input validation for MCP tools."""
 
 import re
+from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Annotated, Any, Dict, Iterable, List, Optional, Tuple, TypedDict
+from typing import (
+    Annotated,
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+    TypedDict,
+)
 
 from PIL import Image as PILImage
 from PIL import ImageOps
@@ -406,6 +417,65 @@ COST_TABLE = {
 }
 
 
+# List-rate changes announced for a date: model -> (first day of the new rate,
+# factor applied to every per-token rate). COST_TABLE and the per-token rates
+# in list_available_models hold the rates in force today; unit_cost and
+# token_rates apply the factor from the date on, so both tools change on the
+# day without a release. A per-call estimate is linear in the token rates, so
+# it scales by the same factor.
+PRICE_INCREASES: Dict[str, Tuple[date, float]] = {
+    "gemini-3.6-flash": (date(2027, 1, 1), 2.0),
+    "gemini-3.8-flash": (date(2027, 1, 1), 2.0),
+}
+
+
+def utc_today() -> date:
+    """Today's date in UTC, the clock every price change is checked against."""
+    return datetime.now(timezone.utc).date()
+
+
+def price_factor(model: str, today: Optional[date] = None) -> float:
+    """Factor on a model's base rates for the given day (default: today, UTC)."""
+    change = PRICE_INCREASES.get(model)
+    if change is None:
+        return 1.0
+    effective, factor = change
+    return factor if (today or utc_today()) >= effective else 1.0
+
+
+def unit_cost(model: str, operation: str, today: Optional[date] = None) -> float:
+    """COST_TABLE price of one operation, with any rate change applied."""
+    return round(COST_TABLE[model][operation] * price_factor(model, today), 6)
+
+
+def token_rates(
+    model: str, rates: Mapping[str, float], today: Optional[date] = None
+) -> Dict[str, float]:
+    """Per-1M-token rates for the given day, from the rates in force today."""
+    factor = price_factor(model, today)
+    return {kind: round(rate * factor, 6) for kind, rate in rates.items()}
+
+
+def price_change_note(
+    model: str, rates: Mapping[str, float], today: Optional[date] = None
+) -> Optional[str]:
+    """One sentence on the announced rate change, or None for other models.
+
+    ``rates`` are the base rates; the sentence names the rates after the
+    change and reads in the past tense once the date has come.
+    """
+    change = PRICE_INCREASES.get(model)
+    if change is None:
+        return None
+    effective, factor = change
+    new = {kind: rate * factor for kind, rate in rates.items()}
+    verb = "rose" if (today or utc_today()) >= effective else "rise"
+    return (
+        f"List rates {verb} to ${new['input']:.2f}/${new['output']:.2f} "
+        f"on {effective.isoformat()}."
+    )
+
+
 class QualityPreset(TypedDict):
     """Model and image size pair behind a quality preset name."""
 
@@ -443,12 +513,19 @@ ALLOWED_IMAGE_FORMATS = ("PNG", "JPEG", "WEBP", "MPO")
 # under about 75 MB.
 MAX_INLINE_REQUEST_BYTES = 100 * 1024 * 1024
 
-# Input size caps. Most image tools decode the file and send a re-encoded
-# image, so the image cap only has to admit the server's own 4K PNG output
-# (about 50 MB for a photographic 4096 x 4096 RGB image). Videos are always
-# sent inline; 70 MB encodes to about 93 MB, leaving room for the prompt.
+# Input size caps. Every tool that sends an image to Google sends the file's
+# own bytes, so one image must fit the 100 MB request limit with room for the
+# prompt and the base64 overhead: 70 MB encodes to about 93 MB. That admits
+# the server's own 4K PNG (about 50 MB for a photographic 4096 x 4096 RGB
+# image) but not an 8K one, which runs to about 100 MB. Videos are always sent
+# inline under the same cap.
 MAX_INPUT_IMAGE_BYTES = 70 * 1024 * 1024
 MAX_INPUT_VIDEO_BYTES = 70 * 1024 * 1024
+
+# transform_image never sends its input to Google, so only the machine bounds
+# it. The cap admits the server's own 8K render in the worst case, an
+# incompressible RGBA PNG (8192 x 8192 x 4 bytes is 256 MB) plus its headers.
+MAX_LOCAL_INPUT_IMAGE_BYTES = 300 * 1024 * 1024
 
 
 def _megabytes(n: int) -> str:
@@ -512,10 +589,12 @@ def _resolve_input(v: str, kind: str) -> Path:
     return path
 
 
-def _validate_image_path(v: str) -> str:
+def _validate_image_path(v: str, local_only: bool = False) -> str:
     """Validate an input image by location, suffix, size and content.
 
-    Returns the absolute, symlink-resolved path.
+    ``local_only`` is for tools that never send the file to Google and so
+    only need the larger MAX_LOCAL_INPUT_IMAGE_BYTES. Returns the absolute,
+    symlink-resolved path.
     """
     path = _resolve_input(v, "Image")
     if path.suffix.lower() not in VALID_IMAGE_EXTENSIONS:
@@ -524,9 +603,16 @@ def _validate_image_path(v: str) -> str:
         size = path.stat().st_size
     except OSError as e:
         raise ValueError(f"Cannot read image: {v}") from e
-    if size > MAX_INPUT_IMAGE_BYTES:
+    if local_only:
+        if size > MAX_LOCAL_INPUT_IMAGE_BYTES:
+            raise ValueError(
+                f"Image is larger than {_megabytes(MAX_LOCAL_INPUT_IMAGE_BYTES)}: {v}"
+            )
+    elif size > MAX_INPUT_IMAGE_BYTES:
         raise ValueError(
-            f"Image is larger than {_megabytes(MAX_INPUT_IMAGE_BYTES)}: {v}"
+            f"Image is larger than {_megabytes(MAX_INPUT_IMAGE_BYTES)}: {v}. "
+            "Gemini limits a request to 100 MB; shrink it with transform_image "
+            "first"
         )
     try:
         # Reads the header only; the pixels are not decoded here.
@@ -1931,7 +2017,7 @@ class TransformImageInput(BaseModel):
     @field_validator("image_path")
     @classmethod
     def validate_image_path(cls, v: str) -> str:
-        return _validate_image_path(v)
+        return _validate_image_path(v, local_only=True)
 
     @field_validator("output_filename")
     @classmethod

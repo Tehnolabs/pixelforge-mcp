@@ -537,10 +537,13 @@ class TimeoutsSection(_Strict):
     retry_attempts: int = Field(description="Attempts per image or analysis call")
     video_retry_attempts: int = Field(description="Attempts per video call")
     tool_timeout_sec: float = Field(
-        description="Tool limit for image, analysis and prompt tools"
+        description="Tool limit for analysis, prompt, batch_generate and "
+        "remove_background calls; the long image tools use the larger of this "
+        "and video_tool_timeout_sec"
     )
     video_tool_timeout_sec: float = Field(
-        description="Tool limit for generate_video and edit_video"
+        description="Tool limit for generate_video and edit_video, and for "
+        "the image tools that can run long renders"
     )
 
 

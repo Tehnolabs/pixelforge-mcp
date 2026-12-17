@@ -1,5 +1,6 @@
 """Unit tests for input validation."""
 
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -67,8 +68,11 @@ from pixelforge_mcp.utils.validation import (
     _validate_video_reference,
     check_model_image_size,
     check_model_thinking_level,
+    price_change_note,
     supported_aspect_ratios,
     supported_image_sizes,
+    token_rates,
+    unit_cost,
     validate_hard_mask_pair,
 )
 from tests.unit.images import write_image
@@ -1146,6 +1150,65 @@ class TestEstimateCostInput:
         assert data.number_of_images == 1
 
 
+class TestPriceSchedule:
+    """List rates that change on a date apply from that date on."""
+
+    @pytest.mark.parametrize(
+        ("model", "operation", "today", "expected"),
+        [
+            ("gemini-3.6-flash", "analyze", date(2026, 12, 31), 0.002),
+            ("gemini-3.6-flash", "analyze", date(2027, 1, 1), 0.004),
+            ("gemini-3.8-flash", "analyze", date(2026, 12, 31), 0.004),
+            ("gemini-3.8-flash", "analyze", date(2027, 1, 1), 0.008),
+            ("gemini-4-hydrogen", "analyze", date(2027, 6, 1), 0.005),
+            ("gemini-nano-banana-3", "generate", date(2027, 6, 1), 0.0336),
+        ],
+    )
+    def test_unit_cost_follows_the_date(self, model, operation, today, expected):
+        assert unit_cost(model, operation, today) == expected
+
+    @pytest.mark.parametrize(
+        ("model", "today", "expected"),
+        [
+            ("gemini-3.6-flash", date(2026, 12, 31), {"input": 0.75, "output": 3.75}),
+            ("gemini-3.6-flash", date(2027, 1, 1), {"input": 1.5, "output": 7.5}),
+            ("gemini-3.8-flash", date(2027, 1, 1), {"input": 1.5, "output": 7.5}),
+            ("gemini-3.5-flash-lite", date(2027, 1, 1), {"input": 0.3, "output": 2.5}),
+        ],
+    )
+    def test_token_rates_follow_the_date(self, model, today, expected):
+        base = {"gemini-3.5-flash-lite": {"input": 0.3, "output": 2.5}}.get(
+            model, {"input": 0.75, "output": 3.75}
+        )
+        assert token_rates(model, base, today) == expected
+
+    @pytest.mark.parametrize(
+        ("model", "today", "expected"),
+        [
+            (
+                "gemini-3.6-flash",
+                date(2026, 12, 31),
+                "List rates rise to $1.50/$7.50 on 2027-01-01.",
+            ),
+            (
+                "gemini-3.6-flash",
+                date(2027, 1, 1),
+                "List rates rose to $1.50/$7.50 on 2027-01-01.",
+            ),
+            ("gemini-4-hydrogen", date(2026, 12, 31), None),
+        ],
+    )
+    def test_price_change_note(self, model, today, expected):
+        base = {"input": 0.75, "output": 3.75}
+        assert price_change_note(model, base, today) == expected
+
+    def test_the_clock_is_read_when_no_date_is_given(self, monkeypatch):
+        """The suite pins the day to 2026-12-17; patching it moves the price."""
+        assert unit_cost("gemini-3.6-flash", "analyze") == 0.002
+        monkeypatch.setattr(validation_module, "utc_today", lambda: date(2027, 1, 1))
+        assert unit_cost("gemini-3.6-flash", "analyze") == 0.004
+
+
 class TestAnalysisModelOverride:
     """Tests for the model override on analysis inputs."""
 
@@ -1924,6 +1987,39 @@ class TestTransformImageInput:
             image_path=image, operation=operation, direction="Diagonal"
         )
         assert data.direction == "diagonal"
+
+    @pytest.fixture
+    def large_png(self, tmp_path):
+        """A real PNG with trailing bytes: 120 MB, the size of an 8K render."""
+        png = write_image(tmp_path / "8k.png")
+        with png.open("r+b") as f:
+            f.truncate(120 * 1024 * 1024)
+        return png
+
+    def test_local_cap_covers_an_8k_rgba_render(self):
+        side = IMAGE_SIZE_PIXELS["8K"]
+        assert validation_module.MAX_LOCAL_INPUT_IMAGE_BYTES > side * side * 4
+
+    def test_accepts_an_8k_sized_png(self, large_png):
+        """transform_image only works locally, so the 100 MB request limit
+        that caps the other tools does not apply to it."""
+        data = TransformImageInput(
+            image_path=str(large_png), operation="resize", width=4096
+        )
+        assert data.image_path == str(large_png.resolve())
+
+    def test_other_tools_refuse_it_and_point_to_transform_image(self, large_png):
+        with pytest.raises(
+            ValidationError, match=r"larger than 70 MB.*shrink it with transform_image"
+        ):
+            AnalyzeImageInput(image_path=str(large_png))
+
+    def test_still_has_a_cap(self, large_png, monkeypatch):
+        monkeypatch.setattr(
+            validation_module, "MAX_LOCAL_INPUT_IMAGE_BYTES", 100 * 1024 * 1024
+        )
+        with pytest.raises(ValidationError, match=r"larger than 100 MB"):
+            TransformImageInput(image_path=str(large_png), operation="blur")
 
     @pytest.mark.parametrize("position", WATERMARK_POSITIONS)
     def test_watermark_positions(self, image, position):

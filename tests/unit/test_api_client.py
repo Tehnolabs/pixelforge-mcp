@@ -3,6 +3,7 @@
 import base64
 import io
 import os
+from datetime import date
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -10,6 +11,7 @@ from google.genai import errors, types
 from PIL import Image
 
 from pixelforge_mcp.timeouts import DEFAULT_HTTP_TIMEOUT_SEC, VIDEO_RETRY_ATTEMPTS
+from pixelforge_mcp.utils import validation as validation_module
 from pixelforge_mcp.utils.api_client import (
     BACKEND_GEMINI_API,
     BACKEND_VERTEX_AI,
@@ -555,6 +557,40 @@ class TestImagenAPIClient:
             "input": 4.00,
             "output": 20.00,
         }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("today", "rates", "note"),
+        [
+            (
+                date(2026, 12, 31),
+                {"input": 0.75, "output": 3.75},
+                "List rates rise to $1.50/$7.50 on 2027-01-01.",
+            ),
+            (
+                date(2027, 1, 1),
+                {"input": 1.5, "output": 7.5},
+                "List rates rose to $1.50/$7.50 on 2027-01-01.",
+            ),
+        ],
+    )
+    async def test_list_models_prices_follow_the_date(
+        self, monkeypatch, today, rates, note
+    ):
+        """gemini-3.6-flash and gemini-3.8-flash double their rates on 2027-01-01."""
+        monkeypatch.setattr(validation_module, "utc_today", lambda: today)
+
+        result = await ImagenAPIClient().list_models()
+
+        by_name = {m["name"]: m for m in result.data["analysis_models"]}
+        for name in ("gemini-3.6-flash", "gemini-3.8-flash"):
+            assert by_name[name]["pricing_per_1m_tokens"] == rates
+            assert note in by_name[name]["description"]
+        assert by_name["gemini-4-hydrogen"]["pricing_per_1m_tokens"] == {
+            "input": 1.5,
+            "output": 7.5,
+        }
+        assert "rise" not in by_name["gemini-4-hydrogen"]["description"]
 
     @pytest.mark.asyncio
     async def test_list_models_recommendation_names_presets(self):

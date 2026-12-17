@@ -1,6 +1,7 @@
 """Shared fixtures for the unit tests."""
 
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from pixelforge_mcp.config import (
     RESOURCE_LINKS_ENV,
 )
 from pixelforge_mcp.utils import history as history_module
+from pixelforge_mcp.utils import validation as validation_module
 from pixelforge_mcp.utils.history import GenerationHistory
 
 
@@ -51,3 +53,11 @@ def _isolated_history(
     history = GenerationHistory(Path(tmp_path_factory.mktemp("history")))
     monkeypatch.setattr(history_module, "get_history", lambda: history)
     return history
+
+
+@pytest.fixture(autouse=True)
+def _pinned_price_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Price every test as of 2026-12-17, so a list rate that changes on a
+    later date never makes a test depend on the day it runs. Tests that need
+    another day patch utc_today again."""
+    monkeypatch.setattr(validation_module, "utc_today", lambda: date(2026, 12, 17))

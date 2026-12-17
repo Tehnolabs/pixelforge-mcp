@@ -57,14 +57,20 @@ from .validation import (
     UPSCALE_FACTORS,
     VIDEO_MIME_TYPES,
     is_youtube_url,
+    price_change_note,
     supported_aspect_ratios,
     supported_image_sizes,
+    token_rates,
 )
 
 if TYPE_CHECKING:
     from google.genai import types
 
 logger = logging.getLogger(__name__)
+
+# Per-1M-token rates of gemini-3.6-flash and gemini-3.8-flash before their
+# announced increase (see PRICE_INCREASES in validation.py).
+FLASH_BASE_RATES = {"input": 0.75, "output": 3.75}
 
 # Backends. The Gemini API is selected by an API key; Vertex AI by a
 # Google Cloud project with Application Default Credentials.
@@ -3498,28 +3504,32 @@ class ImagenAPIClient:
                 "nickname": "Gemini 3.6 Flash",
                 "default": False,
                 "description": "Balanced Gemini 3.6 workhorse with free-tier "
-                "availability and fast multimodal reasoning. List rates double "
-                "to $1.50/$7.50 on 2027-01-01 (matching gemini-4-hydrogen).",
+                "availability and fast multimodal reasoning. "
+                + (price_change_note("gemini-3.6-flash", FLASH_BASE_RATES) or ""),
                 "best_for": [
                     "General screenshot and document understanding",
                     "Balanced speed and accuracy",
                 ],
                 "thinking_levels": MODEL_THINKING_LEVELS["gemini-3.6-flash"],
-                "pricing_per_1m_tokens": {"input": 0.75, "output": 3.75},
+                "pricing_per_1m_tokens": token_rates(
+                    "gemini-3.6-flash", FLASH_BASE_RATES
+                ),
             },
             {
                 "name": "gemini-3.8-flash",
                 "nickname": "Gemini 3.8 Flash",
                 "default": False,
                 "description": "High-accuracy Gemini 3.8 analysis model for "
-                "hard OCR and object detection. List rates double to "
-                "$1.50/$7.50 on 2027-01-01 (matching gemini-4-hydrogen).",
+                "hard OCR and object detection. "
+                + (price_change_note("gemini-3.8-flash", FLASH_BASE_RATES) or ""),
                 "best_for": [
                     "Hard OCR and structured extraction",
                     "Precise object detection",
                 ],
                 "thinking_levels": MODEL_THINKING_LEVELS["gemini-3.8-flash"],
-                "pricing_per_1m_tokens": {"input": 0.75, "output": 3.75},
+                "pricing_per_1m_tokens": token_rates(
+                    "gemini-3.8-flash", FLASH_BASE_RATES
+                ),
             },
             {
                 "name": "gemini-4-hydrogen",
