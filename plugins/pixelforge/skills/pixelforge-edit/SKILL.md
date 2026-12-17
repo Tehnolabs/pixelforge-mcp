@@ -123,21 +123,30 @@ movable foreground PNGs, use `decompose_layers`.
 
 ## upscale_image
 
-A generative re-render: the source goes in as a reference with an instruction to
-reproduce it exactly and only add detail. The server's tier math is longest edge times
-the factor (`upscale_factor` is `"x2"` or `"x4"`), then the smallest of 1K (1024),
-2K (2048) or 4K (4096) whose nominal long edge covers it, capped at 4K. A source already
-4096 px or more on its longest edge is an error. The nominal edge is used even for wide
-images, so a 16:9 1K source (1376 px wide) at `x2` lands in the 4K tier; read
-`image_size`, `output_size` and `warnings` in the result, and price that tier with
-`list_available_models` before upscaling many files.
+On `gemini-nano-banana-3` (the default) this is direct upsampling. A tier is a scale
+factor with an area cap, not a target edge: `2K` doubles both edges, `4K` and `8K`
+quadruple them, up to about 4.2, 16.8 and 67.1 megapixels. `upscale_factor` (`"x2"` or
+`"x4"`) picks the tier whose result is nearest that factor, `8K` needs a source of at
+least 2.1 megapixels or 4096 px on the long edge, and a warning says how far the cap
+leaves the result short of the factor. A source above the `8K` cap is an error.
+`target_size` forces a tier. Read `image_size`, `output_size` and `warnings` in the
+result, and price that tier with `list_available_models` before upscaling many files.
 
-- Models: default `gemini-nano-banana-2.1`; `gemini-3-pro-image` and
-  `gemini-3.1-flash-image` also work; `gemini-3.1-flash-lite-image` is rejected.
-- Aspect ratio is pinned the same way as `advanced_edit`, with the same panoramic rule.
-- Text, logos and labels can be redrawn with mistakes. Run `extract_text` on source and
-  result and diff them; if anything changed, use `transform_image` `resize` with
-  `maintain_aspect=False` instead and accept the softer pixels.
+Earlier models re-render generatively: the source goes in as a reference with an
+instruction to reproduce it exactly and only add detail. Their tier math is longest
+edge times the factor, then the smallest of 1K (1024), 2K (2048) or 4K (4096) whose
+nominal long edge covers it, capped at 4K. A source already 4096 px or more on its
+longest edge is an error. The nominal edge is used even for wide images, so a 16:9 1K
+source (1376 px wide) at `x2` lands in the 4K tier.
+
+- Models: default `gemini-nano-banana-3`; `gemini-nano-banana-2.1`,
+  `gemini-3-pro-image` and `gemini-3.1-flash-image` re-render generatively;
+  `gemini-3.1-flash-lite-image` is rejected.
+- Generative only: aspect ratio is pinned the same way as `advanced_edit`, with the
+  same panoramic rule, and text, logos and labels can be redrawn with mistakes. Run
+  `extract_text` on source and result and diff them; if anything changed, use
+  `transform_image` `resize` with `maintain_aspect=False` instead and accept the softer
+  pixels.
 
 ## Style references
 

@@ -2179,32 +2179,54 @@ class TestUpscale:
     @pytest.mark.parametrize(
         "size, factor, expected_size, warning",
         [
+            # Tiers are scale factors: 2K doubles each edge, 4K and 8K
+            # multiply it by four, and each caps the output area.
+            ((1344, 756), "x2", "2K", None),
+            ((1344, 756), "x4", "4K", None),
+            ((800, 600), "x2", "2K", None),
+            ((800, 600), "x4", "4K", None),
             (
                 (1920, 1080),
                 "x4",
                 "4K",
-                "x4 would need 7680px; output is capped at 4K (4096px).",
+                "x4 would need about 33.2 MP, but 4K output is capped at about "
+                "16.8 MP (about 2.8x the source).",
             ),
             (
                 (1100, 1100),
                 "x4",
                 "4K",
-                "x4 would need 4400px; output is capped at 4K (4096px).",
+                "x4 would need about 19.4 MP, but 4K output is capped at about "
+                "16.8 MP (about 3.7x the source).",
             ),
             (
                 (3000, 500),
                 "x2",
-                "4K",
-                "x2 would need 6000px; output is capped at 4K (4096px).",
+                "2K",
+                "x2 would need about 6.0 MP, but 2K output is capped at about "
+                "4.2 MP (about 1.7x the source).",
             ),
             ((1800, 1800), "x4", "8K", None),
-            ((4096, 300), "x2", "8K", None),
+            (
+                (3000, 2000),
+                "x2",
+                "4K",
+                "x2 would need about 24.0 MP, but 4K output is capped at about "
+                "16.8 MP (about 1.7x the source).",
+            ),
+            (
+                (3000, 2000),
+                "x4",
+                "8K",
+                "x4 would need about 96.0 MP, but 8K output is capped at about "
+                "67.1 MP (about 3.3x the source).",
+            ),
         ],
     )
-    async def test_upscale_factor_picks_8k_only_for_an_8k_capable_source(
+    async def test_upscale_factor_picks_the_tier_that_gives_that_factor(
         self, tmp_path, size, factor, expected_size, warning
     ):
-        """The factor never asks for 8K from a source the 8K tier would reject."""
+        """x2 never lands in the 4K tier a source this small would quadruple in."""
         image_path = tmp_path / "input.png"
         self._write_png(image_path, size=size)
         client, mock_client = _client_returning(_image_response(_png_bytes()))
@@ -2794,6 +2816,64 @@ class TestGeometryHelpers:
     )
     def test_size_tier_for_edge(self, edge, expected):
         assert ImagenAPIClient._size_tier_for_edge(edge) == expected
+
+    @pytest.mark.parametrize(
+        "size, factor, allow_8k, expected",
+        [
+            ((100, 100), "x2", False, ("2K", None, None)),
+            ((1024, 1024), "x2", False, ("2K", None, None)),
+            ((1344, 756), "x2", False, ("2K", None, None)),
+            ((1344, 756), "x4", False, ("4K", None, None)),
+            ((800, 600), "x4", False, ("4K", None, None)),
+            ((2000, 1500), "x2", False, ("4K", None, None)),
+            ((2000, 1100), "x2", True, ("4K", None, None)),
+            ((2000, 1100), "x4", True, ("8K", None, None)),
+            (
+                (2000, 1100),
+                "x4",
+                False,
+                (
+                    "4K",
+                    "x4 would need about 35.2 MP, but 4K output is capped at about "
+                    "16.8 MP (about 2.8x the source).",
+                    None,
+                ),
+            ),
+            ((4096, 300), "x4", True, ("8K", None, None)),
+            (
+                (8192, 8192),
+                "x2",
+                True,
+                (
+                    None,
+                    None,
+                    "Image is already 67.1 MP; direct upsampling outputs at most "
+                    "about 67.1 MP (8K).",
+                ),
+            ),
+            (
+                (9000, 8000),
+                "x2",
+                True,
+                (
+                    None,
+                    None,
+                    "Image is already 72.0 MP; direct upsampling outputs at most "
+                    "about 67.1 MP (8K).",
+                ),
+            ),
+        ],
+    )
+    def test_direct_upscale_target(self, size, factor, allow_8k, expected):
+        assert (
+            ImagenAPIClient._direct_upscale_target(*size, factor, allow_8k=allow_8k)
+            == expected
+        )
+
+    def test_direct_upscale_target_never_picks_1k(self):
+        tier, _, error = ImagenAPIClient._direct_upscale_target(64, 64, "x2")
+
+        assert (tier, error) == ("2K", None)
 
     def test_upscale_target_x2_from_1k(self):
         assert ImagenAPIClient._upscale_target(1024, 1024, "x2") == ("2K", None, None)

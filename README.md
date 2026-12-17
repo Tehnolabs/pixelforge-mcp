@@ -22,7 +22,7 @@ An MCP server for AI-powered image and video generation, editing, analysis, and 
 - **Prompt template library** — curated templates, browsable by category
 - **Generation history** — every call of a tool that writes files is logged, success or failure, and returns a `generation_id`; browse with `list_history`, look one up with `get_generation_details`
 - **Batch processing** — generate up to 10 images in parallel
-- **Generative upscale and mode-driven editing** — upscale to the next 1K/2K/4K tier, inpaint, outpaint, background swap, style transfer, product shots
+- **Upscale and mode-driven editing** — direct upsampling to 2K/4K/8K, inpaint, outpaint, background swap, style transfer, product shots
 - **Two backends** — Gemini API key, or Vertex AI with a service account / Application Default Credentials
 - **Thinking mode & grounding** — extended reasoning and Google Search for analysis
 - Standard and panoramic aspect ratios and temperature control
@@ -372,7 +372,7 @@ PixelForge supports **per-request model switching** with stable Gemini image mod
 
 `0.5K` is `gemini-3.1-flash-image` only and is sent to the API as `512px`. `8K` and `custom_dimensions` are `gemini-nano-banana-3` only. `generate_image` rejects a size the chosen model cannot output.
 
-`upscale_image` uses native direct upsampling (`task="UPSCALE"`, up to `8K`) on `gemini-nano-banana-3` (default), preserving exact aspect ratio and composition with zero thinking tokens billed (`8K` requires at least a `2K` source). Earlier models (`gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, `gemini-3-pro-image`) fall back to generative re-rendering up to `4K`; `gemini-3.1-flash-lite-image` is rejected. `advanced_edit` supports `mask_mode="hard"` binary PNG masks on `gemini-nano-banana-3` (opaque base image up to 2K) or `mask_mode="soft"` semantic guidance across models.
+`upscale_image` uses native direct upsampling (`task="UPSCALE"`, up to `8K`) on `gemini-nano-banana-3` (default), preserving exact aspect ratio and composition with zero thinking tokens billed (`8K` requires at least a `2K` source). Each tier multiplies the edges by a fixed factor (`2K` doubles, `4K` and `8K` quadruple) and caps the output area, so `upscale_factor` picks the tier whose result is nearest that factor, and a warning names the cap when the result falls short. Earlier models (`gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, `gemini-3-pro-image`) fall back to generative re-rendering up to `4K`; `gemini-3.1-flash-lite-image` is rejected. `advanced_edit` supports `mask_mode="hard"` binary PNG masks on `gemini-nano-banana-3` (opaque base image up to 2K) or `mask_mode="soft"` semantic guidance across models.
 
 ### Analysis Models (text)
 

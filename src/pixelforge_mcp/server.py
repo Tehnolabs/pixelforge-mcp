@@ -1796,10 +1796,15 @@ async def upscale_image(
     Args:
         image_path: Path to the image to upscale
         upscale_factor: "x2" (double) or "x4" (quadruple). Ignored when
-            target_size is set. The output is capped at 4K, with a warning,
-            when the source is too small for 8K.
+            target_size is set. On gemini-nano-banana-3 the tier follows the
+            factor (2K doubles, 4K and 8K quadruple, each capped by output
+            area, with a warning when the cap leaves the result short).
+            Earlier models take the smallest 1K/2K/4K tier whose longest
+            edge covers the scaled one, capped at 4K.
         target_size: Explicit target tier: "2K", "4K", or "8K" (optional;
             "8K" requires gemini-nano-banana-3 and at least a 2K input).
+            On gemini-nano-banana-3, 2K doubles the image and 4K and 8K
+            quadruple it, up to about 4.2, 16.8 and 67.1 megapixels.
         background: Optional background transparency mode ("auto", "opaque",
             or "transparent", gemini-nano-banana-3 only).
         model: Image model to use (default gemini-nano-banana-3).
