@@ -40,6 +40,13 @@ class TestImagenConfig:
         assert config.safety_setting == "preset:strict"
         assert config.api_key is None
 
+    def test_example_config_keeps_the_packaged_default_model(self):
+        """The example is copied to config.yaml, so it must not pin an older model."""
+        example = Config.load(
+            Path(__file__).parents[2] / "config" / "config.example.yaml"
+        )
+        assert example.imagen.default_model == ImagenConfig().default_model
+
     def test_temperature_validation_valid(self):
         """Test temperature validation accepts valid values."""
         config = ImagenConfig(default_temperature=0.0)

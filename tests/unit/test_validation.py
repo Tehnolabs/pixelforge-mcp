@@ -7,7 +7,7 @@ from PIL import Image
 from pydantic import ValidationError
 
 from pixelforge_mcp import config as config_module
-from pixelforge_mcp.config import Config, StorageConfig
+from pixelforge_mcp.config import Config, ImagenConfig, StorageConfig
 from pixelforge_mcp.utils import validation as validation_module
 from pixelforge_mcp.utils.api_client import SAFETY_PRESETS
 from pixelforge_mcp.utils.validation import (
@@ -2153,6 +2153,83 @@ class TestNanoBanana3Validation:
                 objects=["mug"],
                 model="gemini-nano-banana-2.1",
             )
+
+
+class TestConfiguredDefaultImageModel:
+    """A call without ``model`` is judged against imagen.default_model.
+
+    generate_image, edit_image and remove_background send to the configured
+    model, so a server that keeps an older default must not accept options
+    only Nano Banana 3 can render.
+    """
+
+    OLDER = "gemini-nano-banana-2.1"
+
+    @pytest.fixture(autouse=True)
+    def older_default(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        config = Config(
+            imagen=ImagenConfig(default_model=self.OLDER),
+            storage=StorageConfig(output_dir=tmp_path / "out"),
+        )
+        monkeypatch.setattr(config_module, "_config", config)
+
+    @pytest.mark.parametrize(
+        "fields, message",
+        [
+            ({"image_size": "8K"}, "gemini-nano-banana-2.1 cannot output 8K"),
+            (
+                {"custom_dimensions": "1200x630"},
+                "gemini-nano-banana-2.1 does not support custom_dimensions",
+            ),
+            (
+                {"background": "transparent"},
+                "gemini-nano-banana-2.1 does not support background='transparent'",
+            ),
+        ],
+    )
+    def test_generate_image_rejects_options_the_configured_model_lacks(
+        self, fields, message
+    ):
+        with pytest.raises(ValidationError, match=message):
+            GenerateImageInput(prompt="cat", **fields)
+
+    @pytest.mark.parametrize(
+        "fields, message",
+        [
+            ({"image_size": "8K"}, "gemini-nano-banana-2.1 cannot output 8K"),
+            (
+                {"background": "transparent"},
+                "gemini-nano-banana-2.1 does not support background='transparent'",
+            ),
+        ],
+    )
+    def test_edit_image_rejects_options_the_configured_model_lacks(
+        self, tmp_path, fields, message
+    ):
+        img = write_image(tmp_path / "in.png")
+        with pytest.raises(ValidationError, match=message):
+            EditImageInput(prompt="recolor", input_image_path=str(img), **fields)
+
+    def test_remove_background_needs_transparent_false_on_the_configured_model(
+        self, tmp_path
+    ):
+        img = write_image(tmp_path / "in.png")
+        with pytest.raises(
+            ValidationError,
+            match="gemini-nano-banana-2.1 does not support background='transparent'",
+        ):
+            RemoveBackgroundInput(image_path=str(img))
+        flat = RemoveBackgroundInput(image_path=str(img), transparent=False)
+        assert flat.transparent is False
+
+    def test_an_explicit_model_overrides_the_configured_default(self, tmp_path):
+        img = write_image(tmp_path / "in.png")
+        nb3 = "gemini-nano-banana-3"
+        assert GenerateImageInput(prompt="cat", model=nb3, image_size="8K")
+        assert EditImageInput(
+            prompt="recolor", input_image_path=str(img), model=nb3, image_size="8K"
+        )
+        assert RemoveBackgroundInput(image_path=str(img), model=nb3).transparent
 
 
 # ---------------------------------------------------------------------------
