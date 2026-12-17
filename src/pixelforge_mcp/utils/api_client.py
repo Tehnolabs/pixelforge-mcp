@@ -135,6 +135,10 @@ MASK_GUIDANCE_WARNING = (
     "The mask guides the model semantically; the edited region is not " "pixel-exact."
 )
 
+PREVIEW_DECODE_WARNING = (
+    "The model's preview image could not be decoded, so only the SVG was saved."
+)
+
 DEFAULT_ANALYSIS_PROMPT = (
     "Describe this image in detail, including objects, "
     "colors, composition, and mood."
@@ -267,6 +271,14 @@ def detected_image_mime_type(data: bytes) -> Tuple[str, Tuple[int, int]]:
     if mime is None:
         raise ValueError(f"Unsupported image format: {fmt or 'unknown'}")
     return mime, size
+
+
+class PreviewDecodeError(ValueError):
+    """The model's SVG preview bytes are not a readable image."""
+
+
+# Pillow modes the PNG encoder writes as they are; others are converted first.
+PNG_WRITABLE_MODES = frozenset({"1", "L", "LA", "I", "I;16", "P", "RGB", "RGBA"})
 
 
 @dataclass
@@ -954,12 +966,25 @@ class ImagenAPIClient:
     def _save_png_preview(cls, data: bytes, output_path: Path) -> None:
         """Write a preview as PNG, re-encoding it when the model sent another format.
 
+        PNG bytes are copied as they are. Anything else is decoded first and
+        converted to a mode PNG can hold (a CMYK JPEG becomes RGB); bytes that
+        cannot be decoded raise PreviewDecodeError before anything is written,
+        while a failure to write the file propagates as it is.
+
         Blocking I/O and encoding: call from a worker thread.
         """
         if data.startswith(PNG_SIGNATURE):
             cls._save_raw_bytes(data, output_path)
             return
-        with Image.open(BytesIO(data)) as image:
+        try:
+            source = Image.open(BytesIO(data))
+            source.load()
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as e:
+            raise PreviewDecodeError(str(e)) from e
+        with source:
+            image: Image.Image = source
+            if source.mode not in PNG_WRITABLE_MODES:
+                image = source.convert("RGBA" if "A" in source.getbands() else "RGB")
             cls._save_image(image, output_path, "png")
 
     @classmethod
@@ -2475,10 +2500,24 @@ class ImagenAPIClient:
                 )
 
             if preview_bytes is not None:
-                await asyncio.to_thread(
-                    self._save_png_preview, preview_bytes, preview_path
-                )
-                saved_preview_path = str(preview_path)
+                try:
+                    await asyncio.to_thread(
+                        self._save_png_preview, preview_bytes, preview_path
+                    )
+                    saved_preview_path = str(preview_path)
+                except PreviewDecodeError as e:
+                    # The SVG is the billed deliverable: keep it, drop the preview.
+                    logger.warning("SVG preview could not be decoded: %s", e)
+                    if saved_svg_path is None:
+                        return GenerationResult(
+                            success=False,
+                            output="",
+                            error=(
+                                "The model returned no SVG and its preview "
+                                "image could not be decoded."
+                            ),
+                        )
+                    warnings.append(PREVIEW_DECODE_WARNING)
 
             data: Dict[str, Any] = {
                 "model": use_model,

@@ -3735,6 +3735,99 @@ class TestNanoBanana3Client:
         with Image.open(preview_path) as preview:
             assert preview.format == "PNG"
 
+    @staticmethod
+    def _svg_with_preview(preview: bytes, mime_type: str):
+        """Build a response holding an SVG part and one raster preview part."""
+        svg = types.Blob(data=b"<svg/>", mime_type="image/svg+xml")
+        raster = types.Blob(data=preview, mime_type=mime_type)
+        return types.GenerateContentResponse(
+            candidates=[
+                types.Candidate(
+                    content=types.Content(
+                        parts=[
+                            types.Part(inline_data=svg),
+                            types.Part(inline_data=raster),
+                        ]
+                    ),
+                    finish_reason=types.FinishReason.STOP,
+                )
+            ]
+        )
+
+    @pytest.mark.asyncio
+    async def test_generate_svg_keeps_the_svg_when_the_preview_is_unreadable(
+        self, tmp_path
+    ):
+        """A preview that cannot be decoded costs the preview, not the billed SVG."""
+        client, _ = _client_returning(
+            self._svg_with_preview(b"this is not an image", "image/png")
+        )
+        svg_path = tmp_path / "poster.svg"
+        preview_path = tmp_path / "poster_preview.png"
+
+        res = await client.generate_svg(
+            prompt="Poster", svg_path=svg_path, preview_path=preview_path
+        )
+
+        assert res.success is True, res.error
+        assert svg_path.read_bytes() == b"<svg/>"
+        assert not preview_path.exists()
+        assert res.image_paths == []
+        assert "preview_path" not in res.data
+        assert res.data["svg_path"] == str(svg_path)
+        assert res.data["warnings"] == [
+            "The model's preview image could not be decoded, so only the SVG "
+            "was saved."
+        ]
+
+    @pytest.mark.asyncio
+    async def test_generate_svg_fails_when_nothing_usable_was_returned(self, tmp_path):
+        """No SVG and an unreadable preview is a failure, not an empty success."""
+        raster = types.Blob(data=b"this is not an image", mime_type="image/png")
+        response = types.GenerateContentResponse(
+            candidates=[
+                types.Candidate(
+                    content=types.Content(parts=[types.Part(inline_data=raster)]),
+                    finish_reason=types.FinishReason.STOP,
+                )
+            ]
+        )
+        client, _ = _client_returning(response)
+        svg_path = tmp_path / "poster.svg"
+        preview_path = tmp_path / "poster_preview.png"
+
+        res = await client.generate_svg(
+            prompt="Poster", svg_path=svg_path, preview_path=preview_path
+        )
+
+        assert res.success is False
+        assert res.error == (
+            "The model returned no SVG and its preview image could not be decoded."
+        )
+        assert not svg_path.exists()
+        assert not preview_path.exists()
+
+    @pytest.mark.asyncio
+    async def test_generate_svg_saves_a_cmyk_preview_as_rgb_png(self, tmp_path):
+        """Pillow cannot write CMYK as PNG, so the preview is converted first."""
+        buffer = io.BytesIO()
+        Image.new("CMYK", (16, 16), color=(0, 255, 255, 0)).save(buffer, "JPEG")
+        client, _ = _client_returning(
+            self._svg_with_preview(buffer.getvalue(), "image/jpeg")
+        )
+        preview_path = tmp_path / "poster_preview.png"
+
+        res = await client.generate_svg(
+            prompt="Poster",
+            svg_path=tmp_path / "poster.svg",
+            preview_path=preview_path,
+        )
+
+        assert res.success is True, res.error
+        assert res.image_paths == [str(preview_path)]
+        with Image.open(preview_path) as preview:
+            assert (preview.format, preview.mode) == ("PNG", "RGB")
+
     @pytest.mark.asyncio
     async def test_decompose_layers_and_segment_objects_save_multiple_pngs(
         self, tmp_path
