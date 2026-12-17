@@ -148,6 +148,7 @@ from .utils.validation import (
     VideoReferenceImagesParam,
     VideoResolutionParam,
     WatermarkPositionParam,
+    unit_cost,
     validate_hard_mask_pair,
 )
 
@@ -3296,8 +3297,8 @@ async def estimate_cost(
                     f"Model {inputs.model} does not support "
                     f"operation '{inputs.operation}'"
                 )
-            unit_cost = costs[inputs.operation]
-            total = round(unit_cost * inputs.number_of_images, 4)
+            unit_price = unit_cost(inputs.model, inputs.operation)
+            total = round(unit_price * inputs.number_of_images, 4)
             return ok(
                 CostEstimateResult(
                     success=True,
@@ -3307,13 +3308,13 @@ async def estimate_cost(
                     ),
                     model=inputs.model,
                     operation=inputs.operation,
-                    unit_cost_usd=unit_cost,
+                    unit_cost_usd=unit_price,
                     number_of_images=inputs.number_of_images,
                     total_cost_usd=total,
                     estimates=[
                         CostEstimate(
                             model=inputs.model,
-                            unit_cost_usd=unit_cost,
+                            unit_cost_usd=unit_price,
                             total_cost_usd=total,
                         )
                     ],
@@ -3325,12 +3326,12 @@ async def estimate_cost(
             for model_name, costs in COST_TABLE.items():
                 if inputs.operation not in costs:
                     continue
-                unit_cost = costs[inputs.operation]
-                total = unit_cost * inputs.number_of_images
+                unit_price = unit_cost(model_name, inputs.operation)
+                total = unit_price * inputs.number_of_images
                 estimates.append(
                     CostEstimate(
                         model=model_name,
-                        unit_cost_usd=unit_cost,
+                        unit_cost_usd=unit_price,
                         total_cost_usd=round(total, 4),
                     )
                 )

@@ -10,6 +10,7 @@ import sys
 os.environ.setdefault("GOOGLE_API_KEY", "test-placeholder-key")
 
 import re
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import AsyncMock, Mock, patch
@@ -39,6 +40,7 @@ from pixelforge_mcp.server import (
 from pixelforge_mcp.server import (
     generate_image as _generate_image_tool,
 )
+from pixelforge_mcp.utils import validation as validation_module
 from pixelforge_mcp.utils.api_client import GenerationResult, ImagenAPIClient
 from pixelforge_mcp.utils.history import GenerationHistory
 from pixelforge_mcp.utils.validation import (
@@ -475,6 +477,31 @@ class TestEstimateCost:
             assert "model" in est
             assert "unit_cost_usd" in est
             assert "total_cost_usd" in est
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("today", "expected_unit", "expected_total"),
+        [
+            (date(2026, 12, 31), 0.002, 0.02),
+            (date(2027, 1, 1), 0.004, 0.04),
+        ],
+    )
+    async def test_analysis_price_follows_the_date(
+        self, monkeypatch, today, expected_unit, expected_total
+    ):
+        """gemini-3.6-flash doubles its list rate on 2027-01-01."""
+        monkeypatch.setattr(validation_module, "utc_today", lambda: today)
+
+        single = await estimate_cost_fn(
+            operation="analyze", model="gemini-3.6-flash", number_of_images=10
+        )
+        everyone = await estimate_cost_fn(operation="analyze")
+
+        assert single["unit_cost_usd"] == expected_unit
+        assert single["total_cost_usd"] == expected_total
+        listed = {e["model"]: e["unit_cost_usd"] for e in everyone["estimates"]}
+        assert listed["gemini-3.6-flash"] == expected_unit
+        assert listed["gemini-4-hydrogen"] == 0.005
 
     @pytest.mark.asyncio
     async def test_all_models_analyze_lists_only_analysis_models(self):
